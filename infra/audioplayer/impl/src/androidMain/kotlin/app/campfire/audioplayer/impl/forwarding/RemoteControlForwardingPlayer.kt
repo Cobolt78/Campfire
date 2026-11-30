@@ -7,6 +7,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
+import app.campfire.audioplayer.impl.shouldPlayRemoteChimeForController
 import app.campfire.settings.api.PlaybackSettings
 import app.campfire.settings.api.RemoteControlAction
 
@@ -82,14 +83,14 @@ class RemoteControlForwardingPlayer(
 
   override fun seekForward() {
     super.seekForward()
-    if (session?.controllerForCurrentRequest != null) {
+    if (session.shouldPlayRemoteChime()) {
       onRemoteSkip(true)
     }
   }
 
   override fun seekBack() {
     super.seekBack()
-    if (session?.controllerForCurrentRequest != null) {
+    if (session.shouldPlayRemoteChime()) {
       onRemoteSkip(false)
     }
   }
@@ -144,4 +145,21 @@ internal fun MediaSession?.isRemoteControllerRequest(appPackageName: String): Bo
   }
 
   return true
+}
+
+/**
+ * Whether audio chimes should play for the active MediaSession request (or [controller]).
+ * Suppresses chimes for Android Auto and the system media / lock-screen notification.
+ */
+@UnstableApi
+internal fun MediaSession?.shouldPlayRemoteChime(
+  controller: MediaSession.ControllerInfo? = this?.controllerForCurrentRequest,
+): Boolean {
+  val currentSession = this ?: return false
+  val activeController = controller ?: return false
+  return shouldPlayRemoteChimeForController(
+    hasController = true,
+    isMediaNotification = currentSession.isMediaNotificationController(activeController),
+    isAuto = currentSession.isAutoController(activeController),
+  )
 }

@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.2.61] - 2026-11-30
+
+### Changed
+- **Dynamic Speed Value Icons for Android Auto**:
+  - Replaced the static speedometer icon on Android Auto's playback speed button with 51 tintable 24×24dp clean bold text vectors (`0.50x`–`3.00x` in `0.05x` steps), updating immediately on every speed change so listeners can see the active speed (`1.0x`, `1.1x`, `1.25x`, `1.5x`, `2.0x`, etc.) directly on the car player bar.
+- **Suppress Skip & Bookmark Chimes on Android Auto and Lock Screen**:
+  - Disabled `RemoteFeedbackTone` skip and bookmark audio chimes when triggered from Android Auto or the lock-screen / media notification, while preserving chimes for Bluetooth and wired headset controls.
+
 ## [1.2.60] - 2026-11-28
 
 ### Added

@@ -112,6 +112,7 @@ This document captures all custom features, bug fixes, and UI improvements added
 105. [Unified Bookmark Editor Controls, Jump-Back Safety Net & Dual-Mode Speed/Sleep Timer Steppers (v1.2.58)](#105-unified-bookmark-editor-controls-jump-back-safety-net--dual-mode-speedsleep-timer-steppers-v1258)
 106. [Auto-Pause Playback When Opening Edit Bookmark (v1.2.59)](#106-auto-pause-playback-when-opening-edit-bookmark-v1259)
 107. [Android Auto Playback Speed Cycle Button Option (v1.2.60)](#107-android-auto-playback-speed-cycle-button-option-v1260)
+108. [Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)](#108-dynamic-android-auto-speed-icons--chime-suppression-on-android-auto--lock-screen-v1261)
 
 ---
 
@@ -3363,6 +3364,32 @@ Added an opt-in **Playback speed button** switch under **Settings → Android Au
 * `infra/audioplayer/impl/src/androidMain/res/values/strings.xml`
 * `infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedCycling.kt`
 * `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedCyclingTest.kt`
+* `gradle.properties`
+* `CHANGELOG.md`
+* `CUSTOM_MODIFICATIONS.md`
+
+---
+
+## 108. Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)
+
+### Summary
+Replaced the static speedometer button icon on Android Auto with 51 crisp tintable 24×24dp vector drawables showing the active playback speed (`0.50x`–`3.00x` in `0.05x` steps), and suppressed skip and bookmark audio chimes when actions come from Android Auto or the lock-screen / media notification so chimes play strictly for Bluetooth and wired headsets.
+
+### Key Details
+1. **Dynamic Speed Value Icons (`ic_aa_speed_050.xml`..`ic_aa_speed_300.xml`, `PlaybackSpeedIconStep.kt`, `PlaybackSpeedIconMapper.kt`, `MediaSessionCallback.kt`)**:
+   - Generated 51 `Clean Bold Text` (`#FFFFFFFF`) 24×24dp vectors for every `0.05x` step from `0.50x` to `3.00x`.
+   - Added `speedToIconStepHundredths()` (with nearest-`0.05x` snapping and finite clamping) and `speedButtonIconRes()` used in `MediaSessionCallback.createMediaButtonPreferences()`.
+2. **Android Auto & Lock Screen Chime Suppression (`PlaybackSpeedIconStep.kt`, `RemoteControlForwardingPlayer.kt`, `ChapterWindowForwardingPlayer.kt`, `MediaSessionCallback.kt`)**:
+   - Added `shouldPlayRemoteChime()` (`!isMediaNotificationController && !isAutoController`) and gated `onRemoteSkip(...)`, `performRemoteSkipForward()`, `performRemoteSkipBackward()`, and `createRemoteBookmark()` so Android Auto and lock-screen / media notification controls remain silent while Bluetooth/wired headset controls keep chiming.
+
+### Modified Files:
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedIconMapper.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/RemoteControlForwardingPlayer.kt`
+* `infra/audioplayer/impl/src/androidMain/res/drawable/ic_aa_speed_050.xml` … `ic_aa_speed_300.xml` (51 drawables)
+* `infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedIconStep.kt`
+* `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedIconAndChimeTest.kt`
 * `gradle.properties`
 * `CHANGELOG.md`
 * `CUSTOM_MODIFICATIONS.md`

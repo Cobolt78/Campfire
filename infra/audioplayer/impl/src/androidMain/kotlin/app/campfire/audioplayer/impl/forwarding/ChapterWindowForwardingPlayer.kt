@@ -192,14 +192,14 @@ class ChapterWindowForwardingPlayer(
 
       Player.COMMAND_SEEK_FORWARD -> {
         host.seekForward()
-        if (session?.controllerForCurrentRequest != null) {
+        if (session.shouldPlayRemoteChime()) {
           onRemoteSkip(true)
         }
       }
 
       Player.COMMAND_SEEK_BACK -> {
         host.seekBackward()
-        if (session?.controllerForCurrentRequest != null) {
+        if (session.shouldPlayRemoteChime()) {
           onRemoteSkip(false)
         }
       }

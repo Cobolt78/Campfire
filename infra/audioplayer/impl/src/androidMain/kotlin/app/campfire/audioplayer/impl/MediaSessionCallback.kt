@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import app.campfire.audioplayer.impl.forwarding.isAutoController
+import app.campfire.audioplayer.impl.forwarding.shouldPlayRemoteChime
 
 @SuppressLint("UnsafeOptInUsageError")
 internal class MediaSessionCallback(
@@ -77,7 +78,7 @@ internal class MediaSessionCallback(
           )
         }
       },
-      onRemoteAddBookmark = ::createRemoteBookmark,
+      onRemoteAddBookmark = { createRemoteBookmark() },
     )
     serviceScope.launch {
       combine(
@@ -157,9 +158,10 @@ internal class MediaSessionCallback(
     }
 
     val speedButton = if (component.androidAutoSettings.speedButtonEnabled) {
-      val speedLabel = player.playbackSpeed.value.readableHundredths
+      val currentSpeed = player.playbackSpeed.value
+      val speedLabel = currentSpeed.readableHundredths
       CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-        .setCustomIconResId(R.drawable.ic_notification_playback_speed)
+        .setCustomIconResId(speedButtonIconRes(currentSpeed))
         .setDisplayName(context.getString(R.string.exo_controls_cycle_speed, speedLabel))
         .setSessionCommand(cycleSpeedCommand)
         .setSlots(CommandButton.SLOT_OVERFLOW)
@@ -243,7 +245,7 @@ internal class MediaSessionCallback(
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
       }
       WidgetSessionCommand.ADD_BOOKMARK -> {
-        createRemoteBookmark()
+        createRemoteBookmark(playChime = session.shouldPlayRemoteChime(controller))
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
       }
       else -> return super.onCustomCommand(session, controller, customCommand, args)
@@ -319,6 +321,7 @@ internal class MediaSessionCallback(
     // Media3 routes media button key events through this callback before processing them,
     // allowing us to intercept and redirect next/prev to seek when the setting is disabled.
     val isAuto = session.isAutoController(controllerInfo)
+    val playChime = session.shouldPlayRemoteChime(controllerInfo)
 
     if (keyEvent != null) {
       when (keyEvent.keyCode) {
@@ -326,7 +329,7 @@ internal class MediaSessionCallback(
         KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
         KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> {
           if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
-            performRemoteSkipForward()
+            performRemoteSkipForward(playChime = playChime)
           }
           return true
         }
@@ -334,7 +337,7 @@ internal class MediaSessionCallback(
         KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
         KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> {
           if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
-            performRemoteSkipBackward()
+            performRemoteSkipBackward(playChime = playChime)
           }
           return true
         }
@@ -442,21 +445,21 @@ internal class MediaSessionCallback(
     }
   }
 
-  private fun performRemoteSkipForward() {
+  private fun performRemoteSkipForward(playChime: Boolean = true) {
     player.seekForward()
-    if (component.playbackSettings.remoteSkipChimeEnabled) {
+    if (playChime && component.playbackSettings.remoteSkipChimeEnabled) {
       feedbackPlayer.playTone(RemoteFeedbackTone.SKIP_FORWARD)
     }
   }
 
-  private fun performRemoteSkipBackward() {
+  private fun performRemoteSkipBackward(playChime: Boolean = true) {
     player.seekBackward()
-    if (component.playbackSettings.remoteSkipChimeEnabled) {
+    if (playChime && component.playbackSettings.remoteSkipChimeEnabled) {
       feedbackPlayer.playTone(RemoteFeedbackTone.SKIP_BACKWARD)
     }
   }
 
-  private fun createRemoteBookmark() {
+  private fun createRemoteBookmark(playChime: Boolean = true) {
     serviceScope.launch {
       try {
         val currentSession = player.preparedSession
@@ -474,7 +477,7 @@ internal class MediaSessionCallback(
             timestamp = timestamp,
             title = title,
           )
-          if (component.playbackSettings.remoteBookmarkChimeEnabled) {
+          if (playChime && component.playbackSettings.remoteBookmarkChimeEnabled) {
             feedbackPlayer.playTone(RemoteFeedbackTone.BOOKMARK_ADDED)
           }
           if (component.playbackSettings.remoteBookmarkVibrateEnabled) {
