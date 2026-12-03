@@ -4,7 +4,9 @@
 package app.campfire.sessions.sync
 
 import app.campfire.core.coroutines.DispatcherProvider
+import app.campfire.core.di.AppScope
 import app.campfire.core.di.UserScope
+import app.campfire.core.di.qualifier.ForScope
 import app.campfire.core.logging.Cork
 import app.campfire.core.model.Session
 import app.campfire.core.session.UserSession
@@ -19,11 +21,13 @@ import dev.jordond.connectivity.Connectivity
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import kotlin.concurrent.Volatile
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 interface RemoteSessionsUpdater {
 
@@ -43,20 +47,27 @@ class NetworkRemoteSessionsUpdater(
   private val fatherTime: FatherTime,
   private val playbackSettings: PlaybackSettings,
   private val dispatcherProvider: DispatcherProvider,
+  @ForScope(AppScope::class) private val applicationScope: CoroutineScope,
 ) : RemoteSessionsUpdater {
 
+  @Volatile
   private var lastSyncTimeMs: Long = 0L
+
+  @Volatile
   private var currentSyncJob: Job? = null
 
-  override suspend fun update(skipInterval: Boolean) = withContext(dispatcherProvider.computation) {
-    // Check for running jobs
-    if (currentSyncJob != null && currentSyncJob!!.isActive) {
+  @Volatile
+  private var pendingSkipInterval: Boolean = false
+
+  override suspend fun update(skipInterval: Boolean) {
+    // Check for running jobs without blocking callers (e.g. local playback start)
+    if (currentSyncJob?.isActive == true) {
       if (skipInterval) {
-        currentSyncJob!!.join()
+        pendingSkipInterval = true
       } else {
         wbark { "A sync job is already in progress, skipping" }
-        return@withContext
       }
+      return
     }
 
     val unmeteredIntervalMs = playbackSettings.syncIntervalUnmetered.inWholeMilliseconds
@@ -66,37 +77,58 @@ class NetworkRemoteSessionsUpdater(
     // shorter of the two intervals before touching platform connectivity. The final
     // (possibly stricter) interval is re-checked against the actual connection below.
     val elapsedSinceSync = fatherTime.nowInEpochMillis() - lastSyncTimeMs
-    if (elapsedSinceSync < minOf(unmeteredIntervalMs, meteredIntervalMs) && !skipInterval) return@withContext
+    if (elapsedSinceSync < minOf(unmeteredIntervalMs, meteredIntervalMs) && !skipInterval) return
 
-    // Check for connectivity
-    val status = connectivity.status()
-    if (status.isConnected) {
-      val elapsed = fatherTime.nowInEpochMillis() - lastSyncTimeMs
-      val interval = when {
-        status.isMetered -> meteredIntervalMs
-        else -> unmeteredIntervalMs
-      }
+    launchSync(
+      skipInterval = skipInterval,
+      unmeteredIntervalMs = unmeteredIntervalMs,
+      meteredIntervalMs = meteredIntervalMs,
+    )
+  }
 
-      if (elapsed >= interval || skipInterval) {
-        ibark { "Starting session sync with $status connection" }
-        currentSyncJob = async {
-          try {
-            syncLocalSessionsToServer()
-          } catch (e: Exception) {
-            ebark { "Error syncing local sessions to the server: $e" }
-          } finally {
-            lastSyncTimeMs = fatherTime.nowInEpochMillis()
+  private fun launchSync(
+    skipInterval: Boolean,
+    unmeteredIntervalMs: Long = playbackSettings.syncIntervalUnmetered.inWholeMilliseconds,
+    meteredIntervalMs: Long = playbackSettings.syncIntervalMetered.inWholeMilliseconds,
+  ) {
+    currentSyncJob = applicationScope.launch(dispatcherProvider.computation) {
+      var syncSucceeded = false
+      try {
+        // Check for connectivity
+        val status = connectivity.status()
+        if (status.isConnected) {
+          val elapsed = fatherTime.nowInEpochMillis() - lastSyncTimeMs
+          val interval = when {
+            status.isMetered -> meteredIntervalMs
+            else -> unmeteredIntervalMs
+          }
+
+          if (elapsed >= interval || skipInterval) {
+            ibark { "Starting session sync with $status connection" }
+            syncSucceeded = syncLocalSessionsToServer()
+          }
+        } else {
+          wbark { "Network is not currently connected deferring sync" }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        ebark { "Error syncing local sessions to the server: $e" }
+      } finally {
+        lastSyncTimeMs = fatherTime.nowInEpochMillis()
+        if (pendingSkipInterval) {
+          pendingSkipInterval = false
+          if (syncSucceeded) {
+            launchSync(skipInterval = true)
           }
         }
       }
-    } else {
-      wbark { "Network is not currently connected deferring sync" }
     }
   }
 
-  private suspend fun syncLocalSessionsToServer() {
+  private suspend fun syncLocalSessionsToServer(): Boolean {
     // Read local sessions from db
-    val currentUserId = userSession.userId ?: return
+    val currentUserId = userSession.userId ?: return true
 
     // Sessions with an attach in flight are pending: exactly one sync path may ever report
     // a listening interval, so they wait for the attach to resolve to SERVER or LOCAL.
@@ -105,8 +137,16 @@ class NetworkRemoteSessionsUpdater(
 
     val (serverOwned, localOwned) = sessions.partition { it.serverSessionId != null }
 
-    serverOwned.forEach { session -> syncServerSession(session) }
-    syncLocalSessions(localOwned)
+    var allSucceeded = true
+    serverOwned.forEach { session ->
+      if (!syncServerSession(session)) {
+        allSucceeded = false
+      }
+    }
+    if (!syncLocalSessions(localOwned)) {
+      allSucceeded = false
+    }
+    return allSucceeded
   }
 
   /**
@@ -115,12 +155,12 @@ class NetworkRemoteSessionsUpdater(
    * same-device supersession): the row detaches and falls back to the local path — where
    * the watermark ensures only the still-unreported remainder is ever uploaded.
    */
-  private suspend fun syncServerSession(session: Session) {
-    val serverSessionId = session.serverSessionId ?: return
+  private suspend fun syncServerSession(session: Session): Boolean {
+    val serverSessionId = session.serverSessionId ?: return true
     val delta = session.timeListening - session.reportedTimeListening
     val isEnded = session.isFinished || session.isDeleted || !session.isActive
 
-    if (delta <= Duration.ZERO && !isEnded) return
+    if (delta <= Duration.ZERO && !isEnded) return true
 
     val result = if (isEnded) {
       // Close carries the final delta inline (or an empty body when there is none — a
@@ -140,6 +180,7 @@ class NetworkRemoteSessionsUpdater(
       )
     }
 
+    var succeeded = true
     result
       .onSuccess {
         if (isEnded) {
@@ -162,12 +203,14 @@ class NetworkRemoteSessionsUpdater(
             sessionDataSource.clearServerSession(session.libraryItem.id)
           }
         } else {
+          succeeded = false
           ebark(error) { "Failed to sync server session $serverSessionId" }
         }
       }
+    return succeeded
   }
 
-  private suspend fun syncLocalSessions(sessions: List<Session>) {
+  private suspend fun syncLocalSessions(sessions: List<Session>): Boolean {
     // Filter out any with insufficient listening time, counting only what the local path
     // still owes: time already reported through a (now dead) server session must never be
     // re-uploaded — the server sums listening stats across session rows.
@@ -179,6 +222,7 @@ class NetworkRemoteSessionsUpdater(
         session.timeListening > 5.seconds
       }
 
+    var succeeded = true
     if (localSessions.isNotEmpty()) {
       val networkPlaybackSessions = localSessions.map { networkSessionMapper.map(it) }
       val result = api.syncLocalSessions(networkPlaybackSessions)
@@ -203,11 +247,13 @@ class NetworkRemoteSessionsUpdater(
           }
         }
         .onFailure { t ->
+          succeeded = false
           ebark(t) { "Failed to sync for user" }
         }
     } else {
       dbark { "Local sessions empty, skipping sync" }
     }
+    return succeeded
   }
 
   private fun Duration.asSecondsDouble(): Double = inWholeMilliseconds / 1000.0

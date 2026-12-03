@@ -11,6 +11,8 @@ import coil3.request.ErrorResult
 import coil3.request.ImageResult
 import coil3.request.SuccessResult
 import coil3.size.pxOrElse
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import kotlinx.io.IOException
 
 /**
  * Rewrites Audiobookshelf cover/author image requests to ask the server for a rendition sized to the
@@ -47,33 +49,64 @@ class CoverSizingInterceptor : Interceptor {
     val result = chain.withRequest(request).proceed()
     if (result is SuccessResult) return result
 
-    // 1st Fallback: try un-sized original URL (handles server WebP or specific dimension cache failures)
-    val defaultResult = chain.proceed()
-    if (defaultResult is SuccessResult) return defaultResult
+    if (!result.isNetworkUnreachableFailure()) {
+      // 1st Fallback: try un-sized original URL (handles server WebP or specific dimension cache failures)
+      val defaultResult = chain.proceed()
+      if (defaultResult is SuccessResult) return defaultResult
 
-    // 2nd Fallback: request raw=1 to bypass server thumbnail cache / sharp resize failures
-    val rawUrl = CoverUrls.raw(url)
-    if (rawUrl != url) {
-      val rawRequest = chain.request.newBuilder()
-        .data(rawUrl)
-        .build()
-      val rawResult = chain.withRequest(rawRequest).proceed()
-      if (rawResult is SuccessResult) return rawResult
+      // 2nd Fallback: request raw=1 to bypass server thumbnail cache / sharp resize failures
+      if (!defaultResult.isNetworkUnreachableFailure()) {
+        val rawUrl = CoverUrls.raw(url)
+        if (rawUrl != url) {
+          val rawRequest = chain.request.newBuilder()
+            .data(rawUrl)
+            .build()
+          val rawResult = chain.withRequest(rawRequest).proceed()
+          if (rawResult is SuccessResult) return rawResult
+        }
+      }
     }
 
     // 3rd Fallback (Offline / Disk Cache Resiliency):
-    // When network fails (e.g. offline, airplane mode, or data black spot), check if any other
+    // When network fails (e.g. offline, server stopped, airplane mode, or data black spot), check if any other
     // rendition of this cover exists in Coil's disk/memory cache. Setting networkCachePolicy(CachePolicy.DISABLED)
     // instructs Coil to only read from disk/memory without making network requests.
     val targetWidth = widthPx ?: CoverUrls.ARTWORK_WIDTH
+    findCachedFallback(
+      chain = chain,
+      originalUrl = url,
+      sizedUrl = sizedUrl,
+      targetWidth = targetWidth,
+    )?.let { return it }
+
+    return result
+  }
+
+  private suspend fun findCachedFallback(
+    chain: Interceptor.Chain,
+    originalUrl: String,
+    sizedUrl: String,
+    targetWidth: Int,
+  ): ImageResult? {
     val candidateWidths = CoverUrls.WIDTH_BUCKETS
       .sortedWith(
         compareBy<Int> { if (it <= targetWidth) 0 else 1 }
           .thenByDescending { if (it <= targetWidth) it else -it },
       )
+    val baseUrl = originalUrl.substringBefore('?').takeIf { it != originalUrl }
+    val sourceUrls = listOfNotNull(originalUrl, baseUrl)
 
-    for (bucket in candidateWidths) {
-      val candidateUrl = CoverUrls.sized(url, bucket)
+    val candidateKeys = buildList {
+      for (src in sourceUrls) {
+        for (bucket in candidateWidths) {
+          add(CoverUrls.sized(src, bucket))
+        }
+        add(CoverUrls.raw(src))
+        add(src)
+      }
+    }.distinct()
+
+    for (candidateUrl in candidateKeys) {
       if (candidateUrl == sizedUrl) continue
       val cacheOnlyRequest = chain.request.newBuilder()
         .data(candidateUrl)
@@ -82,26 +115,20 @@ class CoverSizingInterceptor : Interceptor {
       val cachedResult = chain.withRequest(cacheOnlyRequest).proceed()
       if (cachedResult is SuccessResult) return cachedResult
     }
+    return null
+  }
 
-    if (rawUrl != sizedUrl) {
-      val cachedRawRequest = chain.request.newBuilder()
-        .data(rawUrl)
-        .networkCachePolicy(CachePolicy.DISABLED)
-        .build()
-      val cachedRawResult = chain.withRequest(cachedRawRequest).proceed()
-      if (cachedRawResult is SuccessResult) return cachedRawResult
+  private fun ImageResult.isNetworkUnreachableFailure(): Boolean {
+    val error = this as? ErrorResult ?: return false
+    var current: Throwable? = error.throwable
+    val visited = HashSet<Throwable>()
+    while (current != null && visited.add(current)) {
+      if (current is IOException || current is HttpRequestTimeoutException) {
+        return true
+      }
+      current = current.cause
     }
-
-    if (url != sizedUrl) {
-      val cachedUnsizedRequest = chain.request.newBuilder()
-        .data(url)
-        .networkCachePolicy(CachePolicy.DISABLED)
-        .build()
-      val cachedUnsizedResult = chain.withRequest(cachedUnsizedRequest).proceed()
-      if (cachedUnsizedResult is SuccessResult) return cachedUnsizedResult
-    }
-
-    return result
+    return false
   }
 
   internal companion object {

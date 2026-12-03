@@ -144,6 +144,8 @@ class SqlDelightSessionDataSource(
           "Existing session is still young enough[${elapsed.milliseconds} < ${devSettings.sessionAge}], " +
             "returning it."
         }
+        val upgradeToLocal = playMethod == PlayMethod.Local &&
+          (existingSession.playMethod != PlayMethod.Local || existingSession.hlsStreamPath != null)
         write {
           db.sessionQueries.transaction {
             db.sessionQueries.deactivateAll(currentUserId)
@@ -152,9 +154,27 @@ class SqlDelightSessionDataSource(
               userId = currentUserId,
               episodeId = episodeId.orEmpty(),
             )
+            if (upgradeToLocal) {
+              db.sessionQueries.clearServerSession(
+                libraryItemId = libraryItemId,
+                userId = currentUserId,
+              )
+              db.sessionQueries.updatePlayMethod(
+                playMethod = PlayMethod.Local,
+                libraryItemId = libraryItemId,
+                userId = currentUserId,
+              )
+            }
           }
         }
-        val hydrated = hydrateSession(existingSession.copy(isActive = true))
+        val hydrated = hydrateSession(
+          existingSession.copy(
+            isActive = true,
+            playMethod = if (upgradeToLocal) PlayMethod.Local else existingSession.playMethod,
+            serverSessionId = if (upgradeToLocal) null else existingSession.serverSessionId,
+            hlsStreamPath = if (upgradeToLocal) null else existingSession.hlsStreamPath,
+          ),
+        )
         if (hydrated != null) return hydrated
       } else {
         ibark {

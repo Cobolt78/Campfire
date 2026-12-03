@@ -113,6 +113,7 @@ This document captures all custom features, bug fixes, and UI improvements added
 106. [Auto-Pause Playback When Opening Edit Bookmark (v1.2.59)](#106-auto-pause-playback-when-opening-edit-bookmark-v1259)
 107. [Android Auto Playback Speed Cycle Button Option (v1.2.60)](#107-android-auto-playback-speed-cycle-button-option-v1260)
 108. [Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)](#108-dynamic-android-auto-speed-icons--chime-suppression-on-android-auto--lock-screen-v1261)
+109. [Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)](#109-offline-playback-startup-reachability-fail-fast--cover-cache-resiliency-fixes-v1261)
 
 ---
 
@@ -3392,4 +3393,33 @@ Replaced the static speedometer button icon on Android Auto with 51 crisp tintab
 * `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedIconAndChimeTest.kt`
 * `gradle.properties`
 * `CHANGELOG.md`
+* `CUSTOM_MODIFICATIONS.md`
+
+---
+
+## 109. Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)
+
+### Summary
+Eliminated 30–90 second offline stalls when playing downloaded audiobooks and displaying cached cover art while the Audiobookshelf server is unreachable or stopped.
+
+### Key Details
+1. **Non-Blocking Session Sync on Playback Start (`RemoteSessionsUpdater.kt`)**:
+   - Replaced `withContext(...) { async { ... } }` and `currentSyncJob!!.join()` in `NetworkRemoteSessionsUpdater.update()` with fire-and-forget launching on `applicationScope`, queueing at most one follow-up `skipInterval` sync pass if an active sync finishes cleanly. Switching or starting downloaded books no longer blocks 30 seconds on `/api/session/local-all` before `ExoPlayer` prepares local media.
+2. **Server Reachability Timeout Detection (`ServerReachabilityPlugin.kt`, `ConnectFailure.android.kt`, `ServerReachabilityTest.kt`)**:
+   - Updated `Throwable.isConnectFailure()` and Android `isPlatformConnectFailure()` to treat `HttpRequestTimeoutException` and `SocketTimeoutException` (including cause chains) as server-unreachable failures so subsequent API and cover requests fail fast via `ServerUnreachableException` instead of waiting for repeated 30-second timeouts.
+3. **Instant Offline Cover Disk-Cache Fallback & Thumbnail Prefetch (`CoverSizingInterceptor.kt`, `CoverSizingInterceptorTest.kt`, `AndroidOfflineDownloadManager.kt`)**:
+   - Skipped redundant un-sized and `raw=1` network retry requests whenever the primary cover request fails with a connectivity/timeout `IOException` / `HttpRequestTimeoutException`, jumping straight to the offline disk-cache fallback (including query-stripped base cover URLs matching `CoverContentProvider` cache keys).
+   - Added the `400` thumbnail bucket alongside `800` and `1200` in `AndroidOfflineDownloadManager.prefetchCover()` so list/grid thumbnails are pre-cached on download.
+4. **Enforce `PlayMethod.Local` on Reused Sessions (`SqlDelightSessionDataSource.kt`)**:
+   - Updated `createOrStartSession()` so reusing a same-day session row for a downloaded book upgrades `playMethod` to `PlayMethod.Local` and clears stale `serverSessionId` / `hlsStreamPath` instead of attempting remote HLS playback.
+
+### Modified Files:
+* `features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/RemoteSessionsUpdater.kt`
+* `features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/db/SqlDelightSessionDataSource.kt`
+* `data/network/impl/src/commonMain/kotlin/app/campfire/network/reachability/ServerReachabilityPlugin.kt`
+* `data/network/impl/src/androidMain/kotlin/app/campfire/network/reachability/ConnectFailure.android.kt`
+* `data/network/impl/src/commonTest/kotlin/app/campfire/network/reachability/ServerReachabilityTest.kt`
+* `app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt`
+* `app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt`
 * `CUSTOM_MODIFICATIONS.md`

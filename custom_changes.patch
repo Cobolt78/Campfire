@@ -678,10 +678,10 @@ index c0278c85..7060f61a 100644
  
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 00000000..e6b2d8e1
+index 00000000..8735bf37
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3395 @@
+@@ -0,0 +1,3425 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -797,6 +797,7 @@ index 00000000..e6b2d8e1
 +106. [Auto-Pause Playback When Opening Edit Bookmark (v1.2.59)](#106-auto-pause-playback-when-opening-edit-bookmark-v1259)
 +107. [Android Auto Playback Speed Cycle Button Option (v1.2.60)](#107-android-auto-playback-speed-cycle-button-option-v1260)
 +108. [Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)](#108-dynamic-android-auto-speed-icons--chime-suppression-on-android-auto--lock-screen-v1261)
++109. [Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)](#109-offline-playback-startup-reachability-fail-fast--cover-cache-resiliency-fixes-v1261)
 +
 +---
 +
@@ -4077,6 +4078,35 @@ index 00000000..e6b2d8e1
 +* `gradle.properties`
 +* `CHANGELOG.md`
 +* `CUSTOM_MODIFICATIONS.md`
++
++---
++
++## 109. Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)
++
++### Summary
++Eliminated 30–90 second offline stalls when playing downloaded audiobooks and displaying cached cover art while the Audiobookshelf server is unreachable or stopped.
++
++### Key Details
++1. **Non-Blocking Session Sync on Playback Start (`RemoteSessionsUpdater.kt`)**:
++   - Replaced `withContext(...) { async { ... } }` and `currentSyncJob!!.join()` in `NetworkRemoteSessionsUpdater.update()` with fire-and-forget launching on `applicationScope`, queueing at most one follow-up `skipInterval` sync pass if an active sync finishes cleanly. Switching or starting downloaded books no longer blocks 30 seconds on `/api/session/local-all` before `ExoPlayer` prepares local media.
++2. **Server Reachability Timeout Detection (`ServerReachabilityPlugin.kt`, `ConnectFailure.android.kt`, `ServerReachabilityTest.kt`)**:
++   - Updated `Throwable.isConnectFailure()` and Android `isPlatformConnectFailure()` to treat `HttpRequestTimeoutException` and `SocketTimeoutException` (including cause chains) as server-unreachable failures so subsequent API and cover requests fail fast via `ServerUnreachableException` instead of waiting for repeated 30-second timeouts.
++3. **Instant Offline Cover Disk-Cache Fallback & Thumbnail Prefetch (`CoverSizingInterceptor.kt`, `CoverSizingInterceptorTest.kt`, `AndroidOfflineDownloadManager.kt`)**:
++   - Skipped redundant un-sized and `raw=1` network retry requests whenever the primary cover request fails with a connectivity/timeout `IOException` / `HttpRequestTimeoutException`, jumping straight to the offline disk-cache fallback (including query-stripped base cover URLs matching `CoverContentProvider` cache keys).
++   - Added the `400` thumbnail bucket alongside `800` and `1200` in `AndroidOfflineDownloadManager.prefetchCover()` so list/grid thumbnails are pre-cached on download.
++4. **Enforce `PlayMethod.Local` on Reused Sessions (`SqlDelightSessionDataSource.kt`)**:
++   - Updated `createOrStartSession()` so reusing a same-day session row for a downloaded book upgrades `playMethod` to `PlayMethod.Local` and clears stale `serverSessionId` / `hlsStreamPath` instead of attempting remote HLS playback.
++
++### Modified Files:
++* `features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/RemoteSessionsUpdater.kt`
++* `features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/db/SqlDelightSessionDataSource.kt`
++* `data/network/impl/src/commonMain/kotlin/app/campfire/network/reachability/ServerReachabilityPlugin.kt`
++* `data/network/impl/src/androidMain/kotlin/app/campfire/network/reachability/ConnectFailure.android.kt`
++* `data/network/impl/src/commonTest/kotlin/app/campfire/network/reachability/ServerReachabilityTest.kt`
++* `app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt`
++* `app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt`
++* `CUSTOM_MODIFICATIONS.md`
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 00000000..387259bd
@@ -5062,10 +5092,10 @@ index c6e76769..e497fca6 100644
    private val application: Application,
    private val updateFlowLauncher: PlayUpdateFlowLauncher,
 diff --git a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt b/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
-index ba73d732..fcfa0fb0 100644
+index ba73d732..9d696ae1 100644
 --- a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
 +++ b/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
-@@ -6,7 +6,10 @@ package app.campfire.common.image
+@@ -6,8 +6,13 @@ package app.campfire.common.image
  import app.campfire.core.image.CoverUrls
  import coil3.intercept.Interceptor
  import coil3.network.httpHeaders
@@ -5074,9 +5104,12 @@ index ba73d732..fcfa0fb0 100644
  import coil3.request.ImageResult
 +import coil3.request.SuccessResult
  import coil3.size.pxOrElse
++import io.ktor.client.plugins.HttpRequestTimeoutException
++import kotlinx.io.IOException
  
  /**
-@@ -17,6 +20,14 @@ import coil3.size.pxOrElse
+  * Rewrites Audiobookshelf cover/author image requests to ask the server for a rendition sized to the
+@@ -17,6 +22,14 @@ import coil3.size.pxOrElse
   * grid request a small width while the expanded player requests a large one — no call-site changes
   * needed. The rewritten URL becomes the memory/disk cache key, so each rendition is cached independently
   * and [CoverUrls.sized] is the single source of truth for anyone that needs to look an entry up directly.
@@ -5091,7 +5124,7 @@ index ba73d732..fcfa0fb0 100644
   */
  class CoverSizingInterceptor : Interceptor {
  
-@@ -33,7 +44,64 @@ class CoverSizingInterceptor : Interceptor {
+@@ -33,7 +46,89 @@ class CoverSizingInterceptor : Interceptor {
        .data(sizedUrl)
        .httpHeaders(headers)
        .build()
@@ -5099,33 +5132,64 @@ index ba73d732..fcfa0fb0 100644
 +    val result = chain.withRequest(request).proceed()
 +    if (result is SuccessResult) return result
 +
-+    // 1st Fallback: try un-sized original URL (handles server WebP or specific dimension cache failures)
-+    val defaultResult = chain.proceed()
-+    if (defaultResult is SuccessResult) return defaultResult
++    if (!result.isNetworkUnreachableFailure()) {
++      // 1st Fallback: try un-sized original URL (handles server WebP or specific dimension cache failures)
++      val defaultResult = chain.proceed()
++      if (defaultResult is SuccessResult) return defaultResult
 +
-+    // 2nd Fallback: request raw=1 to bypass server thumbnail cache / sharp resize failures
-+    val rawUrl = CoverUrls.raw(url)
-+    if (rawUrl != url) {
-+      val rawRequest = chain.request.newBuilder()
-+        .data(rawUrl)
-+        .build()
-+      val rawResult = chain.withRequest(rawRequest).proceed()
-+      if (rawResult is SuccessResult) return rawResult
++      // 2nd Fallback: request raw=1 to bypass server thumbnail cache / sharp resize failures
++      if (!defaultResult.isNetworkUnreachableFailure()) {
++        val rawUrl = CoverUrls.raw(url)
++        if (rawUrl != url) {
++          val rawRequest = chain.request.newBuilder()
++            .data(rawUrl)
++            .build()
++          val rawResult = chain.withRequest(rawRequest).proceed()
++          if (rawResult is SuccessResult) return rawResult
++        }
++      }
 +    }
 +
 +    // 3rd Fallback (Offline / Disk Cache Resiliency):
-+    // When network fails (e.g. offline, airplane mode, or data black spot), check if any other
++    // When network fails (e.g. offline, server stopped, airplane mode, or data black spot), check if any other
 +    // rendition of this cover exists in Coil's disk/memory cache. Setting networkCachePolicy(CachePolicy.DISABLED)
 +    // instructs Coil to only read from disk/memory without making network requests.
 +    val targetWidth = widthPx ?: CoverUrls.ARTWORK_WIDTH
++    findCachedFallback(
++      chain = chain,
++      originalUrl = url,
++      sizedUrl = sizedUrl,
++      targetWidth = targetWidth,
++    )?.let { return it }
++
++    return result
++  }
++
++  private suspend fun findCachedFallback(
++    chain: Interceptor.Chain,
++    originalUrl: String,
++    sizedUrl: String,
++    targetWidth: Int,
++  ): ImageResult? {
 +    val candidateWidths = CoverUrls.WIDTH_BUCKETS
 +      .sortedWith(
 +        compareBy<Int> { if (it <= targetWidth) 0 else 1 }
 +          .thenByDescending { if (it <= targetWidth) it else -it },
 +      )
++    val baseUrl = originalUrl.substringBefore('?').takeIf { it != originalUrl }
++    val sourceUrls = listOfNotNull(originalUrl, baseUrl)
 +
-+    for (bucket in candidateWidths) {
-+      val candidateUrl = CoverUrls.sized(url, bucket)
++    val candidateKeys = buildList {
++      for (src in sourceUrls) {
++        for (bucket in candidateWidths) {
++          add(CoverUrls.sized(src, bucket))
++        }
++        add(CoverUrls.raw(src))
++        add(src)
++      }
++    }.distinct()
++
++    for (candidateUrl in candidateKeys) {
 +      if (candidateUrl == sizedUrl) continue
 +      val cacheOnlyRequest = chain.request.newBuilder()
 +        .data(candidateUrl)
@@ -5134,26 +5198,20 @@ index ba73d732..fcfa0fb0 100644
 +      val cachedResult = chain.withRequest(cacheOnlyRequest).proceed()
 +      if (cachedResult is SuccessResult) return cachedResult
 +    }
++    return null
++  }
 +
-+    if (rawUrl != sizedUrl) {
-+      val cachedRawRequest = chain.request.newBuilder()
-+        .data(rawUrl)
-+        .networkCachePolicy(CachePolicy.DISABLED)
-+        .build()
-+      val cachedRawResult = chain.withRequest(cachedRawRequest).proceed()
-+      if (cachedRawResult is SuccessResult) return cachedRawResult
++  private fun ImageResult.isNetworkUnreachableFailure(): Boolean {
++    val error = this as? ErrorResult ?: return false
++    var current: Throwable? = error.throwable
++    val visited = HashSet<Throwable>()
++    while (current != null && visited.add(current)) {
++      if (current is IOException || current is HttpRequestTimeoutException) {
++        return true
++      }
++      current = current.cause
 +    }
-+
-+    if (url != sizedUrl) {
-+      val cachedUnsizedRequest = chain.request.newBuilder()
-+        .data(url)
-+        .networkCachePolicy(CachePolicy.DISABLED)
-+        .build()
-+      val cachedUnsizedResult = chain.withRequest(cachedUnsizedRequest).proceed()
-+      if (cachedUnsizedResult is SuccessResult) return cachedUnsizedResult
-+    }
-+
-+    return result
++    return false
    }
  
    internal companion object {
@@ -5237,7 +5295,7 @@ index 7b8dac4a..ecc96c47 100644
      "collections" -> CollectionsScreen
      "playlists" -> PlaylistsScreen
 diff --git a/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt b/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt
-index 2becf9ee..bc8277d9 100644
+index 2becf9ee..fa23df33 100644
 --- a/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt
 +++ b/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt
 @@ -6,11 +6,14 @@ package app.campfire.common.image
@@ -5255,7 +5313,15 @@ index 2becf9ee..bc8277d9 100644
  import coil3.request.ImageRequest
  import coil3.request.ImageResult
  import coil3.request.SuccessResult
-@@ -69,6 +72,50 @@ class CoverSizingInterceptorTest {
+@@ -18,6 +21,7 @@ import coil3.size.Dimension
+ import coil3.size.Size
+ import kotlin.test.Test
+ import kotlinx.coroutines.test.runTest
++import kotlinx.io.IOException
+ 
+ class CoverSizingInterceptorTest {
+ 
+@@ -69,6 +73,74 @@ class CoverSizingInterceptorTest {
      assertThat(chain.proceedCount).isEqualTo(1)
    }
  
@@ -5303,14 +5369,39 @@ index 2becf9ee..bc8277d9 100644
 +    assertThat((result as SuccessResult).request.data).isEqualTo("$cover&width=800")
 +  }
 +
++  @Test
++  fun skips_network_fallbacks_and_uses_cache_on_network_io_error() = runTest {
++    val networkCalls = mutableListOf<String>()
++    val chain = FakeChain(
++      request(cover),
++      Size(Dimension(1200), Dimension(1200)),
++      shouldFail = { req ->
++        val isCacheOnly = req.networkCachePolicy == CachePolicy.DISABLED
++        if (!isCacheOnly) {
++          networkCalls += req.data.toString()
++          true
++        } else {
++          !req.data.toString().contains("width=800")
++        }
++      },
++      failureThrowable = IOException("Request timeout"),
++    )
++    val result = interceptor.intercept(chain)
++    assertThat(result).isInstanceOf<SuccessResult>()
++    assertThat((result as SuccessResult).request.data).isEqualTo("$cover&width=800")
++    // Only the initial sized network call should run; un-sized and raw=1 network retries must be skipped.
++    assertThat(networkCalls).isEqualTo(listOf("$cover&width=1200"))
++  }
++
    private fun request(url: String) = ImageRequest.Builder(PlatformContext.INSTANCE).data(url).build()
  
    /** Records the request handed to [proceed] after [withRequest]; null when proceeded with the original. */
-@@ -76,22 +123,27 @@ class CoverSizingInterceptorTest {
+@@ -76,22 +148,30 @@ class CoverSizingInterceptorTest {
      override val request: ImageRequest,
      override val size: Size,
      private val replaced: Boolean = false,
 +    private val shouldFail: (ImageRequest) -> Boolean = { false },
++    private val failureThrowable: Throwable = RuntimeException("Failed"),
    ) : Interceptor.Chain {
      var proceeded: ImageRequest? = null
      var proceedCount = 0
@@ -5318,11 +5409,13 @@ index 2becf9ee..bc8277d9 100644
  
      override fun withRequest(request: ImageRequest): Interceptor.Chain =
 -      FakeChain(request, size, replaced = true).also { it.parent = this }
-+      FakeChain(request, size, replaced = true, shouldFail = shouldFail).also { it.parent = this }
++      FakeChain(request, size, replaced = true, shouldFail = shouldFail, failureThrowable = failureThrowable)
++        .also { it.parent = this }
  
      override fun withSize(size: Size): Interceptor.Chain =
 -      FakeChain(request, size, replaced).also { it.parent = parent }
-+      FakeChain(request, size, replaced, shouldFail = shouldFail).also { it.parent = parent }
++      FakeChain(request, size, replaced, shouldFail = shouldFail, failureThrowable = failureThrowable)
++        .also { it.parent = parent }
  
      override suspend fun proceed(): ImageResult {
        val root = generateSequence(this) { it.parent }.last()
@@ -5330,7 +5423,7 @@ index 2becf9ee..bc8277d9 100644
        if (replaced) root.proceeded = request
 -      return SuccessResult(image = NoopImage, request = request)
 +      return if (shouldFail(request)) {
-+        ErrorResult(image = null, request = request, throwable = RuntimeException("Failed"))
++        ErrorResult(image = null, request = request, throwable = failureThrowable)
 +      } else {
 +        SuccessResult(image = NoopImage, request = request)
 +      }
@@ -9119,6 +9212,23 @@ index 00000000..5c73dbe9
 +    }
 +  """.trimIndent()
 +}
+diff --git a/data/network/impl/src/androidMain/kotlin/app/campfire/network/reachability/ConnectFailure.android.kt b/data/network/impl/src/androidMain/kotlin/app/campfire/network/reachability/ConnectFailure.android.kt
+index 1baf2831..5192a4b8 100644
+--- a/data/network/impl/src/androidMain/kotlin/app/campfire/network/reachability/ConnectFailure.android.kt
++++ b/data/network/impl/src/androidMain/kotlin/app/campfire/network/reachability/ConnectFailure.android.kt
+@@ -5,7 +5,11 @@ package app.campfire.network.reachability
+ 
+ import java.net.ConnectException
+ import java.net.NoRouteToHostException
++import java.net.SocketTimeoutException
+ import java.net.UnknownHostException
+ 
+ internal actual fun Throwable.isPlatformConnectFailure(): Boolean =
+-  this is ConnectException || this is NoRouteToHostException || this is UnknownHostException
++  this is ConnectException ||
++    this is NoRouteToHostException ||
++    this is SocketTimeoutException ||
++    this is UnknownHostException
 diff --git a/data/network/impl/src/commonMain/kotlin/app/campfire/network/KtorAudioBookShelfApi.kt b/data/network/impl/src/commonMain/kotlin/app/campfire/network/KtorAudioBookShelfApi.kt
 index 3a1d8f0a..8248589c 100644
 --- a/data/network/impl/src/commonMain/kotlin/app/campfire/network/KtorAudioBookShelfApi.kt
@@ -9366,6 +9476,38 @@ index f7d00892..a271bb9c 100644
    },
    realm = null,
  )
+diff --git a/data/network/impl/src/commonMain/kotlin/app/campfire/network/reachability/ServerReachabilityPlugin.kt b/data/network/impl/src/commonMain/kotlin/app/campfire/network/reachability/ServerReachabilityPlugin.kt
+index 885347aa..d36c4116 100644
+--- a/data/network/impl/src/commonMain/kotlin/app/campfire/network/reachability/ServerReachabilityPlugin.kt
++++ b/data/network/impl/src/commonMain/kotlin/app/campfire/network/reachability/ServerReachabilityPlugin.kt
+@@ -4,6 +4,8 @@
+ package app.campfire.network.reachability
+ 
+ import io.ktor.client.network.sockets.ConnectTimeoutException
++import io.ktor.client.network.sockets.SocketTimeoutException
++import io.ktor.client.plugins.HttpRequestTimeoutException
+ import io.ktor.client.plugins.api.ClientPlugin
+ import io.ktor.client.plugins.api.Send
+ import io.ktor.client.plugins.api.createClientPlugin
+@@ -34,10 +36,15 @@ internal fun serverReachabilityPlugin(
+ }
+ 
+ /**
+- * Whether [this] means no connection to the server could be established — as opposed to a slow
+- * or interrupted response, which says nothing about reachability.
++ * Whether [this] means no connection or timely response from the server could be established —
++ * including connect, socket, and request timeouts — so an offline or stopped server fails fast
++ * on subsequent requests instead of repeatedly blocking until timeout.
+  */
+ internal fun Throwable.isConnectFailure(): Boolean =
+-  this is ConnectTimeoutException || isPlatformConnectFailure()
++  this is ConnectTimeoutException ||
++    this is SocketTimeoutException ||
++    this is HttpRequestTimeoutException ||
++    isPlatformConnectFailure() ||
++    cause?.let { it !== this && it.isConnectFailure() } == true
+ 
+ internal expect fun Throwable.isPlatformConnectFailure(): Boolean
 diff --git a/data/network/impl/src/commonTest/kotlin/app/campfire/network/NetworkFakes.kt b/data/network/impl/src/commonTest/kotlin/app/campfire/network/NetworkFakes.kt
 index 93843f34..63225640 100644
 --- a/data/network/impl/src/commonTest/kotlin/app/campfire/network/NetworkFakes.kt
@@ -9452,6 +9594,42 @@ index 00000000..ce36290b
 +    assertEquals(120.5f, session.timeListening)
 +  }
 +}
+diff --git a/data/network/impl/src/commonTest/kotlin/app/campfire/network/reachability/ServerReachabilityTest.kt b/data/network/impl/src/commonTest/kotlin/app/campfire/network/reachability/ServerReachabilityTest.kt
+index 9660b2a3..ce774148 100644
+--- a/data/network/impl/src/commonTest/kotlin/app/campfire/network/reachability/ServerReachabilityTest.kt
++++ b/data/network/impl/src/commonTest/kotlin/app/campfire/network/reachability/ServerReachabilityTest.kt
+@@ -15,6 +15,7 @@ import io.ktor.client.HttpClient
+ import io.ktor.client.engine.mock.MockEngine
+ import io.ktor.client.engine.mock.respondOk
+ import io.ktor.client.network.sockets.ConnectTimeoutException
++import io.ktor.client.plugins.HttpRequestTimeoutException
+ import io.ktor.client.request.get
+ import kotlin.test.Test
+ import kotlin.time.Duration.Companion.seconds
+@@ -105,6 +106,23 @@ class ServerReachabilityTest {
+     assertThat(calls).isEqualTo(1)
+   }
+ 
++  @Test
++  fun `plugin marks request timeout as unreachable and fails fast without the network`() = runTest {
++    var calls = 0
++    val client = client {
++      calls++
++      throw HttpRequestTimeoutException("https://abs.example.com/api/me", 30_000L)
++    }
++
++    assertFailure { client.get("https://abs.example.com/api/me") }
++      .isInstanceOf<HttpRequestTimeoutException>()
++    assertThat(reachability.status.value).isEqualTo(Reachability.Unreachable)
++
++    assertFailure { client.get("https://abs.example.com/api/libraries") }
++      .isInstanceOf<ServerUnreachableException>()
++    assertThat(calls).isEqualTo(1)
++  }
++
+   @Test
+   fun `plugin treats any response as reachable`() = runTest {
+     reachability.unreachable(server)
 diff --git a/data/network/test/src/commonMain/kotlin/app/campfire/network/test/FakeAudioBookShelfApi.kt b/data/network/test/src/commonMain/kotlin/app/campfire/network/test/FakeAudioBookShelfApi.kt
 index 8ab31610..67d9e89a 100644
 --- a/data/network/test/src/commonMain/kotlin/app/campfire/network/test/FakeAudioBookShelfApi.kt
@@ -19005,7 +19183,7 @@ index 005378be..0c508b9a 100644
    }
  }
 diff --git a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/db/SqlDelightSessionDataSource.kt b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/db/SqlDelightSessionDataSource.kt
-index 3125af5c..ae6a54e0 100644
+index 3125af5c..e74b5aaf 100644
 --- a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/db/SqlDelightSessionDataSource.kt
 +++ b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/db/SqlDelightSessionDataSource.kt
 @@ -34,6 +34,7 @@ import app.cash.sqldelight.coroutines.mapToOneOrNull
@@ -19031,17 +19209,46 @@ index 3125af5c..ae6a54e0 100644
    }
  
    /**
-@@ -154,7 +154,8 @@ class SqlDelightSessionDataSource(
+@@ -144,6 +144,8 @@ class SqlDelightSessionDataSource(
+           "Existing session is still young enough[${elapsed.milliseconds} < ${devSettings.sessionAge}], " +
+             "returning it."
+         }
++        val upgradeToLocal = playMethod == PlayMethod.Local &&
++          (existingSession.playMethod != PlayMethod.Local || existingSession.hlsStreamPath != null)
+         write {
+           db.sessionQueries.transaction {
+             db.sessionQueries.deactivateAll(currentUserId)
+@@ -152,9 +154,28 @@ class SqlDelightSessionDataSource(
+               userId = currentUserId,
+               episodeId = episodeId.orEmpty(),
              )
++            if (upgradeToLocal) {
++              db.sessionQueries.clearServerSession(
++                libraryItemId = libraryItemId,
++                userId = currentUserId,
++              )
++              db.sessionQueries.updatePlayMethod(
++                playMethod = PlayMethod.Local,
++                libraryItemId = libraryItemId,
++                userId = currentUserId,
++              )
++            }
            }
          }
 -        return hydrateSession(existingSession)
-+        val hydrated = hydrateSession(existingSession.copy(isActive = true))
++        val hydrated = hydrateSession(
++          existingSession.copy(
++            isActive = true,
++            playMethod = if (upgradeToLocal) PlayMethod.Local else existingSession.playMethod,
++            serverSessionId = if (upgradeToLocal) null else existingSession.serverSessionId,
++            hlsStreamPath = if (upgradeToLocal) null else existingSession.hlsStreamPath,
++          ),
++        )
 +        if (hydrated != null) return hydrated
        } else {
          ibark {
            "Existing session is too old, creating new. Age [${elapsed.milliseconds}], " +
-@@ -243,6 +244,7 @@ class SqlDelightSessionDataSource(
+@@ -243,6 +264,7 @@ class SqlDelightSessionDataSource(
  
        // Hydrate with latest item
        hydrateSession(dbSession)
@@ -19049,7 +19256,7 @@ index 3125af5c..ae6a54e0 100644
      }
    }
  
-@@ -383,12 +385,23 @@ class SqlDelightSessionDataSource(
+@@ -383,12 +405,23 @@ class SqlDelightSessionDataSource(
      }
    }
  
@@ -19287,34 +19494,187 @@ index 28527b25..1ec266c1 100644
    }
  }
 diff --git a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/RemoteSessionsUpdater.kt b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/RemoteSessionsUpdater.kt
-index a378250f..1c217f50 100644
+index a378250f..1dba7037 100644
 --- a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/RemoteSessionsUpdater.kt
 +++ b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/RemoteSessionsUpdater.kt
-@@ -51,8 +51,12 @@ class NetworkRemoteSessionsUpdater(
-   override suspend fun update(skipInterval: Boolean) = withContext(dispatcherProvider.computation) {
-     // Check for running jobs
-     if (currentSyncJob != null && currentSyncJob!!.isActive) {
+@@ -4,7 +4,9 @@
+ package app.campfire.sessions.sync
+ 
+ import app.campfire.core.coroutines.DispatcherProvider
++import app.campfire.core.di.AppScope
+ import app.campfire.core.di.UserScope
++import app.campfire.core.di.qualifier.ForScope
+ import app.campfire.core.logging.Cork
+ import app.campfire.core.model.Session
+ import app.campfire.core.session.UserSession
+@@ -19,11 +21,13 @@ import dev.jordond.connectivity.Connectivity
+ import dev.zacsweers.metro.ContributesBinding
+ import dev.zacsweers.metro.Inject
+ import dev.zacsweers.metro.SingleIn
++import kotlin.concurrent.Volatile
++import kotlin.coroutines.cancellation.CancellationException
+ import kotlin.time.Duration
+ import kotlin.time.Duration.Companion.seconds
++import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Job
+-import kotlinx.coroutines.async
+-import kotlinx.coroutines.withContext
++import kotlinx.coroutines.launch
+ 
+ interface RemoteSessionsUpdater {
+ 
+@@ -43,16 +47,27 @@ class NetworkRemoteSessionsUpdater(
+   private val fatherTime: FatherTime,
+   private val playbackSettings: PlaybackSettings,
+   private val dispatcherProvider: DispatcherProvider,
++  @ForScope(AppScope::class) private val applicationScope: CoroutineScope,
+ ) : RemoteSessionsUpdater {
+ 
++  @Volatile
+   private var lastSyncTimeMs: Long = 0L
++
++  @Volatile
+   private var currentSyncJob: Job? = null
+ 
+-  override suspend fun update(skipInterval: Boolean) = withContext(dispatcherProvider.computation) {
+-    // Check for running jobs
+-    if (currentSyncJob != null && currentSyncJob!!.isActive) {
 -      wbark { "A sync job is already in progress, skipping" }
 -      return@withContext
++  @Volatile
++  private var pendingSkipInterval: Boolean = false
++
++  override suspend fun update(skipInterval: Boolean) {
++    // Check for running jobs without blocking callers (e.g. local playback start)
++    if (currentSyncJob?.isActive == true) {
 +      if (skipInterval) {
-+        currentSyncJob!!.join()
++        pendingSkipInterval = true
 +      } else {
 +        wbark { "A sync job is already in progress, skipping" }
-+        return@withContext
 +      }
++      return
      }
  
      val unmeteredIntervalMs = playbackSettings.syncIntervalUnmetered.inWholeMilliseconds
-@@ -114,7 +118,7 @@ class NetworkRemoteSessionsUpdater(
-   private suspend fun syncServerSession(session: Session) {
-     val serverSessionId = session.serverSessionId ?: return
+@@ -62,37 +77,58 @@ class NetworkRemoteSessionsUpdater(
+     // shorter of the two intervals before touching platform connectivity. The final
+     // (possibly stricter) interval is re-checked against the actual connection below.
+     val elapsedSinceSync = fatherTime.nowInEpochMillis() - lastSyncTimeMs
+-    if (elapsedSinceSync < minOf(unmeteredIntervalMs, meteredIntervalMs) && !skipInterval) return@withContext
+-
+-    // Check for connectivity
+-    val status = connectivity.status()
+-    if (status.isConnected) {
+-      val elapsed = fatherTime.nowInEpochMillis() - lastSyncTimeMs
+-      val interval = when {
+-        status.isMetered -> meteredIntervalMs
+-        else -> unmeteredIntervalMs
+-      }
++    if (elapsedSinceSync < minOf(unmeteredIntervalMs, meteredIntervalMs) && !skipInterval) return
+ 
+-      if (elapsed >= interval || skipInterval) {
+-        ibark { "Starting session sync with $status connection" }
+-        currentSyncJob = async {
+-          try {
+-            syncLocalSessionsToServer()
+-          } catch (e: Exception) {
+-            ebark { "Error syncing local sessions to the server: $e" }
+-          } finally {
+-            lastSyncTimeMs = fatherTime.nowInEpochMillis()
++    launchSync(
++      skipInterval = skipInterval,
++      unmeteredIntervalMs = unmeteredIntervalMs,
++      meteredIntervalMs = meteredIntervalMs,
++    )
++  }
++
++  private fun launchSync(
++    skipInterval: Boolean,
++    unmeteredIntervalMs: Long = playbackSettings.syncIntervalUnmetered.inWholeMilliseconds,
++    meteredIntervalMs: Long = playbackSettings.syncIntervalMetered.inWholeMilliseconds,
++  ) {
++    currentSyncJob = applicationScope.launch(dispatcherProvider.computation) {
++      var syncSucceeded = false
++      try {
++        // Check for connectivity
++        val status = connectivity.status()
++        if (status.isConnected) {
++          val elapsed = fatherTime.nowInEpochMillis() - lastSyncTimeMs
++          val interval = when {
++            status.isMetered -> meteredIntervalMs
++            else -> unmeteredIntervalMs
++          }
++
++          if (elapsed >= interval || skipInterval) {
++            ibark { "Starting session sync with $status connection" }
++            syncSucceeded = syncLocalSessionsToServer()
++          }
++        } else {
++          wbark { "Network is not currently connected deferring sync" }
++        }
++      } catch (e: CancellationException) {
++        throw e
++      } catch (e: Exception) {
++        ebark { "Error syncing local sessions to the server: $e" }
++      } finally {
++        lastSyncTimeMs = fatherTime.nowInEpochMillis()
++        if (pendingSkipInterval) {
++          pendingSkipInterval = false
++          if (syncSucceeded) {
++            launchSync(skipInterval = true)
+           }
+         }
+       }
+-    } else {
+-      wbark { "Network is not currently connected deferring sync" }
+     }
+   }
+ 
+-  private suspend fun syncLocalSessionsToServer() {
++  private suspend fun syncLocalSessionsToServer(): Boolean {
+     // Read local sessions from db
+-    val currentUserId = userSession.userId ?: return
++    val currentUserId = userSession.userId ?: return true
+ 
+     // Sessions with an attach in flight are pending: exactly one sync path may ever report
+     // a listening interval, so they wait for the attach to resolve to SERVER or LOCAL.
+@@ -101,8 +137,16 @@ class NetworkRemoteSessionsUpdater(
+ 
+     val (serverOwned, localOwned) = sessions.partition { it.serverSessionId != null }
+ 
+-    serverOwned.forEach { session -> syncServerSession(session) }
+-    syncLocalSessions(localOwned)
++    var allSucceeded = true
++    serverOwned.forEach { session ->
++      if (!syncServerSession(session)) {
++        allSucceeded = false
++      }
++    }
++    if (!syncLocalSessions(localOwned)) {
++      allSucceeded = false
++    }
++    return allSucceeded
+   }
+ 
+   /**
+@@ -111,12 +155,12 @@ class NetworkRemoteSessionsUpdater(
+    * same-device supersession): the row detaches and falls back to the local path — where
+    * the watermark ensures only the still-unreported remainder is ever uploaded.
+    */
+-  private suspend fun syncServerSession(session: Session) {
+-    val serverSessionId = session.serverSessionId ?: return
++  private suspend fun syncServerSession(session: Session): Boolean {
++    val serverSessionId = session.serverSessionId ?: return true
      val delta = session.timeListening - session.reportedTimeListening
 -    val isEnded = session.isFinished || session.isDeleted
 +    val isEnded = session.isFinished || session.isDeleted || !session.isActive
  
-     if (delta <= Duration.ZERO && !isEnded) return
+-    if (delta <= Duration.ZERO && !isEnded) return
++    if (delta <= Duration.ZERO && !isEnded) return true
  
-@@ -124,7 +128,7 @@ class NetworkRemoteSessionsUpdater(
+     val result = if (isEnded) {
+       // Close carries the final delta inline (or an empty body when there is none — a
+@@ -124,7 +168,7 @@ class NetworkRemoteSessionsUpdater(
        api.closePlaybackSession(
          sessionId = serverSessionId,
          currentTime = session.currentTime.asSecondsDouble(),
@@ -19323,7 +19683,15 @@ index a378250f..1c217f50 100644
          duration = session.duration.asSecondsDouble(),
        )
      } else {
-@@ -146,13 +150,17 @@ class NetworkRemoteSessionsUpdater(
+@@ -136,6 +180,7 @@ class NetworkRemoteSessionsUpdater(
+       )
+     }
+ 
++    var succeeded = true
+     result
+       .onSuccess {
+         if (isEnded) {
+@@ -146,20 +191,26 @@ class NetworkRemoteSessionsUpdater(
              libraryItemId = session.libraryItem.id,
              reported = session.reportedTimeListening + delta,
            )
@@ -19341,9 +19709,27 @@ index a378250f..1c217f50 100644
 +            sessionDataSource.clearServerSession(session.libraryItem.id)
 +          }
          } else {
++          succeeded = false
            ebark(error) { "Failed to sync server session $serverSessionId" }
          }
-@@ -187,9 +195,9 @@ class NetworkRemoteSessionsUpdater(
+       }
++    return succeeded
+   }
+ 
+-  private suspend fun syncLocalSessions(sessions: List<Session>) {
++  private suspend fun syncLocalSessions(sessions: List<Session>): Boolean {
+     // Filter out any with insufficient listening time, counting only what the local path
+     // still owes: time already reported through a (now dead) server session must never be
+     // re-uploaded — the server sums listening stats across session rows.
+@@ -171,6 +222,7 @@ class NetworkRemoteSessionsUpdater(
+         session.timeListening > 5.seconds
+       }
+ 
++    var succeeded = true
+     if (localSessions.isNotEmpty()) {
+       val networkPlaybackSessions = localSessions.map { networkSessionMapper.map(it) }
+       val result = api.syncLocalSessions(networkPlaybackSessions)
+@@ -187,19 +239,21 @@ class NetworkRemoteSessionsUpdater(
              if (result.success) {
                // Check if session is a completed or deleted session
                val localSession = localSessions.find { it.id.toString() == result.id }
@@ -19355,6 +19741,18 @@ index a378250f..1c217f50 100644
                }
              }
            }
+         }
+         .onFailure { t ->
++          succeeded = false
+           ebark(t) { "Failed to sync for user" }
+         }
+     } else {
+       dbark { "Local sessions empty, skipping sync" }
+     }
++    return succeeded
+   }
+ 
+   private fun Duration.asSecondsDouble(): Double = inWholeMilliseconds / 1000.0
 diff --git a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/ServerSessionAttacher.kt b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/ServerSessionAttacher.kt
 index e852e895..46afc77a 100644
 --- a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/ServerSessionAttacher.kt
@@ -29378,7 +29776,7 @@ index da6ec972..1e333ca8 100644
 +  )
  }
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt
-index 36438551..f20400b4 100644
+index 36438551..6fa1a371 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt
 @@ -18,6 +18,9 @@ import app.campfire.core.model.LibraryItem
@@ -29471,7 +29869,7 @@ index 36438551..f20400b4 100644
 +    val coverUrl = item.media.coverImageUrl.takeIf { it.isNotBlank() } ?: return
 +    try {
 +      val imageLoader = SingletonImageLoader.get(application)
-+      listOf(CoverUrls.ARTWORK_WIDTH, 800).forEach { width ->
++      listOf(400, 800, CoverUrls.ARTWORK_WIDTH).forEach { width ->
 +        val request = ImageRequest.Builder(application)
 +          .data(CoverUrls.sized(coverUrl, width))
 +          .build()

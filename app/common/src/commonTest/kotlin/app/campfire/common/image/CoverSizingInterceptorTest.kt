@@ -21,6 +21,7 @@ import coil3.size.Dimension
 import coil3.size.Size
 import kotlin.test.Test
 import kotlinx.coroutines.test.runTest
+import kotlinx.io.IOException
 
 class CoverSizingInterceptorTest {
 
@@ -116,6 +117,30 @@ class CoverSizingInterceptorTest {
     assertThat((result as SuccessResult).request.data).isEqualTo("$cover&width=800")
   }
 
+  @Test
+  fun skips_network_fallbacks_and_uses_cache_on_network_io_error() = runTest {
+    val networkCalls = mutableListOf<String>()
+    val chain = FakeChain(
+      request(cover),
+      Size(Dimension(1200), Dimension(1200)),
+      shouldFail = { req ->
+        val isCacheOnly = req.networkCachePolicy == CachePolicy.DISABLED
+        if (!isCacheOnly) {
+          networkCalls += req.data.toString()
+          true
+        } else {
+          !req.data.toString().contains("width=800")
+        }
+      },
+      failureThrowable = IOException("Request timeout"),
+    )
+    val result = interceptor.intercept(chain)
+    assertThat(result).isInstanceOf<SuccessResult>()
+    assertThat((result as SuccessResult).request.data).isEqualTo("$cover&width=800")
+    // Only the initial sized network call should run; un-sized and raw=1 network retries must be skipped.
+    assertThat(networkCalls).isEqualTo(listOf("$cover&width=1200"))
+  }
+
   private fun request(url: String) = ImageRequest.Builder(PlatformContext.INSTANCE).data(url).build()
 
   /** Records the request handed to [proceed] after [withRequest]; null when proceeded with the original. */
@@ -124,23 +149,26 @@ class CoverSizingInterceptorTest {
     override val size: Size,
     private val replaced: Boolean = false,
     private val shouldFail: (ImageRequest) -> Boolean = { false },
+    private val failureThrowable: Throwable = RuntimeException("Failed"),
   ) : Interceptor.Chain {
     var proceeded: ImageRequest? = null
     var proceedCount = 0
     private var parent: FakeChain? = null
 
     override fun withRequest(request: ImageRequest): Interceptor.Chain =
-      FakeChain(request, size, replaced = true, shouldFail = shouldFail).also { it.parent = this }
+      FakeChain(request, size, replaced = true, shouldFail = shouldFail, failureThrowable = failureThrowable)
+        .also { it.parent = this }
 
     override fun withSize(size: Size): Interceptor.Chain =
-      FakeChain(request, size, replaced, shouldFail = shouldFail).also { it.parent = parent }
+      FakeChain(request, size, replaced, shouldFail = shouldFail, failureThrowable = failureThrowable)
+        .also { it.parent = parent }
 
     override suspend fun proceed(): ImageResult {
       val root = generateSequence(this) { it.parent }.last()
       root.proceedCount++
       if (replaced) root.proceeded = request
       return if (shouldFail(request)) {
-        ErrorResult(image = null, request = request, throwable = RuntimeException("Failed"))
+        ErrorResult(image = null, request = request, throwable = failureThrowable)
       } else {
         SuccessResult(image = NoopImage, request = request)
       }

@@ -15,6 +15,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respondOk
 import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.request.get
 import kotlin.test.Test
 import kotlin.time.Duration.Companion.seconds
@@ -98,6 +99,23 @@ class ServerReachabilityTest {
 
     assertFailure { client.get("https://abs.example.com/api/me") }
       .isInstanceOf<ConnectTimeoutException>()
+    assertThat(reachability.status.value).isEqualTo(Reachability.Unreachable)
+
+    assertFailure { client.get("https://abs.example.com/api/libraries") }
+      .isInstanceOf<ServerUnreachableException>()
+    assertThat(calls).isEqualTo(1)
+  }
+
+  @Test
+  fun `plugin marks request timeout as unreachable and fails fast without the network`() = runTest {
+    var calls = 0
+    val client = client {
+      calls++
+      throw HttpRequestTimeoutException("https://abs.example.com/api/me", 30_000L)
+    }
+
+    assertFailure { client.get("https://abs.example.com/api/me") }
+      .isInstanceOf<HttpRequestTimeoutException>()
     assertThat(reachability.status.value).isEqualTo(Reachability.Unreachable)
 
     assertFailure { client.get("https://abs.example.com/api/libraries") }

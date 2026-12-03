@@ -264,7 +264,7 @@ class AndroidOfflineDownloadManager(
     val coverUrl = item.media.coverImageUrl.takeIf { it.isNotBlank() } ?: return
     try {
       val imageLoader = SingletonImageLoader.get(application)
-      listOf(CoverUrls.ARTWORK_WIDTH, 800).forEach { width ->
+      listOf(400, 800, CoverUrls.ARTWORK_WIDTH).forEach { width ->
         val request = ImageRequest.Builder(application)
           .data(CoverUrls.sized(coverUrl, width))
           .build()

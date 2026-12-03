@@ -4,6 +4,8 @@
 package app.campfire.network.reachability
 
 import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.api.ClientPlugin
 import io.ktor.client.plugins.api.Send
 import io.ktor.client.plugins.api.createClientPlugin
@@ -34,10 +36,15 @@ internal fun serverReachabilityPlugin(
 }
 
 /**
- * Whether [this] means no connection to the server could be established — as opposed to a slow
- * or interrupted response, which says nothing about reachability.
+ * Whether [this] means no connection or timely response from the server could be established —
+ * including connect, socket, and request timeouts — so an offline or stopped server fails fast
+ * on subsequent requests instead of repeatedly blocking until timeout.
  */
 internal fun Throwable.isConnectFailure(): Boolean =
-  this is ConnectTimeoutException || isPlatformConnectFailure()
+  this is ConnectTimeoutException ||
+    this is SocketTimeoutException ||
+    this is HttpRequestTimeoutException ||
+    isPlatformConnectFailure() ||
+    cause?.let { it !== this && it.isConnectFailure() } == true
 
 internal expect fun Throwable.isPlatformConnectFailure(): Boolean
