@@ -20,10 +20,15 @@ object CoverUrls {
   const val ARTWORK_WIDTH = 1200
 
   private val SERVER_IMAGE_PATH = Regex("""/api/(items/[^/?#]+/cover|authors/[^/?#]+/image)(?:[?#].*)?$""")
+  private val ITEM_COVER_PATH = Regex("""/api/items/([^/?#]+)/cover(?:[?#].*)?$""")
   private val SIZE_PARAMS = setOf("width", "height", "raw")
 
   /** True when [url] points at a server-resized cover or author image endpoint. */
   fun isServerImageUrl(url: String): Boolean = SERVER_IMAGE_PATH.containsMatchIn(url)
+
+  /** Extracts the library item ID from a server item cover URL (`/api/items/{id}/cover`), or null. */
+  fun extractItemId(url: String): String? =
+    ITEM_COVER_PATH.find(url)?.groupValues?.getOrNull(1)
 
   /** Rounds [widthPx] up to the nearest [WIDTH_BUCKETS] entry (capped at the largest); null when unknown. */
   fun bucketWidth(widthPx: Int?): Int {

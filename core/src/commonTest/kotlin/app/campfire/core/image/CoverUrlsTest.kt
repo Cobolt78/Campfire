@@ -6,6 +6,7 @@ package app.campfire.core.image
 import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
+import assertk.assertions.isNull
 import assertk.assertions.isTrue
 import kotlin.test.Test
 
@@ -93,5 +94,13 @@ class CoverUrlsTest {
     assertThat(CoverUrls.raw("$authorImage#frag")).isEqualTo("$authorImage?raw=1#frag")
     val external = "https://cdn.example.com/cover.jpg"
     assertThat(CoverUrls.raw(external)).isEqualTo(external)
+  }
+
+  @Test
+  fun extract_item_id_parses_item_cover_urls() {
+    assertThat(CoverUrls.extractItemId(itemCover)).isEqualTo("li_123")
+    assertThat(CoverUrls.extractItemId("$itemCover?ts=1700000000&width=800")).isEqualTo("li_123")
+    assertThat(CoverUrls.extractItemId(authorImage)).isNull()
+    assertThat(CoverUrls.extractItemId("https://cdn.example.com/cover.jpg")).isNull()
   }
 }

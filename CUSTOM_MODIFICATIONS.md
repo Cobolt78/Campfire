@@ -114,6 +114,7 @@ This document captures all custom features, bug fixes, and UI improvements added
 107. [Android Auto Playback Speed Cycle Button Option (v1.2.60)](#107-android-auto-playback-speed-cycle-button-option-v1260)
 108. [Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)](#108-dynamic-android-auto-speed-icons--chime-suppression-on-android-auto--lock-screen-v1261)
 109. [Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)](#109-offline-playback-startup-reachability-fail-fast--cover-cache-resiliency-fixes-v1261)
+110. [Permanent Offline Cover Art Storage & Automatic Backfill (v1.2.62)](#110-permanent-offline-cover-art-storage--automatic-backfill-v1262)
 
 ---
 
@@ -3422,4 +3423,42 @@ Eliminated 30–90 second offline stalls when playing downloaded audiobooks and 
 * `app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt`
 * `app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt`
 * `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt`
+* `CUSTOM_MODIFICATIONS.md`
+
+---
+
+## 110. Permanent Offline Cover Art Storage & Automatic Backfill (v1.2.62)
+
+### Summary
+Added a dedicated, non-evicting permanent offline cover store (`filesDir/offlineCovers/`) alongside `exoPlayerDownloads`, automatic startup/online backfill for all already-downloaded items, and instant local serving across Coil UI surfaces and `CoverContentProvider`.
+
+### Key Details
+1. **`OfflineCoverStore` API & Item ID Parsing (`OfflineCoverStore.kt`, `CoverUrls.kt`, `NoOpOfflineCoverStore.kt`)**:
+   - Added `CoverUrls.extractItemId(url)` to extract library item IDs from `/api/items/{id}/cover` URLs.
+   - Defined `OfflineCoverStore` in `:infra:audioplayer:api` with `NoOpOfflineCoverStore` bindings on JVM/Desktop and iOS.
+2. **Permanent Android Storage & Backfill (`AndroidOfflineCoverStore.kt`, `OfflineCoverSyncInitializer.kt`, `DownloadTracker.kt`, `AndroidOfflineDownloadManager.kt`)**:
+   - Saved one high-resolution (`1200px`) cover image atomically per downloaded `libraryItemId` in `filesDir/offlineCovers/` using URL-safe Base64 `.img` files, promoting existing Coil disk cache entries without network traffic when available and encoding bitmap fallback if loaded only from memory cache.
+   - Added `DownloadTracker.isLoaded`, `trackedLibraryItemIds()`, and `completedLibraryItemIds()`.
+   - Added `OfflineCoverSyncInitializer` (`AppInitializer`) to backfill missing covers for all completed downloads when logged in and server reachable, and prune orphaned cover files once all downloads for an item are deleted.
+3. **Zero-Network Local Serving (`CoverSizingInterceptor.kt`, `CoilAppInitializer.kt`, `CoverContentProvider.kt`, `CoverContentUserComponent.kt`)**:
+   - `CoverSizingInterceptor` intercepts `/api/items/{id}/cover` requests and immediately serves any stored `file://` offline cover (allowing Coil to subsample cleanly to any card, list thumbnail, detail, or full-screen player size without network or `?ts=` mismatches).
+   - `CoverContentProvider` checks `OfflineCoverStore` before Coil disk cache/network warming so notifications and Android Auto receive offline artwork immediately.
+
+### Modified Files:
+* `core/src/commonMain/kotlin/app/campfire/core/image/CoverUrls.kt`
+* `core/src/commonTest/kotlin/app/campfire/core/image/CoverUrlsTest.kt`
+* `infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/offline/OfflineCoverStore.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineCoverStore.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/OfflineCoverSyncInitializer.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/DownloadTracker.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentUserComponent.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentProvider.kt`
+* `infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/offline/NoOpOfflineCoverStore.kt`
+* `infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/offline/NoOpOfflineCoverStore.kt`
+* `app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt`
+* `app/common/src/commonMain/kotlin/app/campfire/common/image/CoilAppInitializer.kt`
+* `app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt`
+* `gradle.properties`
+* `CHANGELOG.md`
 * `CUSTOM_MODIFICATIONS.md`

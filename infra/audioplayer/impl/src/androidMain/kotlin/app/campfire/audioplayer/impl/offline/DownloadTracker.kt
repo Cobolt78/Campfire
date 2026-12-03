@@ -20,13 +20,17 @@ import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.PodcastEpisode
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,7 +54,10 @@ class DownloadTracker(
   }
 
   /** Keyed by [cacheKey]: the track's streaming URL, whichever URL the bytes were fetched from. */
-  private val downloads = mutableMapOf<String, Download>()
+  private val downloads = ConcurrentHashMap<String, Download>()
+
+  private val loaded = MutableStateFlow(false)
+  val isLoaded: StateFlow<Boolean> = loaded.asStateFlow()
 
   private val events = MutableSharedFlow<Event>(
     replay = 1,
@@ -64,6 +71,23 @@ class DownloadTracker(
   }
 
   fun observeEvents(): SharedFlow<Event> = events.asSharedFlow()
+
+  /** Library item IDs with at least one download entry in any state (queued, active, stopped, completed). */
+  fun trackedLibraryItemIds(): Set<LibraryItemId> =
+    downloads.values.asSequence()
+      .map { OfflineDownloadKey.decode(it.request.data).libraryItemId }
+      .toSet()
+
+  /** Library item IDs that have at least one fully completed download (book or podcast episode). */
+  fun completedLibraryItemIds(): Set<LibraryItemId> {
+    val keys = downloads.values.asSequence()
+      .map { OfflineDownloadKey.decode(it.request.data) }
+      .toSet()
+    return keys.asSequence()
+      .filter { key -> getOfflineDownload(key).state == OfflineDownload.State.Completed }
+      .map { it.libraryItemId }
+      .toSet()
+  }
 
   @kotlin.OptIn(ExperimentalCoroutinesApi::class)
   fun observeDownloads(): Flow<List<OfflineDownload>> = events
@@ -242,6 +266,7 @@ class DownloadTracker(
     } catch (e: Exception) {
       bark(LogPriority.ERROR, throwable = e) { "Failed to load downloads from DownloadManager" }
     } finally {
+      loaded.value = true
       events.emit(Event.Loaded)
     }
   }

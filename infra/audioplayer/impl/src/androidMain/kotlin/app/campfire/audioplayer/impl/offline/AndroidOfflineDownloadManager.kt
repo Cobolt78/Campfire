@@ -8,6 +8,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import app.campfire.audioplayer.offline.OfflineCoverStore
 import app.campfire.audioplayer.offline.OfflineDownload
 import app.campfire.audioplayer.offline.OfflineDownloadManager
 import app.campfire.audioplayer.offline.OfflineDownloadPayload
@@ -18,9 +19,6 @@ import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.model.PodcastEpisodeId
-import app.campfire.core.image.CoverUrls
-import coil3.SingletonImageLoader
-import coil3.request.ImageRequest
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
@@ -46,6 +44,7 @@ import kotlinx.coroutines.isActive
 class AndroidOfflineDownloadManager(
   private val application: Application,
   private val downloadTracker: DownloadTracker,
+  private val offlineCoverStore: OfflineCoverStore,
 ) : OfflineDownloadManager {
 
   override fun observeAll(): Flow<List<OfflineDownload>> {
@@ -261,17 +260,6 @@ class AndroidOfflineDownloadManager(
   private fun episodeDownloadId(itemId: LibraryItemId, episodeId: PodcastEpisodeId): String =
     "$itemId:$episodeId"
   private fun prefetchCover(item: LibraryItem) {
-    val coverUrl = item.media.coverImageUrl.takeIf { it.isNotBlank() } ?: return
-    try {
-      val imageLoader = SingletonImageLoader.get(application)
-      listOf(400, 800, CoverUrls.ARTWORK_WIDTH).forEach { width ->
-        val request = ImageRequest.Builder(application)
-          .data(CoverUrls.sized(coverUrl, width))
-          .build()
-        imageLoader.enqueue(request)
-      }
-    } catch (e: Exception) {
-      bark(throwable = e) { "Failed to prefetch cover for downloaded item ${item.id}" }
-    }
+    offlineCoverStore.prefetch(item)
   }
 }

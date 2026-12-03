@@ -141,6 +141,36 @@ class CoverSizingInterceptorTest {
     assertThat(networkCalls).isEqualTo(listOf("$cover&width=1200"))
   }
 
+  @Test
+  fun serves_permanent_offline_cover_immediately_without_network() = runTest {
+    val offlineUri = "file:///data/user/0/app.campfire.android/files/offlineCovers/li_1.img"
+    val offlineInterceptor = CoverSizingInterceptor(
+      offlineCoverUriProvider = { itemId ->
+        if (itemId == "li_1") offlineUri else null
+      },
+    )
+    val networkUrlsCalled = mutableListOf<String>()
+    val chain = FakeChain(
+      request(cover),
+      Size(Dimension(400), Dimension(400)),
+      shouldFail = { req ->
+        val data = req.data.toString()
+        if (!data.startsWith("file://")) {
+          networkUrlsCalled += data
+          true
+        } else {
+          false
+        }
+      },
+    )
+
+    val result = offlineInterceptor.intercept(chain)
+    assertThat(result).isInstanceOf<SuccessResult>()
+    assertThat((result as SuccessResult).request.data).isEqualTo(offlineUri)
+    assertThat(networkUrlsCalled).isEqualTo(emptyList())
+    assertThat(chain.proceedCount).isEqualTo(1)
+  }
+
   private fun request(url: String) = ImageRequest.Builder(PlatformContext.INSTANCE).data(url).build()
 
   /** Records the request handed to [proceed] after [withRequest]; null when proceeded with the original. */

@@ -17,6 +17,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.2.62] - 2026-12-03
+
+### Added
+- **Permanent Offline Cover Art Storage & Backfill (`AndroidOfflineCoverStore`, `OfflineCoverSyncInitializer`)**:
+  - Downloaded audiobooks and podcast episodes now store a dedicated high-resolution (`1200px`) cover image permanently in app files (`filesDir/offlineCovers/`) rather than relying solely on Coil's temporary LRU `cacheDir`, preventing Android or library browsing from evicting downloaded covers and automatically cleaning up covers when downloads are removed.
+  - Added `OfflineCoverSyncInitializer` to automatically promote cached covers or download missing high-res covers in the background for all already-downloaded items whenever the Audiobookshelf server is reachable.
+  - Updated `CoverSizingInterceptor` and `CoverContentProvider` to serve permanently stored offline covers immediately from local storage across all UI card sizes, Book Details, Full-Screen Player, media notifications, and Android Auto without network calls or `?ts=` mismatches.
+
+### Fixed
+- **Offline Playback Startup Stall, Timeout Reachability & Cover Fallback Resiliency**:
+  - Made `NetworkRemoteSessionsUpdater.update()` launch non-blockingly on `applicationScope` so switching or starting downloaded books no longer stalls up to 30 seconds waiting on an in-flight `/api/session/local-all` sync timeout before preparing local playback.
+  - Updated `ServerReachabilityPlugin` and Android `ConnectFailure` to recognize `HttpRequestTimeoutException` and `SocketTimeoutException` so stopped/offline servers fail fast instead of stalling subsequent API and cover requests.
+  - Updated `CoverSizingInterceptor` to skip redundant un-sized and `raw=1` network retries on network I/O or timeout errors and jump directly to cached fallbacks, and updated `SqlDelightSessionDataSource` to upgrade reused same-day sessions to `PlayMethod.Local` when downloaded.
+
 ## [1.2.61] - 2026-11-30
 
 ### Changed

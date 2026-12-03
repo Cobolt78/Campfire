@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.core.net.toUri
 import app.campfire.account.api.UrlHydrator
 import app.campfire.core.di.ComponentHolder
 import app.campfire.core.image.CoverUrls
@@ -15,6 +16,7 @@ import app.campfire.core.logging.Corked
 import app.campfire.core.logging.loggableUrl
 import coil3.imageLoader
 import coil3.request.ImageRequest
+import java.io.File
 import java.io.FileNotFoundException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
@@ -33,6 +35,12 @@ class CoverContentProvider : ContentProvider() {
 
     val ctx = context
       ?: throw FileNotFoundException("ContentProvider has no context")
+
+    resolvePermanentOfflineCover(uri)?.let { file ->
+      dbark { "Serving permanent offline cover for $uri" }
+      return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
     // The app's image loader rewrites server cover URLs to request a sized rendition, and that rewritten
     // URL is the disk cache key — so look up (and warm) the same rendition it would produce.
     val url = resolveRemoteUrl(uri)
@@ -90,6 +98,16 @@ class CoverContentProvider : ContentProvider() {
     selection: String?,
     selectionArgs: Array<out String>?,
   ): Int = 0
+
+  private fun resolvePermanentOfflineCover(uri: Uri): File? {
+    val type = uri.pathSegments.getOrNull(0) ?: return null
+    if (type != PATH_ITEMS) return null
+    val id = uri.pathSegments.getOrNull(1) ?: return null
+    val offlineCoverStore = ComponentHolder.maybeComponent<CoverContentAppComponent>()?.offlineCoverStore
+      ?: return null
+    val path = offlineCoverStore.offlineCoverUriFor(id)?.toUri()?.path ?: return null
+    return File(path).takeIf { it.isFile && it.length() > 0L }
+  }
 
   private fun resolveRemoteUrl(uri: Uri): String? {
     val hydrator = ComponentHolder.maybeComponent<CoverContentUserComponent>()?.urlHydrator

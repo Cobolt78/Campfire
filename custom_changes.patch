@@ -11,14 +11,28 @@ index fb1f5ca2..4029ecd1 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index c0278c85..7060f61a 100644
+index c0278c85..20ec8500 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -17,7 +17,660 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+@@ -17,7 +17,674 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ### Fixed
  
 -### Other Notes & Contributions
++## [1.2.62] - 2026-12-03
++
++### Added
++- **Permanent Offline Cover Art Storage & Backfill (`AndroidOfflineCoverStore`, `OfflineCoverSyncInitializer`)**:
++  - Downloaded audiobooks and podcast episodes now store a dedicated high-resolution (`1200px`) cover image permanently in app files (`filesDir/offlineCovers/`) rather than relying solely on Coil's temporary LRU `cacheDir`, preventing Android or library browsing from evicting downloaded covers and automatically cleaning up covers when downloads are removed.
++  - Added `OfflineCoverSyncInitializer` to automatically promote cached covers or download missing high-res covers in the background for all already-downloaded items whenever the Audiobookshelf server is reachable.
++  - Updated `CoverSizingInterceptor` and `CoverContentProvider` to serve permanently stored offline covers immediately from local storage across all UI card sizes, Book Details, Full-Screen Player, media notifications, and Android Auto without network calls or `?ts=` mismatches.
++
++### Fixed
++- **Offline Playback Startup Stall, Timeout Reachability & Cover Fallback Resiliency**:
++  - Made `NetworkRemoteSessionsUpdater.update()` launch non-blockingly on `applicationScope` so switching or starting downloaded books no longer stalls up to 30 seconds waiting on an in-flight `/api/session/local-all` sync timeout before preparing local playback.
++  - Updated `ServerReachabilityPlugin` and Android `ConnectFailure` to recognize `HttpRequestTimeoutException` and `SocketTimeoutException` so stopped/offline servers fail fast instead of stalling subsequent API and cover requests.
++  - Updated `CoverSizingInterceptor` to skip redundant un-sized and `raw=1` network retries on network I/O or timeout errors and jump directly to cached fallbacks, and updated `SqlDelightSessionDataSource` to upgrade reused same-day sessions to `PlayMethod.Local` when downloaded.
++
 +## [1.2.61] - 2026-11-30
 +
 +### Changed
@@ -678,10 +692,10 @@ index c0278c85..7060f61a 100644
  
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 00000000..8735bf37
+index 00000000..4450dab2
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3425 @@
+@@ -0,0 +1,3464 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -798,6 +812,7 @@ index 00000000..8735bf37
 +107. [Android Auto Playback Speed Cycle Button Option (v1.2.60)](#107-android-auto-playback-speed-cycle-button-option-v1260)
 +108. [Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)](#108-dynamic-android-auto-speed-icons--chime-suppression-on-android-auto--lock-screen-v1261)
 +109. [Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)](#109-offline-playback-startup-reachability-fail-fast--cover-cache-resiliency-fixes-v1261)
++110. [Permanent Offline Cover Art Storage & Automatic Backfill (v1.2.62)](#110-permanent-offline-cover-art-storage--automatic-backfill-v1262)
 +
 +---
 +
@@ -4107,6 +4122,44 @@ index 00000000..8735bf37
 +* `app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt`
 +* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt`
 +* `CUSTOM_MODIFICATIONS.md`
++
++---
++
++## 110. Permanent Offline Cover Art Storage & Automatic Backfill (v1.2.62)
++
++### Summary
++Added a dedicated, non-evicting permanent offline cover store (`filesDir/offlineCovers/`) alongside `exoPlayerDownloads`, automatic startup/online backfill for all already-downloaded items, and instant local serving across Coil UI surfaces and `CoverContentProvider`.
++
++### Key Details
++1. **`OfflineCoverStore` API & Item ID Parsing (`OfflineCoverStore.kt`, `CoverUrls.kt`, `NoOpOfflineCoverStore.kt`)**:
++   - Added `CoverUrls.extractItemId(url)` to extract library item IDs from `/api/items/{id}/cover` URLs.
++   - Defined `OfflineCoverStore` in `:infra:audioplayer:api` with `NoOpOfflineCoverStore` bindings on JVM/Desktop and iOS.
++2. **Permanent Android Storage & Backfill (`AndroidOfflineCoverStore.kt`, `OfflineCoverSyncInitializer.kt`, `DownloadTracker.kt`, `AndroidOfflineDownloadManager.kt`)**:
++   - Saved one high-resolution (`1200px`) cover image atomically per downloaded `libraryItemId` in `filesDir/offlineCovers/` using URL-safe Base64 `.img` files, promoting existing Coil disk cache entries without network traffic when available and encoding bitmap fallback if loaded only from memory cache.
++   - Added `DownloadTracker.isLoaded`, `trackedLibraryItemIds()`, and `completedLibraryItemIds()`.
++   - Added `OfflineCoverSyncInitializer` (`AppInitializer`) to backfill missing covers for all completed downloads when logged in and server reachable, and prune orphaned cover files once all downloads for an item are deleted.
++3. **Zero-Network Local Serving (`CoverSizingInterceptor.kt`, `CoilAppInitializer.kt`, `CoverContentProvider.kt`, `CoverContentUserComponent.kt`)**:
++   - `CoverSizingInterceptor` intercepts `/api/items/{id}/cover` requests and immediately serves any stored `file://` offline cover (allowing Coil to subsample cleanly to any card, list thumbnail, detail, or full-screen player size without network or `?ts=` mismatches).
++   - `CoverContentProvider` checks `OfflineCoverStore` before Coil disk cache/network warming so notifications and Android Auto receive offline artwork immediately.
++
++### Modified Files:
++* `core/src/commonMain/kotlin/app/campfire/core/image/CoverUrls.kt`
++* `core/src/commonTest/kotlin/app/campfire/core/image/CoverUrlsTest.kt`
++* `infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/offline/OfflineCoverStore.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineCoverStore.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/OfflineCoverSyncInitializer.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/DownloadTracker.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentUserComponent.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentProvider.kt`
++* `infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/offline/NoOpOfflineCoverStore.kt`
++* `infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/offline/NoOpOfflineCoverStore.kt`
++* `app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt`
++* `app/common/src/commonMain/kotlin/app/campfire/common/image/CoilAppInitializer.kt`
++* `app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt`
++* `gradle.properties`
++* `CHANGELOG.md`
++* `CUSTOM_MODIFICATIONS.md`
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 00000000..387259bd
@@ -5091,8 +5144,43 @@ index c6e76769..e497fca6 100644
  class GooglePlayAppUpdateSource(
    private val application: Application,
    private val updateFlowLauncher: PlayUpdateFlowLauncher,
+diff --git a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoilAppInitializer.kt b/app/common/src/commonMain/kotlin/app/campfire/common/image/CoilAppInitializer.kt
+index 38746c5b..da3c8c54 100644
+--- a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoilAppInitializer.kt
++++ b/app/common/src/commonMain/kotlin/app/campfire/common/image/CoilAppInitializer.kt
+@@ -3,6 +3,7 @@
+ 
+ package app.campfire.common.image
+ 
++import app.campfire.audioplayer.offline.OfflineCoverStore
+ import app.campfire.core.app.AppInitializer
+ import app.campfire.core.di.AppScope
+ import app.campfire.network.di.UserClient
+@@ -19,6 +20,7 @@ import io.ktor.client.HttpClient
+ @Inject
+ class CoilAppInitializer(
+   @UserClient private val httpClient: Lazy<HttpClient>,
++  private val offlineCoverStore: Lazy<OfflineCoverStore>,
+ ) : AppInitializer {
+ 
+   override val priority: Int = AppInitializer.HIGHEST_PRIORITY
+@@ -33,7 +35,13 @@ class CoilAppInitializer(
+             .build()
+         }
+         .components {
+-          add(CoverSizingInterceptor())
++          add(
++            CoverSizingInterceptor(
++              offlineCoverUriProvider = { itemId ->
++                offlineCoverStore.value.offlineCoverUriFor(itemId)
++              },
++            ),
++          )
+           add(
+             KtorNetworkFetcherFactory(
+               httpClient = {
 diff --git a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt b/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
-index ba73d732..9d696ae1 100644
+index ba73d732..94c8f030 100644
 --- a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
 +++ b/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
 @@ -6,8 +6,13 @@ package app.campfire.common.image
@@ -5109,7 +5197,7 @@ index ba73d732..9d696ae1 100644
  
  /**
   * Rewrites Audiobookshelf cover/author image requests to ask the server for a rendition sized to the
-@@ -17,6 +22,14 @@ import coil3.size.pxOrElse
+@@ -17,13 +22,32 @@ import coil3.size.pxOrElse
   * grid request a small width while the expanded player requests a large one — no call-site changes
   * needed. The rewritten URL becomes the memory/disk cache key, so each rendition is cached independently
   * and [CoverUrls.sized] is the single source of truth for anyone that needs to look an entry up directly.
@@ -5122,9 +5210,28 @@ index ba73d732..9d696ae1 100644
 + * disk/memory cache fallback across all size buckets with network disabled, ensuring cached thumbnails
 + * scale up rather than rendering blank covers.
   */
- class CoverSizingInterceptor : Interceptor {
+-class CoverSizingInterceptor : Interceptor {
++class CoverSizingInterceptor(
++  private val offlineCoverUriProvider: (libraryItemId: String) -> String? = { null },
++) : Interceptor {
  
-@@ -33,7 +46,89 @@ class CoverSizingInterceptor : Interceptor {
+   override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+     val url = chain.request.data as? String
+     if (url == null || !CoverUrls.isServerImageUrl(url)) return chain.proceed()
+ 
++    val offlineUri = CoverUrls.extractItemId(url)?.let(offlineCoverUriProvider)
++    if (offlineUri != null) {
++      val offlineRequest = chain.request.newBuilder()
++        .data(offlineUri)
++        .build()
++      val offlineResult = chain.withRequest(offlineRequest).proceed()
++      if (offlineResult is SuccessResult) return offlineResult
++    }
++
+     val widthPx = chain.size.width.pxOrElse { chain.size.height.pxOrElse { 0 } }.takeIf { it > 0 }
+     val sizedUrl = CoverUrls.sized(url, widthPx)
+     val headers = chain.request.httpHeaders.newBuilder()
+@@ -33,7 +57,89 @@ class CoverSizingInterceptor : Interceptor {
        .data(sizedUrl)
        .httpHeaders(headers)
        .build()
@@ -5295,7 +5402,7 @@ index 7b8dac4a..ecc96c47 100644
      "collections" -> CollectionsScreen
      "playlists" -> PlaylistsScreen
 diff --git a/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt b/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt
-index 2becf9ee..fa23df33 100644
+index 2becf9ee..eb9b5a84 100644
 --- a/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt
 +++ b/app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt
 @@ -6,11 +6,14 @@ package app.campfire.common.image
@@ -5321,7 +5428,7 @@ index 2becf9ee..fa23df33 100644
  
  class CoverSizingInterceptorTest {
  
-@@ -69,6 +73,74 @@ class CoverSizingInterceptorTest {
+@@ -69,6 +73,104 @@ class CoverSizingInterceptorTest {
      assertThat(chain.proceedCount).isEqualTo(1)
    }
  
@@ -5393,10 +5500,40 @@ index 2becf9ee..fa23df33 100644
 +    assertThat(networkCalls).isEqualTo(listOf("$cover&width=1200"))
 +  }
 +
++  @Test
++  fun serves_permanent_offline_cover_immediately_without_network() = runTest {
++    val offlineUri = "file:///data/user/0/app.campfire.android/files/offlineCovers/li_1.img"
++    val offlineInterceptor = CoverSizingInterceptor(
++      offlineCoverUriProvider = { itemId ->
++        if (itemId == "li_1") offlineUri else null
++      },
++    )
++    val networkUrlsCalled = mutableListOf<String>()
++    val chain = FakeChain(
++      request(cover),
++      Size(Dimension(400), Dimension(400)),
++      shouldFail = { req ->
++        val data = req.data.toString()
++        if (!data.startsWith("file://")) {
++          networkUrlsCalled += data
++          true
++        } else {
++          false
++        }
++      },
++    )
++
++    val result = offlineInterceptor.intercept(chain)
++    assertThat(result).isInstanceOf<SuccessResult>()
++    assertThat((result as SuccessResult).request.data).isEqualTo(offlineUri)
++    assertThat(networkUrlsCalled).isEqualTo(emptyList())
++    assertThat(chain.proceedCount).isEqualTo(1)
++  }
++
    private fun request(url: String) = ImageRequest.Builder(PlatformContext.INSTANCE).data(url).build()
  
    /** Records the request handed to [proceed] after [withRequest]; null when proceeded with the original. */
-@@ -76,22 +148,30 @@ class CoverSizingInterceptorTest {
+@@ -76,22 +178,30 @@ class CoverSizingInterceptorTest {
      override val request: ImageRequest,
      override val size: Size,
      private val replaced: Boolean = false,
@@ -6820,10 +6957,27 @@ index 15add242..623f9964 100644
  }
 +
 diff --git a/core/src/commonMain/kotlin/app/campfire/core/image/CoverUrls.kt b/core/src/commonMain/kotlin/app/campfire/core/image/CoverUrls.kt
-index d133560f..3f19448e 100644
+index d133560f..2fda07dc 100644
 --- a/core/src/commonMain/kotlin/app/campfire/core/image/CoverUrls.kt
 +++ b/core/src/commonMain/kotlin/app/campfire/core/image/CoverUrls.kt
-@@ -51,4 +51,30 @@ object CoverUrls {
+@@ -20,11 +20,16 @@ object CoverUrls {
+   const val ARTWORK_WIDTH = 1200
+ 
+   private val SERVER_IMAGE_PATH = Regex("""/api/(items/[^/?#]+/cover|authors/[^/?#]+/image)(?:[?#].*)?$""")
++  private val ITEM_COVER_PATH = Regex("""/api/items/([^/?#]+)/cover(?:[?#].*)?$""")
+   private val SIZE_PARAMS = setOf("width", "height", "raw")
+ 
+   /** True when [url] points at a server-resized cover or author image endpoint. */
+   fun isServerImageUrl(url: String): Boolean = SERVER_IMAGE_PATH.containsMatchIn(url)
+ 
++  /** Extracts the library item ID from a server item cover URL (`/api/items/{id}/cover`), or null. */
++  fun extractItemId(url: String): String? =
++    ITEM_COVER_PATH.find(url)?.groupValues?.getOrNull(1)
++
+   /** Rounds [widthPx] up to the nearest [WIDTH_BUCKETS] entry (capped at the largest); null when unknown. */
+   fun bucketWidth(widthPx: Int?): Int {
+     if (widthPx == null || widthPx <= 0) return ARTWORK_WIDTH
+@@ -51,4 +56,30 @@ object CoverUrls {
      val query = url.substring(queryStart + 1).substringBefore('#')
      return query.split('&').any { it.substringBefore('=') in SIZE_PARAMS }
    }
@@ -7230,10 +7384,18 @@ index 00000000..2da46e13
 +  }
 +}
 diff --git a/core/src/commonTest/kotlin/app/campfire/core/image/CoverUrlsTest.kt b/core/src/commonTest/kotlin/app/campfire/core/image/CoverUrlsTest.kt
-index 2f1dc3ee..6baa23b7 100644
+index 2f1dc3ee..dd9aad68 100644
 --- a/core/src/commonTest/kotlin/app/campfire/core/image/CoverUrlsTest.kt
 +++ b/core/src/commonTest/kotlin/app/campfire/core/image/CoverUrlsTest.kt
-@@ -84,4 +84,14 @@ class CoverUrlsTest {
+@@ -6,6 +6,7 @@ package app.campfire.core.image
+ import assertk.assertThat
+ import assertk.assertions.isEqualTo
+ import assertk.assertions.isFalse
++import assertk.assertions.isNull
+ import assertk.assertions.isTrue
+ import kotlin.test.Test
+ 
+@@ -84,4 +85,22 @@ class CoverUrlsTest {
    fun sized_uses_artwork_width_when_size_is_unknown() {
      assertThat(CoverUrls.sized(itemCover, null)).isEqualTo("$itemCover?width=${CoverUrls.ARTWORK_WIDTH}")
    }
@@ -7246,6 +7408,14 @@ index 2f1dc3ee..6baa23b7 100644
 +    assertThat(CoverUrls.raw("$authorImage#frag")).isEqualTo("$authorImage?raw=1#frag")
 +    val external = "https://cdn.example.com/cover.jpg"
 +    assertThat(CoverUrls.raw(external)).isEqualTo(external)
++  }
++
++  @Test
++  fun extract_item_id_parses_item_cover_urls() {
++    assertThat(CoverUrls.extractItemId(itemCover)).isEqualTo("li_123")
++    assertThat(CoverUrls.extractItemId("$itemCover?ts=1700000000&width=800")).isEqualTo("li_123")
++    assertThat(CoverUrls.extractItemId(authorImage)).isNull()
++    assertThat(CoverUrls.extractItemId("https://cdn.example.com/cover.jpg")).isNull()
 +  }
  }
 diff --git a/core/src/commonTest/kotlin/app/campfire/core/model/BookmarkDefaultTitleTest.kt b/core/src/commonTest/kotlin/app/campfire/core/model/BookmarkDefaultTitleTest.kt
@@ -27744,7 +27914,7 @@ index 96562a8d..db22824e 100644
 +  }
  }
 diff --git a/gradle.properties b/gradle.properties
-index f41126a7..1861ae2d 100644
+index f41126a7..d5749cb6 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -27752,13 +27922,13 @@ index f41126a7..1861ae2d 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.2.1
-+campfire.version=1.2.61
++campfire.version=1.2.62
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1020199
-+campfire.versionCode=1026199
++campfire.versionCode=1026299
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in
@@ -29435,6 +29605,77 @@ index 00000000..00ad6484
 +    }
 +  }
 +}
+diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentProvider.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentProvider.kt
+index 3d0b24ba..e43abd6f 100644
+--- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentProvider.kt
++++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentProvider.kt
+@@ -8,6 +8,7 @@ import android.content.ContentValues
+ import android.database.Cursor
+ import android.net.Uri
+ import android.os.ParcelFileDescriptor
++import androidx.core.net.toUri
+ import app.campfire.account.api.UrlHydrator
+ import app.campfire.core.di.ComponentHolder
+ import app.campfire.core.image.CoverUrls
+@@ -15,6 +16,7 @@ import app.campfire.core.logging.Corked
+ import app.campfire.core.logging.loggableUrl
+ import coil3.imageLoader
+ import coil3.request.ImageRequest
++import java.io.File
+ import java.io.FileNotFoundException
+ import kotlin.time.Duration.Companion.seconds
+ import kotlinx.coroutines.runBlocking
+@@ -33,6 +35,12 @@ class CoverContentProvider : ContentProvider() {
+ 
+     val ctx = context
+       ?: throw FileNotFoundException("ContentProvider has no context")
++
++    resolvePermanentOfflineCover(uri)?.let { file ->
++      dbark { "Serving permanent offline cover for $uri" }
++      return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
++    }
++
+     // The app's image loader rewrites server cover URLs to request a sized rendition, and that rewritten
+     // URL is the disk cache key — so look up (and warm) the same rendition it would produce.
+     val url = resolveRemoteUrl(uri)
+@@ -91,6 +99,16 @@ class CoverContentProvider : ContentProvider() {
+     selectionArgs: Array<out String>?,
+   ): Int = 0
+ 
++  private fun resolvePermanentOfflineCover(uri: Uri): File? {
++    val type = uri.pathSegments.getOrNull(0) ?: return null
++    if (type != PATH_ITEMS) return null
++    val id = uri.pathSegments.getOrNull(1) ?: return null
++    val offlineCoverStore = ComponentHolder.maybeComponent<CoverContentAppComponent>()?.offlineCoverStore
++      ?: return null
++    val path = offlineCoverStore.offlineCoverUriFor(id)?.toUri()?.path ?: return null
++    return File(path).takeIf { it.isFile && it.length() > 0L }
++  }
++
+   private fun resolveRemoteUrl(uri: Uri): String? {
+     val hydrator = ComponentHolder.maybeComponent<CoverContentUserComponent>()?.urlHydrator
+       ?: return null
+diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentUserComponent.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentUserComponent.kt
+index ed85b7c0..972776c9 100644
+--- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentUserComponent.kt
++++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/content/CoverContentUserComponent.kt
+@@ -4,9 +4,16 @@
+ package app.campfire.audioplayer.impl.content
+ 
+ import app.campfire.account.api.UrlHydrator
++import app.campfire.audioplayer.offline.OfflineCoverStore
++import app.campfire.core.di.AppScope
+ import app.campfire.core.di.UserScope
+ import dev.zacsweers.metro.ContributesTo
+ 
++@ContributesTo(AppScope::class)
++interface CoverContentAppComponent {
++  val offlineCoverStore: OfflineCoverStore
++}
++
+ @ContributesTo(UserScope::class)
+ interface CoverContentUserComponent {
+   val urlHydrator: UrlHydrator
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt
 index 3933cdd1..9c399ecc 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt
@@ -29776,20 +30017,26 @@ index da6ec972..1e333ca8 100644
 +  )
  }
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt
-index 36438551..6fa1a371 100644
+index 36438551..77d865f5 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt
-@@ -18,6 +18,9 @@ import app.campfire.core.model.LibraryItem
- import app.campfire.core.model.LibraryItemId
- import app.campfire.core.model.PodcastEpisode
- import app.campfire.core.model.PodcastEpisodeId
-+import app.campfire.core.image.CoverUrls
-+import coil3.SingletonImageLoader
-+import coil3.request.ImageRequest
- import dev.zacsweers.metro.ContributesBinding
- import dev.zacsweers.metro.Inject
- import dev.zacsweers.metro.SingleIn
-@@ -149,6 +152,7 @@ class AndroidOfflineDownloadManager(
+@@ -8,6 +8,7 @@ import androidx.core.net.toUri
+ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.exoplayer.offline.DownloadRequest
+ import androidx.media3.exoplayer.offline.DownloadService
++import app.campfire.audioplayer.offline.OfflineCoverStore
+ import app.campfire.audioplayer.offline.OfflineDownload
+ import app.campfire.audioplayer.offline.OfflineDownloadManager
+ import app.campfire.audioplayer.offline.OfflineDownloadPayload
+@@ -43,6 +44,7 @@ import kotlinx.coroutines.isActive
+ class AndroidOfflineDownloadManager(
+   private val application: Application,
+   private val downloadTracker: DownloadTracker,
++  private val offlineCoverStore: OfflineCoverStore,
+ ) : OfflineDownloadManager {
+ 
+   override fun observeAll(): Flow<List<OfflineDownload>> {
+@@ -149,6 +151,7 @@ class AndroidOfflineDownloadManager(
          true,
        )
      }
@@ -29797,7 +30044,7 @@ index 36438551..6fa1a371 100644
    }
  
    override fun downloadAll(items: List<LibraryItem>) {
-@@ -181,42 +185,40 @@ class AndroidOfflineDownloadManager(
+@@ -181,42 +184,40 @@ class AndroidOfflineDownloadManager(
        request,
        true,
      )
@@ -29861,30 +30108,73 @@ index 36438551..6fa1a371 100644
        }
      }
    }
-@@ -258,4 +260,18 @@ class AndroidOfflineDownloadManager(
+@@ -258,4 +259,7 @@ class AndroidOfflineDownloadManager(
  
    private fun episodeDownloadId(itemId: LibraryItemId, episodeId: PodcastEpisodeId): String =
      "$itemId:$episodeId"
 +  private fun prefetchCover(item: LibraryItem) {
-+    val coverUrl = item.media.coverImageUrl.takeIf { it.isNotBlank() } ?: return
-+    try {
-+      val imageLoader = SingletonImageLoader.get(application)
-+      listOf(400, 800, CoverUrls.ARTWORK_WIDTH).forEach { width ->
-+        val request = ImageRequest.Builder(application)
-+          .data(CoverUrls.sized(coverUrl, width))
-+          .build()
-+        imageLoader.enqueue(request)
-+      }
-+    } catch (e: Exception) {
-+      bark(throwable = e) { "Failed to prefetch cover for downloaded item ${item.id}" }
-+    }
++    offlineCoverStore.prefetch(item)
 +  }
  }
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/DownloadTracker.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/DownloadTracker.kt
-index aa72333a..794bbe5a 100644
+index aa72333a..70bb4e25 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/DownloadTracker.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/DownloadTracker.kt
-@@ -77,6 +77,22 @@ class DownloadTracker(
+@@ -20,13 +20,17 @@ import app.campfire.core.model.LibraryItemId
+ import app.campfire.core.model.PodcastEpisode
+ import dev.zacsweers.metro.Inject
+ import dev.zacsweers.metro.SingleIn
++import java.util.concurrent.ConcurrentHashMap
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
+ import kotlinx.coroutines.channels.BufferOverflow
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.MutableSharedFlow
++import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.SharedFlow
++import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asSharedFlow
++import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.mapLatest
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+@@ -50,7 +54,10 @@ class DownloadTracker(
+   }
+ 
+   /** Keyed by [cacheKey]: the track's streaming URL, whichever URL the bytes were fetched from. */
+-  private val downloads = mutableMapOf<String, Download>()
++  private val downloads = ConcurrentHashMap<String, Download>()
++
++  private val loaded = MutableStateFlow(false)
++  val isLoaded: StateFlow<Boolean> = loaded.asStateFlow()
+ 
+   private val events = MutableSharedFlow<Event>(
+     replay = 1,
+@@ -65,6 +72,23 @@ class DownloadTracker(
+ 
+   fun observeEvents(): SharedFlow<Event> = events.asSharedFlow()
+ 
++  /** Library item IDs with at least one download entry in any state (queued, active, stopped, completed). */
++  fun trackedLibraryItemIds(): Set<LibraryItemId> =
++    downloads.values.asSequence()
++      .map { OfflineDownloadKey.decode(it.request.data).libraryItemId }
++      .toSet()
++
++  /** Library item IDs that have at least one fully completed download (book or podcast episode). */
++  fun completedLibraryItemIds(): Set<LibraryItemId> {
++    val keys = downloads.values.asSequence()
++      .map { OfflineDownloadKey.decode(it.request.data) }
++      .toSet()
++    return keys.asSequence()
++      .filter { key -> getOfflineDownload(key).state == OfflineDownload.State.Completed }
++      .map { it.libraryItemId }
++      .toSet()
++  }
++
+   @kotlin.OptIn(ExperimentalCoroutinesApi::class)
+   fun observeDownloads(): Flow<List<OfflineDownload>> = events
+     .mapLatest {
+@@ -77,6 +101,22 @@ class DownloadTracker(
        }
      }
  
@@ -29907,6 +30197,14 @@ index aa72333a..794bbe5a 100644
    /**
     * The ids of every download request tagged with [itemId], book tracks and podcast episodes
     * alike, read from the download index rather than the in-memory map.
+@@ -226,6 +266,7 @@ class DownloadTracker(
+     } catch (e: Exception) {
+       bark(LogPriority.ERROR, throwable = e) { "Failed to load downloads from DownloadManager" }
+     } finally {
++      loaded.value = true
+       events.emit(Event.Loaded)
+     }
+   }
 diff --git a/infra/audioplayer/impl/src/androidMain/res/drawable/ic_aa_speed_050.xml b/infra/audioplayer/impl/src/androidMain/res/drawable/ic_aa_speed_050.xml
 new file mode 100644
 index 00000000..7526aace

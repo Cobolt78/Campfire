@@ -31,11 +31,22 @@ import kotlinx.io.IOException
  * disk/memory cache fallback across all size buckets with network disabled, ensuring cached thumbnails
  * scale up rather than rendering blank covers.
  */
-class CoverSizingInterceptor : Interceptor {
+class CoverSizingInterceptor(
+  private val offlineCoverUriProvider: (libraryItemId: String) -> String? = { null },
+) : Interceptor {
 
   override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
     val url = chain.request.data as? String
     if (url == null || !CoverUrls.isServerImageUrl(url)) return chain.proceed()
+
+    val offlineUri = CoverUrls.extractItemId(url)?.let(offlineCoverUriProvider)
+    if (offlineUri != null) {
+      val offlineRequest = chain.request.newBuilder()
+        .data(offlineUri)
+        .build()
+      val offlineResult = chain.withRequest(offlineRequest).proceed()
+      if (offlineResult is SuccessResult) return offlineResult
+    }
 
     val widthPx = chain.size.width.pxOrElse { chain.size.height.pxOrElse { 0 } }.takeIf { it > 0 }
     val sizedUrl = CoverUrls.sized(url, widthPx)

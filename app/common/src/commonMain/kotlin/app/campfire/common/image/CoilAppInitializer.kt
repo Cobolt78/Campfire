@@ -3,6 +3,7 @@
 
 package app.campfire.common.image
 
+import app.campfire.audioplayer.offline.OfflineCoverStore
 import app.campfire.core.app.AppInitializer
 import app.campfire.core.di.AppScope
 import app.campfire.network.di.UserClient
@@ -19,6 +20,7 @@ import io.ktor.client.HttpClient
 @Inject
 class CoilAppInitializer(
   @UserClient private val httpClient: Lazy<HttpClient>,
+  private val offlineCoverStore: Lazy<OfflineCoverStore>,
 ) : AppInitializer {
 
   override val priority: Int = AppInitializer.HIGHEST_PRIORITY
@@ -33,7 +35,13 @@ class CoilAppInitializer(
             .build()
         }
         .components {
-          add(CoverSizingInterceptor())
+          add(
+            CoverSizingInterceptor(
+              offlineCoverUriProvider = { itemId ->
+                offlineCoverStore.value.offlineCoverUriFor(itemId)
+              },
+            ),
+          )
           add(
             KtorNetworkFetcherFactory(
               httpClient = {
