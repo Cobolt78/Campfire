@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.2.63-rc1] - 2026-12-04
+
+### Changed
+- **Enlarged Android Auto Speed Icons (Option A Tall Bold Condensed)**:
+  - Regenerated all 51 Android Auto speed icons (`ic_aa_speed_050.xml` – `ic_aa_speed_300.xml`) without the trailing `x` using tall bold condensed numerals spanning ~73% (`700/960` units) of the `24dp` vector height (~2.6× taller than v1.2.62) for at-a-glance readability on full-screen Android Auto player controls.
+
 ## [1.2.62] - 2026-12-03
 
 ### Added

@@ -115,6 +115,7 @@ This document captures all custom features, bug fixes, and UI improvements added
 108. [Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)](#108-dynamic-android-auto-speed-icons--chime-suppression-on-android-auto--lock-screen-v1261)
 109. [Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)](#109-offline-playback-startup-reachability-fail-fast--cover-cache-resiliency-fixes-v1261)
 110. [Permanent Offline Cover Art Storage & Automatic Backfill (v1.2.62)](#110-permanent-offline-cover-art-storage--automatic-backfill-v1262)
+111. [Enlarged Option A Tall Bold Condensed Android Auto Speed Icons (v1.2.63-rc1)](#111-enlarged-option-a-tall-bold-condensed-android-auto-speed-icons-v1263-rc1)
 
 ---
 
@@ -3458,7 +3459,19 @@ Added a dedicated, non-evicting permanent offline cover store (`filesDir/offline
 * `infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/offline/NoOpOfflineCoverStore.kt`
 * `app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt`
 * `app/common/src/commonMain/kotlin/app/campfire/common/image/CoilAppInitializer.kt`
-* `app/common/src/commonTest/kotlin/app/campfire/common/image/CoverSizingInterceptorTest.kt`
+* `gradle.properties`
+* `CHANGELOG.md`
+* `CUSTOM_MODIFICATIONS.md`
+
+---
+
+## 111. Enlarged Option A Tall Bold Condensed Android Auto Speed Icons (v1.2.63-rc1)
+
+### Summary
+Upgraded all 51 dynamic Android Auto speed vector icons (`0.50x`–`3.00x` in `0.05x` steps) to Option A (Tall Bold Condensed numerals without `x`), increasing vertical glyph height from ~28% (`266/960`) to ~73% (`700/960`) of the `24dp` icon viewport so the active speed is crisp and easy to read on Android Auto's full-screen player bar.
+
+### Modified Files:
+* `infra/audioplayer/impl/src/androidMain/res/drawable/ic_aa_speed_050.xml` … `ic_aa_speed_300.xml` (51 drawables)
 * `gradle.properties`
 * `CHANGELOG.md`
 * `CUSTOM_MODIFICATIONS.md`
