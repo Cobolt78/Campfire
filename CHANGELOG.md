@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-## [1.2.63-rc1] - 2026-12-04
+## [1.2.63] - 2026-12-05
 
 ### Changed
 - **Enlarged Android Auto Speed Icons (Option A Tall Bold Condensed)**:

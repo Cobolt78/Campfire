@@ -11,7 +11,7 @@ index fb1f5ca2..4029ecd1 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index c0278c85..e7d6ff28 100644
+index c0278c85..09ae9c52 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -17,7 +17,680 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
@@ -19,7 +19,7 @@ index c0278c85..e7d6ff28 100644
  ### Fixed
  
 -### Other Notes & Contributions
-+## [1.2.63-rc1] - 2026-12-04
++## [1.2.63] - 2026-12-05
 +
 +### Changed
 +- **Enlarged Android Auto Speed Icons (Option A Tall Bold Condensed)**:
@@ -698,7 +698,7 @@ index c0278c85..e7d6ff28 100644
  
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 00000000..4adf6958
+index 00000000..4a94ddeb
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
 @@ -0,0 +1,3477 @@
@@ -819,7 +819,7 @@ index 00000000..4adf6958
 +108. [Dynamic Android Auto Speed Icons & Chime Suppression on Android Auto / Lock Screen (v1.2.61)](#108-dynamic-android-auto-speed-icons--chime-suppression-on-android-auto--lock-screen-v1261)
 +109. [Offline Playback Startup, Reachability Fail-Fast & Cover Cache Resiliency Fixes (v1.2.61+)](#109-offline-playback-startup-reachability-fail-fast--cover-cache-resiliency-fixes-v1261)
 +110. [Permanent Offline Cover Art Storage & Automatic Backfill (v1.2.62)](#110-permanent-offline-cover-art-storage--automatic-backfill-v1262)
-+111. [Enlarged Option A Tall Bold Condensed Android Auto Speed Icons (v1.2.63-rc1)](#111-enlarged-option-a-tall-bold-condensed-android-auto-speed-icons-v1263-rc1)
++111. [Enlarged Option A Tall Bold Condensed Android Auto Speed Icons (v1.2.63)](#111-enlarged-option-a-tall-bold-condensed-android-auto-speed-icons-v1263)
 +
 +---
 +
@@ -4169,7 +4169,7 @@ index 00000000..4adf6958
 +
 +---
 +
-+## 111. Enlarged Option A Tall Bold Condensed Android Auto Speed Icons (v1.2.63-rc1)
++## 111. Enlarged Option A Tall Bold Condensed Android Auto Speed Icons (v1.2.63)
 +
 +### Summary
 +Upgraded all 51 dynamic Android Auto speed vector icons (`0.50x`–`3.00x` in `0.05x` steps) to Option A (Tall Bold Condensed numerals without `x`), increasing vertical glyph height from ~28% (`266/960`) to ~73% (`700/960`) of the `24dp` icon viewport so the active speed is crisp and easy to read on Android Auto's full-screen player bar.
@@ -27933,7 +27933,7 @@ index 96562a8d..db22824e 100644
 +  }
  }
 diff --git a/gradle.properties b/gradle.properties
-index f41126a7..42589694 100644
+index f41126a7..3fd532ed 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -27941,13 +27941,13 @@ index f41126a7..42589694 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.2.1
-+campfire.version=1.2.63-rc1
++campfire.version=1.2.63
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1020199
-+campfire.versionCode=1026301
++campfire.versionCode=1026399
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in
