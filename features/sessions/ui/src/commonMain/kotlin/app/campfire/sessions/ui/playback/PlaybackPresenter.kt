@@ -11,12 +11,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.toMutableStateList
 import app.campfire.audioplayer.AudioOutputController
 import app.campfire.audioplayer.AudioPlayer
 import app.campfire.audioplayer.AudioPlayerHolder
 import app.campfire.audioplayer.PlaybackController
+import app.campfire.audioplayer.QueueOnStop
 import app.campfire.audioplayer.model.EqualizerState
 import app.campfire.audioplayer.model.Metadata
 import app.campfire.core.coroutines.flatMapIfNotNull
@@ -84,8 +85,8 @@ class PlaybackPresenter(
     }.collectAsState(null)
 
     val playerState = observePlayerState(currentSession)
-    val queueState = observeQueueState()
-    val syncState = observeSyncState(currentSession, playerState.state, expanded)
+    val queueState = presentQueueState(sessionQueue, playbackController)
+    val syncState = observeSyncState(currentSession, playerState.state, expanded, playerState.bookTime)
     val themeState = observeThemeState(currentSession)
     val itemValidation = observeItemValidation(currentSession)
     val playbackHistoryEnabled by remember { playbackSettings.observePlaybackHistoryEnabled() }.collectAsState()
@@ -109,7 +110,7 @@ class PlaybackPresenter(
             scope.launch {
               playbackController.stopSession(
                 itemId = s.libraryItem.id,
-                clearQueue = true,
+                queue = QueueOnStop.Keep,
                 episodeId = s.episodeId,
               )
             }
@@ -353,61 +354,17 @@ class PlaybackPresenter(
     }
   }
 
-  @Composable
-  private fun observeQueueState(): QueueUiState {
-    val scope = rememberCoroutineScope()
-
-    val queue by remember {
-      sessionQueue.observeAll()
-    }.collectAsState(emptyList())
-
-    val localQueue = remember(queue) {
-      queue.toMutableStateList()
-    }
-
-    return QueueUiState(
-      queue = localQueue,
-    ) { event ->
-      when (event) {
-        is QueueUiEvent.ReorderItem -> {
-          val fromIndex = localQueue.indexOfFirst { it.key == event.fromKey }
-          val toIndex = localQueue.indexOfFirst { it.key == event.toKey }
-          localQueue.add(toIndex, localQueue.removeAt(fromIndex))
-        }
-
-        QueueUiEvent.ReorderStopped -> scope.launch {
-          sessionQueue.reorder(localQueue)
-        }
-
-        QueueUiEvent.ClearQueue -> scope.launch {
-          sessionQueue.clear()
-        }
-
-        is QueueUiEvent.QueueItemClick -> {
-          playbackController.startSession(
-            itemId = event.entry.libraryItemId,
-            episodeId = event.entry.episodeId,
-          )
-          scope.launch {
-            sessionQueue.remove(event.entry.libraryItemId, event.entry.episodeId)
-          }
-        }
-
-        is QueueUiEvent.RemoveQueueItem -> scope.launch {
-          sessionQueue.remove(event.entry.libraryItemId, event.entry.episodeId)
-        }
-      }
-    }
-  }
-
   @OptIn(ExperimentalCoroutinesApi::class)
   @Composable
   private fun observeSyncState(
     session: State<Session?>,
     playerState: AudioPlayer.State,
     expanded: Boolean,
+    position: Duration,
   ): SyncUiState {
     val scope = rememberCoroutineScope()
+    // Where this device is, from the player: the session only saves its position every so often
+    val currentPosition by rememberUpdatedState(position)
 
     val syncEnabled by remember {
       playbackSettings.observeSyncEnabled()
@@ -442,7 +399,7 @@ class PlaybackPresenter(
           (sessionValue.lastPlayedAt?.epochMilliseconds ?: 0L) < progress.lastUpdate
         ) {
           val isPlaying = playerState == AudioPlayer.State.Playing
-          val delta = progress.currentTime.seconds - sessionValue.currentTime
+          val delta = progress.currentTime.seconds - currentPosition
           // Ignore own server-echoes and minor drift during active playback or small offsets:
           // 1. Require a meaningful progress difference of at least 20 seconds (|delta| >= 20s).
           // 2. If the local player is actively playing and the remote progress lags behind
@@ -457,7 +414,7 @@ class PlaybackPresenter(
           if (isSignificant) {
             AvailableSync(
               itemId = sessionValue.libraryItem.id,
-              currentTime = sessionValue.currentTime,
+              currentTime = currentPosition,
               targetTime = progress.currentTime.seconds,
               syncTimeInMillis = progress.lastUpdate,
             )

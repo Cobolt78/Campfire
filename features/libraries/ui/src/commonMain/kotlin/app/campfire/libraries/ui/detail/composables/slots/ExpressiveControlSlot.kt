@@ -5,6 +5,7 @@ package app.campfire.libraries.ui.detail.composables.slots
 
 import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import app.campfire.analytics.Analytics
 import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.Click
-import app.campfire.audioplayer.offline.OfflineDownload
 import app.campfire.common.compose.layout.LocalSnackBarHost
 import app.campfire.common.compose.permission.PermissionState
 import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
@@ -26,16 +26,23 @@ import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.MediaProgress
 import app.campfire.libraries.ui.detail.LibraryItemUiEvent
 import app.campfire.libraries.ui.detail.composables.ExpressiveControlBar
+import app.campfire.libraries.ui.detail.dates.ListeningDate
+import app.campfire.libraries.ui.detail.dates.ListeningDatesEditor
+import app.campfire.offline.Download
 import app.campfire.playlists.api.dialog.AddToPlaylistDialog
 import app.campfire.playlists.api.dialog.PlaylistDialogResult
+import campfire.features.libraries.ui.generated.resources.Res
+import campfire.features.libraries.ui.generated.resources.mark_finished_snackbar
+import campfire.features.libraries.ui.generated.resources.mark_finished_snackbar_set_date
+import com.slack.circuit.overlay.LocalOverlayHost
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.stringResource
 
 class ExpressiveControlSlot(
   private val libraryItem: LibraryItem,
-  private val offlineDownload: OfflineDownload?,
+  private val offlineDownload: Download?,
   private val mediaProgress: MediaProgress?,
   private val isQueued: Boolean,
-  private val hasSession: Boolean,
   private val isCurrentSession: Boolean,
   private val addToPlaylistDialog: AddToPlaylistDialog,
   @get:VisibleForTesting val showConfirmDownloadDialogSetting: Boolean,
@@ -45,6 +52,8 @@ class ExpressiveControlSlot(
   @get:VisibleForTesting val warnOnCellularDownloadSetting: Boolean = true,
   @get:VisibleForTesting val canStreamHls: Boolean = false,
   @get:VisibleForTesting val willStreamHls: Boolean = false,
+  /** Changes the date the item finished, which marking it finished offers to do where given. */
+  private val listeningDatesEditor: ListeningDatesEditor? = null,
 ) : ContentSlot {
 
   override val id: String = "expressive_control_bar"
@@ -69,6 +78,27 @@ class ExpressiveControlSlot(
 
     val scope = rememberCoroutineScope()
     val snackBarHost = LocalSnackBarHost.current
+    // Only read where there are dates to set, so the bar can be shown without overlays
+    val overlayHost = if (listeningDatesEditor != null) LocalOverlayHost.current else null
+    val markedFinishedMessage = stringResource(Res.string.mark_finished_snackbar)
+    val setDateLabel = stringResource(Res.string.mark_finished_snackbar_set_date)
+
+    fun completeMarkFinished() {
+      eventSink(LibraryItemUiEvent.MarkFinished(libraryItem))
+      // Marked by hand, the finish date is today's, which is seldom when it was really finished
+      scope.launch {
+        val result = snackBarHost.showSnackbar(
+          message = markedFinishedMessage,
+          actionLabel = setDateLabel.takeIf { listeningDatesEditor != null },
+          duration = SnackbarDuration.Long,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+          if (listeningDatesEditor != null && overlayHost != null) {
+            listeningDatesEditor.edit(libraryItem, ListeningDate.Finished, overlayHost, snackBarHost)
+          }
+        }
+      }
+    }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     if (showAddToPlaylistDialog) {
       addToPlaylistDialog.Content(
@@ -94,12 +124,12 @@ class ExpressiveControlSlot(
           showAddToPlaylistDialog = false
         },
         modifier = Modifier,
+        episode = null,
       )
     }
 
     ExpressiveControlBar(
       isQueued = isQueued,
-      hasSession = hasSession,
       isCurrentSession = isCurrentSession,
       isEbookOnly = libraryItem.isEbookOnly,
       canStreamHls = canStreamHls,
@@ -108,6 +138,8 @@ class ExpressiveControlSlot(
       canDownload = canDownload,
       totalSizeInBytes = libraryItem.media.sizeInBytes,
       mediaProgress = mediaProgress,
+      onReadClick = { eventSink(LibraryItemUiEvent.ReadClick) }
+        .takeIf { libraryItem.media.ebookFormat != null && !libraryItem.isEbookOnly },
       onPlayClick = { method ->
         eventSink(LibraryItemUiEvent.PlayClick(method))
       },
@@ -124,7 +156,7 @@ class ExpressiveControlSlot(
         if (confirmActionsSetting && mediaProgress != null && mediaProgress.progress > 0f) {
           showConfirmMarkFinishedDialog = true
         } else {
-          eventSink(LibraryItemUiEvent.MarkFinished(libraryItem))
+          completeMarkFinished()
         }
       },
       onMarkNotFinished = {
@@ -146,6 +178,9 @@ class ExpressiveControlSlot(
         } else {
           eventSink(LibraryItemUiEvent.RemoveDownloadClick)
         }
+      },
+      onOfflineStatusClick = {
+        eventSink(LibraryItemUiEvent.OpenDownloads)
       },
       onAddToQueueClick = {
         if (isQueued) {
@@ -228,7 +263,7 @@ class ExpressiveControlSlot(
         confirmButtonText = "Mark finished",
         onConfirm = {
           showConfirmMarkFinishedDialog = false
-          eventSink(LibraryItemUiEvent.MarkFinished(libraryItem))
+          completeMarkFinished()
         },
         onDismissRequest = { showConfirmMarkFinishedDialog = false },
       )

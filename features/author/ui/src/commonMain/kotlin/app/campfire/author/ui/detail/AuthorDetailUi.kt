@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
-import app.campfire.audioplayer.offline.asWidgetStatus
 import app.campfire.author.ui.detail.composables.AuthorDetailHeader
 import app.campfire.author.ui.detail.composables.AuthorHeader
 import app.campfire.common.compose.CampfireWindowInsets
@@ -45,6 +44,7 @@ import app.campfire.core.model.Author
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.offline.OfflineStatus
+import app.campfire.offline.statusOf
 import campfire.features.author.ui.generated.resources.Res
 import campfire.features.author.ui.generated.resources.author_books_empty_message
 import campfire.features.author.ui.generated.resources.author_books_header
@@ -61,6 +61,11 @@ fun AuthorDetail(
   state: AuthorDetailUiState,
   modifier: Modifier = Modifier,
 ) = SharedElementTransitionScope {
+  // Capture only what callbacks read: a lambda capturing the whole state is rebuilt on every state
+  // change, and every item it reaches then recomposes
+  val eventSink = state.eventSink
+  val offlineStates = state.offlineStates
+
   val scrollBehavior = adaptiveEnterAlwaysScrollBehavior()
   Scaffold(
     topBar = {
@@ -70,7 +75,7 @@ fun AuthorDetail(
         windowInsets = WindowInsets(),
         contentPadding = WindowInsets.statusBars.asPaddingValues(),
         navigationIcon = {
-          NavigationBackButton(onClick = { state.eventSink(AuthorDetailUiEvent.Back) })
+          NavigationBackButton(onClick = { eventSink(AuthorDetailUiEvent.Back) })
         },
       )
     },
@@ -96,9 +101,9 @@ fun AuthorDetail(
 
       is LoadState.Loaded -> LoadedState(
         author = state.authorContentState.data,
-        offlineStatus = { state.offlineStates[it].asWidgetStatus() },
+        offlineStatus = { offlineStates.statusOf(it) },
         contentPadding = paddingValues,
-        onLibraryItemClick = { state.eventSink(AuthorDetailUiEvent.LibraryItemClick(it)) },
+        onLibraryItemClick = { eventSink(AuthorDetailUiEvent.LibraryItemClick(it)) },
       )
     }
   }

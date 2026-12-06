@@ -5,9 +5,13 @@ package app.campfire.network
 
 import app.campfire.network.envelopes.EpisodeDownloadsResponse
 import app.campfire.network.envelopes.MediaProgressUpdatePayload
+import app.campfire.network.envelopes.QuickMatchRequest
+import app.campfire.network.envelopes.QuickMatchResponse
 import app.campfire.network.envelopes.SyncLocalSessionsResult
+import app.campfire.network.envelopes.UpdateMediaRequest
 import app.campfire.network.models.AudioBookmark
 import app.campfire.network.models.Author
+import app.campfire.network.models.BookMatchResult
 import app.campfire.network.models.Collection
 import app.campfire.network.models.DeviceInfo
 import app.campfire.network.models.FilterData
@@ -28,6 +32,7 @@ import app.campfire.network.models.PodcastFeed
 import app.campfire.network.models.PodcastMetadata
 import app.campfire.network.models.PodcastSearchResultDto
 import app.campfire.network.models.RssPodcastEpisode
+import app.campfire.network.models.SearchProvidersResponse
 import app.campfire.network.models.SearchResult
 import app.campfire.network.models.Series
 import app.campfire.network.models.SeriesProviderEntriesResponse
@@ -60,6 +65,9 @@ interface AudioBookShelfApi {
    * Fetch a library's items
    *
    * @param libraryId the id of the library to fetch the items for
+   * @param skipServerCache ask past the server's response cache. It keeps a library's pages for up
+   * to 30 minutes and doesn't clear them when the user's progress changes, so a podcast's
+   * `numEpisodesIncomplete` can lag behind episodes the user has since finished.
    * @return as result with the list of library items
    */
   suspend fun getLibraryItemsMinified(
@@ -69,6 +77,7 @@ interface AudioBookShelfApi {
     sortDescending: Boolean = false,
     page: Int = INVALID,
     limit: Int = INVALID,
+    skipServerCache: Boolean = false,
   ): Result<PagedResponse<LibraryItemMinified>>
 
   /**
@@ -166,6 +175,15 @@ interface AudioBookShelfApi {
    * Requires Admin or Root user; regular users receive HTTP 403.
    */
   suspend fun clearPodcastDownloadQueue(libraryItemId: String): Result<Unit>
+
+  /**
+   * Remove episode [episodeId] from the podcast [libraryItemId], along with its progress and its
+   * place in playlists. Pass `hard = true` to also delete its audio file from the server's disk;
+   * otherwise the file stays in the podcast's folder, where a scan finds it again.
+   * Endpoint: `DELETE /api/podcasts/{libraryItemId}/episode/{episodeId}`. Requires the delete
+   * permission; other accounts receive HTTP 403.
+   */
+  suspend fun deletePodcastEpisode(libraryItemId: String, episodeId: String, hard: Boolean = false): Result<Unit>
 
   //region Series
 
@@ -304,6 +322,65 @@ interface AudioBookShelfApi {
    * (progress, playlist membership, RSS feed, metadata cache) are removed.
    */
   suspend fun deleteLibraryItem(itemId: String, hard: Boolean = false): Result<Unit>
+
+  /**
+   * Have the server scan a library item's files again, `POST /api/items/:id/scan`. Only admins
+   * with the update permission may, and not for an item that is a single file.
+   *
+   * @return the server's name for what it found: `UPDATED`, `UPTODATE`, or `NOTHING`
+   */
+  suspend fun scanLibraryItem(itemId: String): Result<String>
+
+  /**
+   * Change a library item's media, `PATCH /api/items/:id/media`, with only what [request] sets.
+   * Accounts need the update permission.
+   *
+   * @return whether the server changed anything
+   */
+  suspend fun updateLibraryItemMedia(itemId: String, request: UpdateMediaRequest): Result<Boolean>
+
+  /**
+   * The sources the server can search for a book's details, `GET /api/search/providers`. Servers
+   * before 2.31 don't have it and answer 404.
+   */
+  suspend fun getSearchProviders(): Result<SearchProvidersResponse>
+
+  /**
+   * Search [provider] for books, `GET /api/search/books`. An ASIN can go in [title]. With
+   * [libraryItemId], the server ranks Audible results by how well they match that item.
+   */
+  suspend fun searchBooks(
+    provider: String,
+    title: String,
+    author: String?,
+    libraryItemId: String?,
+  ): Result<List<BookMatchResult>>
+
+  /**
+   * Have the server match a library item against the first result its source finds and apply it,
+   * `POST /api/items/:id/match`. Accounts need the update permission; a cover it downloads takes
+   * nothing more.
+   */
+  suspend fun quickMatchLibraryItem(itemId: String, request: QuickMatchRequest): Result<QuickMatchResponse>
+
+  /**
+   * Search [provider] for a book's covers by [title] and [author], `GET /api/search/covers`.
+   *
+   * @return the covers' addresses, on each source's own host
+   */
+  suspend fun searchCovers(provider: String, title: String, author: String?): Result<List<String>>
+
+  /**
+   * Use the image at [path] on the server, such as one of the item's own files, as a library
+   * item's cover, `PATCH /api/items/:id/cover`. Accounts need the update permission.
+   */
+  suspend fun setLibraryItemCover(itemId: String, path: String): Result<Unit>
+
+  /**
+   * Take a library item's cover away, `DELETE /api/items/:id/cover`. Like every DELETE on an
+   * item, it takes the delete permission, not only the update one.
+   */
+  suspend fun removeLibraryItemCover(itemId: String): Result<Unit>
 
   //endregion
 

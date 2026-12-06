@@ -23,9 +23,8 @@ import app.campfire.ui.settings.SettingsUiEvent.AppearanceSettingEvent.DynamicIt
 import app.campfire.ui.settings.SettingsUiEvent.AppearanceSettingEvent.DynamicPlaybackTheming
 import app.campfire.ui.settings.SettingsUiEvent.AppearanceSettingEvent.ItemCardMarqueeEnabled
 import app.campfire.ui.settings.SettingsUiEvent.AppearanceSettingEvent.Theme
-import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.DeleteDownload
-import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.DownloadClicked
 import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.ShowDownloadConfirmation
+import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.AudioOffload
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.AutoSyncEnabled
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.BackwardTime
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.ForwardTime
@@ -71,6 +70,11 @@ class SettingsAnalyticUiEventHandler(
     }
 
     is SettingsUiEvent.ConnectionSettingEvent -> when (event) {
+      is SettingsUiEvent.ConnectionSettingEvent.GoOffline -> send("work_offline", Updated, event.choice.name)
+      SettingsUiEvent.ConnectionSettingEvent.GoOnline -> send("work_offline", Updated, "online")
+      is SettingsUiEvent.ConnectionSettingEvent.WorkOfflineOnMobileData -> {
+        send("work_offline_on_mobile_data", Updated, event.enabled)
+      }
       is SettingsUiEvent.ConnectionSettingEvent.SocketSyncEnabled -> {
         send("socket_sync", Updated, event.enabled)
       }
@@ -106,8 +110,13 @@ class SettingsAnalyticUiEventHandler(
       is SettingsUiEvent.DownloadsSettingEvent.DownloadOnWifiOnly -> {
         send("download_on_wifi_only", Updated, event.enabled.toString())
       }
-      is DeleteDownload -> send("delete_download", Click)
-      is DownloadClicked -> send("download", Click)
+      is SettingsUiEvent.DownloadsSettingEvent.DownloadEpisodesOnPlayOrQueue -> {
+        send("download_episodes_on_play_or_queue", Updated, event.enabled.toString())
+      }
+      is SettingsUiEvent.DownloadsSettingEvent.DeleteFinishedEpisodes -> {
+        send("delete_finished_episodes", Updated, event.enabled.toString())
+      }
+      SettingsUiEvent.DownloadsSettingEvent.ViewAllDownloads -> send("view_all_downloads", Click)
     }
 
     is SettingsUiEvent.PlaybackSettingEvent -> when (event) {
@@ -117,11 +126,13 @@ class SettingsAnalyticUiEventHandler(
       is BackwardTime -> send("backward_time", Updated, event.backwardTime.inWholeMilliseconds)
       is TrackResetThreshold -> send("track_reset_threshold", Updated, event.trackResetThreshold.inWholeMilliseconds)
       is Mp3IndexSeeking -> send("mp3_index_seeking", Updated, event.mp3IndexSeeking)
+      is AudioOffload -> send("audio_offload", Updated, event.enabled)
       is RemoteNextPrevSkipsChapters -> send(
         "remote_next_prev_skip_chapters",
         Updated,
         event.remoteNextPrevSkipsChapters,
       )
+      is SettingsUiEvent.PlaybackSettingEvent.RequeueOnSwitch -> send("requeue_on_switch", Updated, event.enabled)
       is SyncEnabled -> send("sync", Updated, event.enabled)
       is AutoSyncEnabled -> send("auto_sync", Updated, event.enabled)
       is StreamingMethodChanged -> send("streaming_method", Updated, event.method.storageKey)
@@ -194,11 +205,16 @@ class SettingsAnalyticUiEventHandler(
       GithubClick -> send("contribute", Click)
       PrivacyPolicyClick -> send("privacy_policy", Click)
       TermsOfServiceClick -> send("terms_of_service", Click)
-      SettingsUiEvent.AboutSettingEvent.AppUpdateSignInClick -> send("app_update_sign_in", Click)
       is SettingsUiEvent.AboutSettingEvent.AnalyticReportingEnabled -> Unit
       is SettingsUiEvent.AboutSettingEvent.CrashReportingEnabled -> {
         send("crash_reporting", Updated, event.enabled)
       }
+    }
+
+    is SettingsUiEvent.AppUpdatesSettingEvent -> when (event) {
+      SettingsUiEvent.AppUpdatesSettingEvent.CheckNow -> send("check_for_updates", Click)
+      SettingsUiEvent.AppUpdatesSettingEvent.OpenUpdateSheet -> send("install_update", Click)
+      SettingsUiEvent.AppUpdatesSettingEvent.UpdateSheetDismissed -> Unit
     }
 
     is SettingsUiEvent.DeveloperSettingEvent -> Unit

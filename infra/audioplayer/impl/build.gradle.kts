@@ -22,6 +22,12 @@ buildConfig {
 
 kotlin {
 
+  android {
+    withHostTest {
+      isReturnDefaultValues = true
+    }
+  }
+
   /**
    * NOTE: These have to match the iOS targets configured in
    * [app.campfire.convention.KotlinMultiplatformConventionPlugin]
@@ -53,6 +59,7 @@ kotlin {
         implementation(projects.data.network.api)
         implementation(projects.data.crashreporting.api)
         implementation(projects.features.libraries.api)
+        implementation(projects.infra.offline.api)
         implementation(projects.features.sessions.api)
         implementation(projects.features.user.api)
       }
@@ -62,14 +69,20 @@ kotlin {
       dependencies {
         implementation(libs.kotlin.test)
         implementation(libs.assertk)
+        implementation(projects.common.test)
         implementation(projects.infra.audioplayer.test)
+        implementation(projects.features.sessions.test)
         implementation(projects.features.settings.test)
+        implementation(projects.features.user.test)
+        implementation(projects.infra.offline.test)
       }
     }
 
     androidMain {
       dependencies {
         api(libs.media3.exoplayer)
+
+        implementation(projects.infra.covers.api)
 
         // These are used in the AudiPlayerService to facilitate
         // Android Auto support via the MediaLibraryService

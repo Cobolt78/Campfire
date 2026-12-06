@@ -17,6 +17,7 @@ import androidx.media3.common.Player.EVENT_IS_PLAYING_CHANGED
 import androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION
 import androidx.media3.common.Player.EVENT_PLAYBACK_STATE_CHANGED
 import androidx.media3.common.Player.EVENT_PLAY_WHEN_READY_CHANGED
+import androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -39,6 +40,7 @@ import app.campfire.audioplayer.impl.sleep.VolumeFadeController
 import app.campfire.audioplayer.impl.util.AUDIO_TAG
 import app.campfire.audioplayer.impl.util.eventAsDebugLog
 import app.campfire.audioplayer.impl.util.playbackStateAsDebugLog
+import app.campfire.audioplayer.model.AudioOutputDiagnostics
 import app.campfire.audioplayer.model.EqualizerState
 import app.campfire.audioplayer.model.Metadata
 import app.campfire.audioplayer.model.PlaybackTimer
@@ -91,6 +93,7 @@ class ExoPlayerAudioPlayer(
   private val castController: CastController,
   private val mediaSourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(context),
   private val remotePlayerFactory: RemotePlayerFactory = RemotePlayerFactory.NoOp,
+  private val streamingCacheEvictor: StreamingCacheEvictor = StreamingCacheEvictor { },
 ) : AudioPlayer, Player.Listener, Cork {
 
   override val tag: String = AUDIO_TAG
@@ -108,6 +111,7 @@ class ExoPlayerAudioPlayer(
     private val sleepTimerManagerFactory: SleepTimerManager.Factory,
     private val playbackHistoryRecorder: PlaybackHistoryRecorder,
     private val castController: CastController,
+    private val streamingCacheEvictor: StreamingCacheEvictor,
     // Defaults to NoOp when the optional :infra:audioplayer:cast module isn't in this build.
     private val remotePlayerFactory: RemotePlayerFactory = RemotePlayerFactory.NoOp,
   ) {
@@ -122,6 +126,7 @@ class ExoPlayerAudioPlayer(
         sleepTimerManagerFactory = sleepTimerManagerFactory,
         castController = castController,
         remotePlayerFactory = remotePlayerFactory,
+        streamingCacheEvictor = streamingCacheEvictor,
       )
     }
   }
@@ -158,7 +163,14 @@ class ExoPlayerAudioPlayer(
     .build()
     .also { AudioPlayerDebugHooks.Holder.hooks.onExoPlayerCreated(it) }
 
+  private val audioOffload = AudioOffloadController(context, exoPlayer)
+
+  override val audioOutputDiagnostics: StateFlow<AudioOutputDiagnostics?> = audioOffload.diagnostics
+
   init {
+    scope.launch {
+      settings.observeAudioOffloadEnabled().collect { audioOffload.setSettingEnabled(it) }
+    }
     // Follow skip-time changes made while this player is alive, not just the values at creation
     scope.launch {
       settings.observeForwardTimeMs().collect { exoPlayer.setSeekForwardIncrementMs(it) }
@@ -269,6 +281,10 @@ class ExoPlayerAudioPlayer(
   private var hlsQueueActive = false
   private var hlsFallbackAttempted = false
 
+  // Not reset by prepare(), which the recovery itself calls: one eviction per item, so a file
+  // that's genuinely damaged on the server fails normally instead of re-downloading in a loop
+  private var cacheRecoveryItemId: String? = null
+
   /**
    * How the current queue's media items map onto the book:
    * - [QueueShape.CHAPTERS] — one (possibly clipped) item per chapter; item boundaries ARE
@@ -319,7 +335,7 @@ class ExoPlayerAudioPlayer(
           if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) {
             audioEffects.release()
           } else {
-            audioEffects.attach(audioSessionId, currentEqualizerProfile)
+            audioOffload.runWhenDecoded { audioEffects.attach(audioSessionId, currentEqualizerProfile) }
           }
         }
       },
@@ -534,6 +550,7 @@ class ExoPlayerAudioPlayer(
 
   override fun fadeToPause(duration: Duration, tickRate: Long): Job {
     fadeJob?.cancel()
+    audioOffload.setFadeActive(true)
 
     // Nothing else attenuates output here — there is no app-level volume on this platform, so
     // the fade's multiplier is the whole gain and it releases back to unity on its own.
@@ -543,7 +560,14 @@ class ExoPlayerAudioPlayer(
       tickRate = tickRate,
       setFade = { player.volume = it },
       onPause = { player.pause() },
-    ).also { fadeJob = it }
+    ).also { job ->
+      fadeJob = job
+      job.invokeOnCompletion {
+        if (fadeJob === job) {
+          audioOffload.setFadeActive(false)
+        }
+      }
+    }
   }
 
   val isPlaying: Boolean
@@ -568,6 +592,7 @@ class ExoPlayerAudioPlayer(
     singleItemQueue = false
     hlsQueueActive = false
     hlsFallbackAttempted = false
+    cacheRecoveryItemId = null
     finishedListener = null
     player.stop()
   }
@@ -699,13 +724,17 @@ class ExoPlayerAudioPlayer(
    * cannot apply and the state is surfaced as [EqualizerState.Unavailable].
    */
   private fun updateEqualizer(profile: EqualizerProfile) {
+    // The equalizer's effects can't process offloaded audio, so offload is off while it's on
+    audioOffload.setEqualizerEnabled(profile.enabled)
     if (isRemotePlayback) {
       equalizer.value = EqualizerState.Unavailable(profile)
     } else {
       equalizer.value = EqualizerState.Available(profile)
-      audioEffects.apply(profile)
       val effectivePitch = if (profile.enabled) profile.pitchFactor else 1.0f
-      player.setPlaybackParameters(PlaybackParameters(playbackSpeed.value, effectivePitch))
+      audioOffload.runWhenDecoded {
+        audioEffects.apply(profile)
+        player.setPlaybackParameters(PlaybackParameters(playbackSpeed.value, effectivePitch))
+      }
     }
   }
 
@@ -815,7 +844,37 @@ class ExoPlayerAudioPlayer(
       return
     }
 
-    _error.value = error
+    // Before TruncationGuardHttpDataSource, a stream cut off mid-transfer was cached with the
+    // truncated length as the file's length, failing every later play of that track until the
+    // cache was cleared. Drop the session's streamed entries and replay once.
+    if (
+      !isRemotePlayback &&
+      session != null &&
+      cacheRecoveryItemId != session.libraryItem.id &&
+      error.mayBeCorruptCache()
+    ) {
+      cacheRecoveryItemId = session.libraryItem.id
+      wbark { "Stream unreadable (errorCode=${error.errorCode}); evicting cached media and retrying" }
+      val cacheKeys = (0 until exoPlayer.mediaItemCount).mapNotNullTo(mutableSetOf()) { index ->
+        exoPlayer.getMediaItemAt(index).localConfiguration
+          ?.let { it.customCacheKey ?: it.uri.toString() }
+      }
+      val resumeTime = overallTime.value
+      val wasPlaying = player.playWhenReady
+      val listener = finishedListener ?: { }
+      scope.launch {
+        withContext(Dispatchers.IO) { streamingCacheEvictor.evict(cacheKeys) }
+        prepare(
+          session = session.copy(currentTime = resumeTime),
+          playImmediately = wasPlaying,
+          chapterId = null,
+          onFinished = listener,
+        )
+      }
+      return
+    }
+
+    _error.value = error.asPlaybackFailure()
   }
 
   override fun onPlaybackStateChanged(playbackState: Int) {
@@ -913,7 +972,16 @@ class ExoPlayerAudioPlayer(
         observeProgress(player)
       } else {
         progressJob?.cancel()
+        // Settle on exactly where playback stopped; the loop only samples every half second
+        refreshProgress(player)
       }
+    }
+
+    // A seek or skip moves the position outside the progress loop, which doesn't run at all while
+    // paused. Publish it straight away, so the UI follows and the session saves where playback
+    // will resume rather than where it was before the seek.
+    if (events.contains(EVENT_POSITION_DISCONTINUITY)) {
+      refreshProgress(player)
     }
 
     // If the media item transitions (i.e. chapter) and the timer is end of chapter, then
@@ -938,6 +1006,16 @@ class ExoPlayerAudioPlayer(
     }
     progressJob?.invokeOnCompletion {
       dbark { "Finished Progress Observer" }
+    }
+  }
+
+  /**
+   * [updateProgress], once the player has media to report a position for. Before it is prepared
+   * (or after it stops) it reads zero, which would be saved over the session's real position.
+   */
+  private fun refreshProgress(player: Player) {
+    if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) {
+      updateProgress(player)
     }
   }
 

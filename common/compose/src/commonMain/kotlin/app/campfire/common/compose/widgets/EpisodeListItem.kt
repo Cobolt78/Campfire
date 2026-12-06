@@ -22,6 +22,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -29,37 +31,47 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.campfire.common.compose.DisabledAlpha
+import app.campfire.common.compose.extensions.htmlToPlainText
 import app.campfire.common.compose.extensions.relativeDayLabel
-import app.campfire.common.compose.extensions.rememberHtmlRichTextState
 import app.campfire.common.compose.extensions.thenIf
+import app.campfire.common.compose.extensions.thenIfNotNull
 import app.campfire.common.compose.extensions.thresholdReadoutFormat
-import app.campfire.common.compose.extensions.toRichTextHtml
 import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.outline.Autoplay
 import app.campfire.common.compose.icons.rounded.FatCheck
 import app.campfire.common.compose.icons.rounded.MotionPlay
 import app.campfire.common.compose.icons.rounded.PlayArrow
+import app.campfire.common.compose.icons.rounded.QueuePlayNext
 import app.campfire.common.compose.theme.CampfireTheme
+import app.campfire.common.compose.widgets.swipeaction.AnimatedDeleteBackgroundContent
+import app.campfire.common.compose.widgets.swipeaction.AnimatedQueueBackgroundContent
+import app.campfire.common.compose.widgets.swipeaction.SwipeActionBox
+import app.campfire.common.compose.widgets.swipeaction.SwipeActionDirection
 import app.campfire.core.extensions.asDate
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.model.preview.mediaProgress
 import campfire.common.compose.generated.resources.Res
+import campfire.common.compose.generated.resources.action_add_episode_to_queue
+import campfire.common.compose.generated.resources.action_delete_episode
+import campfire.common.compose.generated.resources.action_remove_episode_from_queue
 import campfire.common.compose.generated.resources.duration_finished
 import campfire.common.compose.generated.resources.duration_remaining
-import com.mohamedrejeb.richeditor.annotation.ExperimentalRichTextApi
-import com.mohamedrejeb.richeditor.ui.material.RichText
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -67,7 +79,17 @@ import kotlin.time.times
 import kotlinx.datetime.LocalDate
 import org.jetbrains.compose.resources.stringResource
 
-@OptIn(ExperimentalRichTextApi::class, ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * A podcast episode's row.
+ *
+ * @param isQueued whether the episode is in the playback queue.
+ * @param onQueueChange called with true to add the episode to the queue and false to take it out.
+ *   When set, the row can be swiped in the reading direction to add the episode, or take it out if
+ *   it's queued, and gets a button that does the same, for those who can't swipe.
+ * @param onDelete called to delete the episode from the server, which should ask first. When set,
+ *   the row can be swiped against the reading direction to call it, and offers it as an
+ *   accessibility action, for those who can't swipe. Leave it unset for accounts that can't delete.
+ */
 @Composable
 fun EpisodeListItem(
   episode: PodcastEpisode,
@@ -76,11 +98,88 @@ fun EpisodeListItem(
   modifier: Modifier = Modifier,
   mediaProgress: MediaProgress? = null,
   isCurrentSession: Boolean = false,
+  isQueued: Boolean = false,
+  onQueueChange: ((Boolean) -> Unit)? = null,
+  onDelete: (() -> Unit)? = null,
   leading: (@Composable () -> Unit)? = null,
   actions: @Composable RowScope.() -> Unit = {},
   shape: Shape = MaterialTheme.shapes.medium,
   sessionShape: Shape = MaterialTheme.shapes.largeIncreased,
   colors: EpisodeListItemColors = EpisodeListItemDefaults.colors(),
+) {
+  if (onQueueChange == null && onDelete == null) {
+    EpisodeCard(
+      episode = episode,
+      onClick = onClick,
+      onPlayClick = onPlayClick,
+      mediaProgress = mediaProgress,
+      isCurrentSession = isCurrentSession,
+      isQueued = false,
+      onQueueChange = null,
+      leading = leading,
+      actions = actions,
+      shape = shape,
+      sessionShape = sessionShape,
+      colors = colors,
+      modifier = modifier,
+    )
+  } else {
+    val deleteLabel = stringResource(Res.string.action_delete_episode)
+    SwipeActionBox(
+      onSwipeToEnd = onQueueChange?.let { onChange -> { onChange(!isQueued) } },
+      onSwipeToStart = onDelete,
+      backgroundContent = { state ->
+        when (state.direction) {
+          SwipeActionDirection.ToEnd -> AnimatedQueueBackgroundContent(state = state, isQueued = isQueued)
+          SwipeActionDirection.ToStart -> AnimatedDeleteBackgroundContent(state = state)
+          null -> Unit
+        }
+      },
+      modifier = modifier.thenIfNotNull(onDelete) { delete ->
+        semantics {
+          customActions = listOf(
+            CustomAccessibilityAction(deleteLabel) {
+              delete()
+              true
+            },
+          )
+        }
+      },
+    ) {
+      EpisodeCard(
+        episode = episode,
+        onClick = onClick,
+        onPlayClick = onPlayClick,
+        mediaProgress = mediaProgress,
+        isCurrentSession = isCurrentSession,
+        isQueued = isQueued,
+        onQueueChange = onQueueChange,
+        leading = leading,
+        actions = actions,
+        shape = shape,
+        sessionShape = sessionShape,
+        colors = colors,
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EpisodeCard(
+  episode: PodcastEpisode,
+  onClick: () -> Unit,
+  onPlayClick: () -> Unit,
+  mediaProgress: MediaProgress?,
+  isCurrentSession: Boolean,
+  isQueued: Boolean,
+  onQueueChange: ((Boolean) -> Unit)?,
+  leading: (@Composable () -> Unit)?,
+  actions: @Composable RowScope.() -> Unit,
+  shape: Shape,
+  sessionShape: Shape,
+  colors: EpisodeListItemColors,
+  modifier: Modifier = Modifier,
 ) {
   val isFinished = mediaProgress?.isFinished == true
   Card(
@@ -174,11 +273,13 @@ fun EpisodeListItem(
         Spacer(Modifier.height(8.dp))
       }
 
-      RichText(
-        state = rememberHtmlRichTextState(
-          episode.description?.toRichTextHtml() ?: "--",
-          linkify = false,
-        ),
+      // Two lines of summary: plain text, rather than parsing and laying out the full show notes
+      // for every row (those open in the episode sheet)
+      val summary = remember(episode.description) {
+        episode.description?.htmlToPlainText()?.takeIf { it.isNotEmpty() } ?: "--"
+      }
+      Text(
+        text = summary,
         style = MaterialTheme.typography.bodySmall,
         color = LocalContentColor.current.copy(
           alpha = if (isFinished) DisabledAlpha else 1f,
@@ -195,6 +296,8 @@ fun EpisodeListItem(
         isCurrentSession = isCurrentSession,
         publishedAt = episode.publishedAtMillis?.asDate(),
         onPlayClick = onPlayClick,
+        isQueued = isQueued,
+        onQueueChange = onQueueChange,
         actions = actions,
       )
     }
@@ -209,6 +312,8 @@ private fun EpisodeActionBar(
   mediaProgress: MediaProgress?,
   isCurrentSession: Boolean,
   onPlayClick: () -> Unit,
+  isQueued: Boolean,
+  onQueueChange: ((Boolean) -> Unit)?,
   actions: @Composable RowScope.() -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -231,6 +336,12 @@ private fun EpisodeActionBar(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       actions()
+      onQueueChange?.let { onChange ->
+        QueueButton(
+          isQueued = isQueued,
+          onClick = { onChange(!isQueued) },
+        )
+      }
     }
 
     Spacer(Modifier.width(8.dp))
@@ -279,6 +390,35 @@ private fun EpisodeActionBar(
           else -> duration.thresholdReadoutFormat()
         },
         style = ButtonDefaults.textStyleFor(playButtonSize),
+      )
+    }
+  }
+}
+
+@Composable
+private fun QueueButton(
+  isQueued: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val label = stringResource(
+    if (isQueued) Res.string.action_remove_episode_from_queue else Res.string.action_add_episode_to_queue,
+  )
+  IconButtonTooltip(text = label) {
+    IconButton(
+      onClick = onClick,
+      modifier = modifier
+        .size(
+          IconButtonDefaults.extraSmallContainerSize(
+            IconButtonDefaults.IconButtonWidthOption.Uniform,
+          ),
+        ),
+      shape = IconButtonDefaults.extraSmallSquareShape,
+    ) {
+      Icon(
+        if (isQueued) CampfireIcons.Filled.QueuePlayNext else CampfireIcons.Rounded.QueuePlayNext,
+        contentDescription = label,
+        modifier = Modifier.size(IconButtonDefaults.extraSmallIconSize),
       )
     }
   }

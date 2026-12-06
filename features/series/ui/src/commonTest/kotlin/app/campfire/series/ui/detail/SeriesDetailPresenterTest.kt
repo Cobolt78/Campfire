@@ -6,8 +6,7 @@ package app.campfire.series.ui.detail
 import app.campfire.analytics.test.FakeAnalytics
 import app.campfire.audioplayer.test.FakePlaybackController
 import app.campfire.audioplayer.test.PlaybackControllerSession
-import app.campfire.audioplayer.test.history.FakePlaybackHistoryRepository
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
+import app.campfire.audioplayer.test.history.FakePlaybackHistoryRecorder
 import app.campfire.bookinfo.api.ProviderId
 import app.campfire.bookinfo.api.ProviderSeriesEntry
 import app.campfire.bookinfo.api.SeriesEntry
@@ -19,9 +18,12 @@ import app.campfire.common.test.mediaProgress
 import app.campfire.common.test.session
 import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.coroutines.LoadState
+import app.campfire.core.model.PlaybackActionType
 import app.campfire.home.ui.libraryItem
 import app.campfire.home.ui.media
 import app.campfire.home.ui.mediaMetadata
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.test.FakeDownloads
 import app.campfire.series.test.FakeSeriesRepository
 import app.campfire.sessions.test.FakeSessionsRepository
 import app.campfire.user.test.FakeUserRepository
@@ -50,17 +52,19 @@ class SeriesDetailPresenterTest {
   private val playbackController = FakePlaybackController()
   private val userRepository = FakeUserRepository()
 
+  private val playbackHistoryRecorder = FakePlaybackHistoryRecorder()
+
   private fun presenter(userScope: CoroutineScope) = SeriesDetailPresenter(
     screen = screen,
     navigator = navigator,
     repository = repository,
-    offlineDownloadManager = FakeOfflineDownloadManager(),
+    downloads = FakeDownloads(),
     bookInfoRegistry = registry,
     bookInfoSettings = settings,
     mediaProgressRepository = mediaProgressRepository,
+    playbackHistoryRecorder = playbackHistoryRecorder,
     sessionsRepository = sessionsRepository,
     playbackController = playbackController,
-    playbackHistoryRepository = FakePlaybackHistoryRepository(),
     userScopeHolder = CoroutineScopeHolder { userScope },
     analytics = FakeAnalytics(),
     userRepository = userRepository,
@@ -114,6 +118,35 @@ class SeriesDetailPresenterTest {
 
       assertThat(state.missingSection!!.books.map { it.entry.title })
         .isEqualTo(listOf("Words of Radiance"))
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun present_MissingBooks_StayPutWhenOnlyProgressChanges() = runTest {
+    repository.seriesLibraryItemsFlow.emit(listOf(owned))
+    registry.seriesEntriesFlow.emit(
+      LoadState.Loaded(
+        SeriesInfoState(
+          providerId = ProviderId.Audible,
+          providerName = "Audible",
+          isCompleted = null,
+          entries = listOf(SeriesEntry.Missing(missingEntry, ProviderId.Audible)),
+        ),
+      ),
+    )
+
+    presenter.test {
+      awaitItemMatching { it.missingSection != null }
+
+      // A position save on the owned book, as happens every few seconds while it plays
+      repository.seriesLibraryItemsFlow.emit(
+        listOf(owned.copy(userMediaProgress = mediaProgress(libraryItemId = owned.id, progress = 0.4f))),
+      )
+      awaitItemMatching { it.seriesContentState.dataOrNull?.single()?.userMediaProgress != null }
+
+      // The lookup isn't re-run, so the section doesn't drop out while it would answer again
+      assertThat(registry.seriesEntriesRequests.size).isEqualTo(1)
       cancelAndIgnoreRemainingEvents()
     }
   }
@@ -183,8 +216,12 @@ class SeriesDetailPresenterTest {
 
       assertThat(markedFinishedIds()).containsExactly("in-progress", "unstarted")
       assertThat(markedDeletedSessionIds()).containsExactly("in-progress", "unstarted")
+      assertThat(playbackHistoryRecorder.records).containsExactly(
+        FakePlaybackHistoryRecorder.Record("in-progress", PlaybackActionType.Finished, inProgress.media.duration),
+        FakePlaybackHistoryRecorder.Record("unstarted", PlaybackActionType.Finished, unstarted.media.duration),
+      )
       assertThat(playbackController.session)
-        .isEqualTo(PlaybackControllerSession.Stopped(itemId = "in-progress", clearQueue = false))
+        .isEqualTo(PlaybackControllerSession.Stopped(itemId = "in-progress"))
       cancelAndIgnoreRemainingEvents()
     }
   }
@@ -235,19 +272,19 @@ class SeriesDetailPresenterTest {
     .map { it.libraryItemId }
 
   @Test
-  fun `downloading series passes items to offlineDownloadManager`() = runTest {
-    val downloadManager = FakeOfflineDownloadManager()
+  fun `downloading series passes items to downloads`() = runTest {
+    val testDownloads = FakeDownloads()
     val testPresenter = SeriesDetailPresenter(
       screen = screen,
       navigator = navigator,
       repository = repository,
-      offlineDownloadManager = downloadManager,
+      downloads = testDownloads,
       bookInfoRegistry = registry,
       bookInfoSettings = settings,
       mediaProgressRepository = mediaProgressRepository,
+      playbackHistoryRecorder = playbackHistoryRecorder,
       sessionsRepository = sessionsRepository,
       playbackController = playbackController,
-      playbackHistoryRepository = FakePlaybackHistoryRepository(),
       userScopeHolder = CoroutineScopeHolder { backgroundScope },
       analytics = FakeAnalytics(),
       userRepository = userRepository,
@@ -260,8 +297,8 @@ class SeriesDetailPresenterTest {
       assertThat(state.canDownload).isEqualTo(true)
 
       state.eventSink(SeriesDetailUiEvent.DownloadSeries(listOf(unstarted)))
-      assertThat(downloadManager.invocations).contains(
-        FakeOfflineDownloadManager.Invocation.DownloadAll(listOf(unstarted)),
+      assertThat(testDownloads.invocations).contains(
+        FakeDownloads.Invocation.Download(listOf(DownloadContent.Audiobook(unstarted.id))),
       )
       cancelAndIgnoreRemainingEvents()
     }

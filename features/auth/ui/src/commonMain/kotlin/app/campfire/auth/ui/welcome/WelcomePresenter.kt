@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import app.campfire.account.api.BackedUpAccountRestorer
 import app.campfire.account.api.RestorableAccountRepository
 import app.campfire.auth.api.AuthRepository
+import app.campfire.auth.api.ConnectLinkInbox
 import app.campfire.auth.api.PasswordCredentials
 import app.campfire.auth.ui.login.LoginPresenter
 import app.campfire.common.screens.LoginScreen
@@ -17,6 +18,7 @@ import app.campfire.common.screens.WelcomeScreen
 import app.campfire.core.di.UserScope
 import app.campfire.core.permission.LocalNetworkPermissionController
 import app.campfire.network.oidc.AuthorizationFlow
+import app.campfire.qrscanner.QrCodeScanner
 import app.campfire.ui.theming.api.AppThemeRepository
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.runtime.Navigator
@@ -33,6 +35,8 @@ class WelcomePresenter(
   private val restorableAccountRepository: RestorableAccountRepository,
   private val passwordCredentials: PasswordCredentials,
   private val backedUpAccountRestorer: BackedUpAccountRestorer,
+  private val connectLinkInbox: ConnectLinkInbox,
+  private val qrCodeScanner: QrCodeScanner,
   private val navigator: Navigator,
 ) : Presenter<WelcomeUiState> {
 
@@ -45,6 +49,8 @@ class WelcomePresenter(
     appThemeRepository = appThemeRepository,
     restorableAccountRepository = restorableAccountRepository,
     passwordCredentials = passwordCredentials,
+    connectLinkInbox = connectLinkInbox,
+    qrCodeScanner = qrCodeScanner,
   )
 
   @Composable

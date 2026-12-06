@@ -26,6 +26,12 @@ class FakePlaybackSettings : PlaybackSettings {
     set(value) { _enableMp3IndexSeeking.value = value }
   override fun observeMp3IndexSeeking(): StateFlow<Boolean> = _enableMp3IndexSeeking.asStateFlow()
 
+  private val _audioOffloadEnabled = MutableStateFlow(true)
+  override var audioOffloadEnabled: Boolean
+    get() = _audioOffloadEnabled.value
+    set(value) { _audioOffloadEnabled.value = value }
+  override fun observeAudioOffloadEnabled(): StateFlow<Boolean> = _audioOffloadEnabled.asStateFlow()
+
   private val _forwardTimeMs = MutableStateFlow(30_000L)
   override var forwardTimeMs: Long
     get() = _forwardTimeMs.value
@@ -134,6 +140,12 @@ class FakePlaybackSettings : PlaybackSettings {
       _previousButtonAction.value = if (value) RemoteControlAction.PREVIOUS_CHAPTER else RemoteControlAction.SKIP_BACKWARD_TIME
     }
   override fun observeRemoteNextPrevSkipsChapters(): StateFlow<Boolean> = _remoteNextPrevSkipsChapters.asStateFlow()
+
+  private val _requeueOnSwitch = MutableStateFlow(true)
+  override var requeueOnSwitch: Boolean
+    get() = _requeueOnSwitch.value
+    set(value) { _requeueOnSwitch.value = value }
+  override fun observeRequeueOnSwitch(): StateFlow<Boolean> = _requeueOnSwitch.asStateFlow()
 
   private val _syncEnabled = MutableStateFlow(true)
   override var syncEnabled: Boolean

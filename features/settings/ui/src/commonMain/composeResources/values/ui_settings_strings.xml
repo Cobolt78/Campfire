@@ -5,7 +5,7 @@
   <string name="setting_account_title">Account</string>
   <string name="setting_account_subtitle">Name, tent, and other campsite settings</string>
   <string name="setting_connection_title">Connection</string>
-  <string name="setting_connection_subtitle">Live updates, your home server, and custom headers</string>
+  <string name="setting_connection_subtitle">Working offline, live updates, your home server, and custom headers</string>
   <string name="setting_appearance_title">Appearance</string>
   <string name="setting_appearance_subtitle">Theme, look and feel</string>
   <string name="setting_downloads_title">Downloads</string>
@@ -16,6 +16,7 @@
   <string name="setting_sleep_subtitle">Timers, shake to reset, and haptics</string>
   <string name="setting_android_auto_title">Android Auto</string>
   <string name="setting_android_auto_subtitle">Categories, ordering, and layout</string>
+  <string name="setting_updates_title">App updates</string>
   <string name="setting_about_title">About</string>
   <string name="setting_about_subtitle">Developer, attributions, and version</string>
   <string name="setting_providers_title">Book Info</string>
@@ -35,6 +36,18 @@
   <string name="setting_account_name_subtitle">Update the name of this server in the app</string>
   <string name="setting_account_dialog_title">Change server name</string>
   <string name="setting_account_dialog_label">Server name</string>
+  <string name="setting_connection_work_offline_title">Work offline</string>
+  <string name="setting_connection_online_title">Online</string>
+  <string name="setting_connection_online_connected">Connected to %1$s</string>
+  <string name="setting_connection_online_unreachable">Can't reach %1$s right now. Campfire keeps working from downloads and tries again on its own.</string>
+  <string name="setting_connection_online_server">Using %1$s</string>
+  <string name="setting_connection_server_fallback">your server</string>
+  <string name="setting_connection_work_offline_action">Work offline…</string>
+  <string name="setting_connection_offline_detail">Campfire isn't contacting the server. Downloads and anything already loaded stay available, and your progress syncs once you're back online.</string>
+  <string name="setting_connection_work_offline_dialog_confirm">Go offline</string>
+  <string name="setting_connection_work_offline_dialog_cancel">Cancel</string>
+  <string name="setting_connection_work_offline_mobile_data_title">Work offline on mobile data</string>
+  <string name="setting_connection_work_offline_mobile_data_subtitle">Stay offline whenever you're not on Wi-Fi, and catch up once you are.</string>
   <string name="setting_connection_realtime_sync_header">Realtime sync</string>
   <string name="setting_connection_socket_sync_title">Live updates</string>
   <string name="setting_connection_socket_sync_subtitle">Stay connected to the server so library, podcast, and playback changes from other devices appear instantly. Turn off to disable the persistent socket.</string>
@@ -91,11 +104,18 @@
   <string name="setting_warn_on_cellular_description">Show a warning before downloading over mobile data to avoid unexpected data usage</string>
   <string name="setting_download_on_wifi_only_title">Download on Wi-Fi only</string>
   <string name="setting_download_on_wifi_only_description">Downloads wait for Wi-Fi and pause if you switch to mobile data.</string>
+  <string name="download_header_episodes">Podcast episodes</string>
+  <string name="setting_download_episodes_on_play_or_queue_title">Download episodes you play or queue</string>
+  <string name="setting_download_episodes_on_play_or_queue_description">Episodes start downloading when you play them or add them to the queue</string>
+  <string name="setting_delete_finished_episodes_title">Remove finished episodes</string>
+  <string name="setting_delete_finished_episodes_description">An episode's download is removed once you listen to the end of it</string>
   <string name="download_header_downloads">Downloads</string>
-  <string name="action_delete_download">Delete</string>
-  <string name="action_stop_download">Stop</string>
-  <string name="label_confirm_download_delete">Are you sure you want to delete this download?</string>
-  <string name="label_confirm_download_stop">Are you sure you want to stop this download?</string>
+  <string name="setting_view_all_downloads_title">View all downloads</string>
+  <string name="setting_view_all_downloads_none">No downloads yet</string>
+  <plurals name="setting_view_all_downloads_count">
+    <item quantity="one">%1$d download</item>
+    <item quantity="other">%1$d downloads</item>
+  </plurals>
 
   <!-- Playback setting strings -->
   <string name="setting_playback_forward_title">Forward time</string>
@@ -104,10 +124,14 @@
   <string name="setting_playback_backward_subtitle">How far to jump backward in time</string>
   <string name="setting_playback_mp3seeking_title">Enable MP3 index seeking</string>
   <string name="setting_playback_mp3seeking_subtitle">Improve the accuracy of seeking in variable bitrate MP3s</string>
+  <string name="setting_playback_offload_title">Low-power playback</string>
+  <string name="setting_playback_offload_subtitle">Let your phone's audio hardware play books, so they use less battery. Not used while the equalizer is on</string>
   <string name="setting_playback_track_reset_title">Track reset threshold</string>
   <string name="setting_playback_track_reset_subtitle">How far into a track that skip previous will just restart it</string>
   <string name="setting_playback_remote_skip_title">Headset &amp; remote next/prev skips chapters</string>
   <string name="setting_playback_remote_skip_subtitle">When enabled, Bluetooth, wired headset, and remote buttons skip to the next/previous chapter. When disabled, they seek forward/backward by the configured time.</string>
+  <string name="setting_playback_requeue_on_switch_title">Keep what was playing in the queue</string>
+  <string name="setting_playback_requeue_on_switch_subtitle">When you start a different book or episode, the one that was playing moves to the top of the queue instead of being removed</string>
   <string name="header_playback_speed_options">Playback speed</string>
   <string name="setting_playback_speed_options_description">Customize the quick speed options offered in the playback speed selector.</string>
   <string name="setting_playback_speed_option_edit">Enter custom speed</string>
@@ -203,8 +227,53 @@
   <string name="about_attributions_title">Open source attributions</string>
   <string name="about_changelog_title">Changelog</string>
   <string name="about_version_title">Version</string>
-  <string name="about_app_update_sign_in_title">Sign in for app updates</string>
-  <string name="about_app_update_sign_in_subtitle">Sign in to Firebase AppTester to enable automatic app updates</string>
+
+  <!-- App updates -->
+  <string name="updates_summary_checking">Checking…</string>
+  <string name="updates_summary_up_to_date">Up to date</string>
+  <string name="updates_summary_check_failed">Couldn't check</string>
+  <string name="updates_summary_available">Version %1$s is ready</string>
+  <string name="updates_summary_reinstall">Version %1$s needs a reinstall</string>
+  <string name="updates_summary_channel_ended">Pull request closed</string>
+  <string name="updates_summary_downloading">Downloading · %1$d%</string>
+  <string name="updates_summary_ready">Ready to install</string>
+  <string name="updates_summary_installing">Installing…</string>
+  <string name="updates_summary_failed">Update failed</string>
+  <string name="updates_kicker_available">New version</string>
+  <string name="updates_kicker_reinstall">Needs a reinstall</string>
+  <string name="updates_kicker_channel_ended">Pull request closed</string>
+  <string name="updates_kicker_downloading">Downloading · %1$d%</string>
+  <string name="updates_kicker_ready">Ready to install</string>
+  <string name="updates_kicker_installing">Installing</string>
+  <string name="updates_kicker_failed">Update failed</string>
+  <string name="updates_kicker_checking">Checking…</string>
+  <string name="updates_kicker_checked">Checked %1$s</string>
+  <string name="updates_kicker_not_checked">Not checked yet</string>
+  <string name="updates_title_available">Version %1$s is ready</string>
+  <string name="updates_title_reinstall">Version %1$s needs a reinstall</string>
+  <string name="updates_title_channel_ended">Switch to Alpha</string>
+  <string name="updates_title_version">Version %1$s</string>
+  <string name="updates_title_up_to_date">Up to date</string>
+  <string name="updates_title_check_failed">Couldn't check</string>
+  <string name="updates_sub_reinstall">It can only be installed fresh, which clears Campfire's downloads and settings on this device.</string>
+  <string name="updates_sub_channel_ended">This build's pull request closed. Switch to Alpha builds to keep getting updates.</string>
+  <string name="updates_sub_up_to_date">Version %1$s is the newest</string>
+  <string name="updates_sub_check_failed">The update server couldn't be reached. Check your connection and try again.</string>
+  <string name="updates_meta_pull_request">PR #%1$d</string>
+  <string name="updates_channel_main">Alpha</string>
+  <string name="updates_channel_beta">Beta</string>
+  <string name="updates_whats_new_header">What's new</string>
+  <string name="updates_installed_title">Installed</string>
+  <string name="updates_installed_version">%1$s (%2$d)</string>
+  <string name="updates_check_again_title">Check again</string>
+  <string name="updates_action_update">Update to %1$s</string>
+  <string name="updates_action_reinstall">Reinstall</string>
+  <string name="updates_action_switch">Switch to Alpha</string>
+  <string name="updates_action_view_progress">View progress</string>
+  <string name="updates_action_install">Install</string>
+  <string name="updates_action_retry">Try again</string>
+  <string name="updates_action_check_now">Check now</string>
+  <string name="updates_action_checking">Checking…</string>
 
   <!-- Android Auto setting -->
   <string name="android_auto_unavailable_warning_title">Warning</string>
@@ -240,5 +309,4 @@
   <string name="dialog_confirm_action">Apply</string>
   <string name="dialog_dismiss_action">Cancel</string>
   <string name="action_back">Back</string>
-  <string name="action_dismiss">Dismiss</string>
 </resources>

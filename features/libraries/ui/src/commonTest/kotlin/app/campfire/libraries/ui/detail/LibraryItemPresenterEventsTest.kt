@@ -4,26 +4,39 @@
 package app.campfire.libraries.ui.detail
 
 import app.campfire.analytics.events.AnalyticEvent
+import app.campfire.audioplayer.history.PlaybackAction
 import app.campfire.audioplayer.test.FakeAudioPlayer
 import app.campfire.audioplayer.test.PlaybackControllerSession
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
+import app.campfire.audioplayer.test.history.FakePlaybackHistoryRepository.HistoryKey
 import app.campfire.common.screens.AuthorDetailScreen
+import app.campfire.common.screens.DownloadsScreen
 import app.campfire.common.screens.SeriesDetailScreen
 import app.campfire.common.test.assert.firstInstanceOf
 import app.campfire.common.test.session
 import app.campfire.core.filter.ContentFilter
 import app.campfire.core.model.PlayMethod
+import app.campfire.core.model.PlaybackActionType
 import app.campfire.core.model.SeriesSequence
 import app.campfire.home.ui.authorMetadata
 import app.campfire.home.ui.chapter
 import app.campfire.home.ui.libraryItem
+import app.campfire.libraries.api.ItemChangeNotAllowedException
+import app.campfire.libraries.api.RescanResult
 import app.campfire.libraries.api.screen.LibraryScreen
+import app.campfire.libraries.ui.detail.manage.FakeQuickMatchRepository
+import app.campfire.libraries.ui.detail.manage.QuickMatchChoice
+import app.campfire.libraries.ui.detail.manage.library
+import app.campfire.management.api.screen.ItemEditorScreen
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.test.FakeDownloads
+import app.campfire.reader.api.screen.ReaderScreen
 import app.campfire.sessions.test.FakeSessionsRepository
 import app.campfire.user.test.FakeMediaProgressRepository
 import app.cash.burst.Burst
 import app.cash.burst.burstValues
 import assertk.all
 import assertk.assertThat
+import assertk.assertions.containsExactly
 import assertk.assertions.hasSize
 import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
@@ -34,9 +47,17 @@ import assertk.assertions.isNull
 import assertk.assertions.isTrue
 import assertk.assertions.prop
 import assertk.assertions.single
+import com.slack.circuit.test.CircuitReceiveTurbine
 import com.slack.circuit.test.test
 import kotlin.test.Test
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.datetime.LocalDateTime
 
 class LibraryItemPresenterEventsTest : BaseLibraryItemPresenterTest() {
 
@@ -62,6 +83,8 @@ class LibraryItemPresenterEventsTest : BaseLibraryItemPresenterTest() {
       PlayClickWithMethod,
       DeleteItemClickSoft,
       DeleteItemClickHard,
+      EditClick,
+      MatchClick,
       OnBack,
     ),
   ) = runTest {
@@ -87,7 +110,7 @@ class LibraryItemPresenterEventsTest : BaseLibraryItemPresenterTest() {
   }
 
   @Test
-  fun ebookOnlyItem_ignoresPlayDownloadAndQueueEvents() = runTest {
+  fun ebookOnlyItem_playOpensReader_andIgnoresQueueEvents() = runTest {
     val ebookItem = emptyLibraryItem(numTracks = 0, ebookFormat = "epub")
     libraryItemRepository.libraryItemFlow.emit(ebookItem)
 
@@ -96,14 +119,65 @@ class LibraryItemPresenterEventsTest : BaseLibraryItemPresenterTest() {
       val item = awaitItem()
 
       item.eventSink(LibraryItemUiEvent.PlayClick(null))
-      item.eventSink(LibraryItemUiEvent.DownloadClick())
       item.eventSink(LibraryItemUiEvent.AddToQueue)
 
       assertThat(playbackController.session)
         .isEqualTo(PlaybackControllerSession.None)
-      assertThat(offlineDownloadManager.invocations).isEmpty()
       assertThat(sessionQueue.queue).isEmpty()
       assertThat(analytics.events).isEmpty()
+      assertThat(navigator.awaitNextScreen()).isEqualTo(ReaderScreen(ebookItem.id))
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun ebookOnlyItem_downloadsAndDeletesItsEbook() = runTest {
+    val ebookItem = emptyLibraryItem(numTracks = 0, ebookFormat = "epub")
+    libraryItemRepository.libraryItemFlow.emit(ebookItem)
+
+    presenter.test {
+      skipItems(1)
+      val item = awaitItem()
+
+      item.eventSink(LibraryItemUiEvent.DownloadClick())
+      item.eventSink(LibraryItemUiEvent.StopDownloadClick)
+      item.eventSink(LibraryItemUiEvent.RemoveDownloadClick)
+
+      // An ebook's single file can't be stopped part way, so stopping is ignored
+      assertThat(downloads.invocations).containsExactly(
+        FakeDownloads.Invocation.Download(listOf(DownloadContent.Ebook(ebookItem.id))),
+        FakeDownloads.Invocation.Delete(DownloadContent.Ebook(ebookItem.id)),
+      )
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun readClick_opensTheReaderForAnItemWithAnEbook() = runTest {
+    val audiobook = emptyLibraryItem(ebookFormat = "epub")
+    libraryItemRepository.libraryItemFlow.emit(audiobook)
+
+    presenter.test {
+      skipItems(1)
+      awaitItem().eventSink(LibraryItemUiEvent.ReadClick)
+
+      assertThat(navigator.awaitNextScreen()).isEqualTo(ReaderScreen(audiobook.id))
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun openDownloads_opensTheDownloadsScreen() = runTest {
+    libraryItemRepository.libraryItemFlow.emit(emptyLibraryItem())
+
+    presenter.test {
+      skipItems(1)
+      awaitItem().eventSink(LibraryItemUiEvent.OpenDownloads)
+
+      assertThat(navigator.awaitNextScreen()).isEqualTo(DownloadsScreen)
 
       cancelAndIgnoreRemainingEvents()
     }
@@ -123,7 +197,7 @@ class LibraryItemPresenterEventsTest : BaseLibraryItemPresenterTest() {
 
       item.eventSink(LibraryItemUiEvent.DownloadClick())
 
-      assertThat(offlineDownloadManager.invocations).isEmpty()
+      assertThat(downloads.invocations).isEmpty()
       assertThat(analytics.events).isEmpty()
 
       cancelAndIgnoreRemainingEvents()
@@ -131,7 +205,7 @@ class LibraryItemPresenterEventsTest : BaseLibraryItemPresenterTest() {
   }
 
   @Test
-  fun deleteItemClick_onFailure_setsErrorMessage_andClearErrorResetsIt() = runTest {
+  fun deleteItemClick_onFailure_saysSoInTheSnackbar() = runTest {
     val libraryItem = emptyLibraryItem()
     libraryItemRepository.libraryItemFlow.emit(libraryItem)
     libraryItemRepository.deleteResult = Result.failure(IllegalStateException("boom"))
@@ -142,23 +216,125 @@ class LibraryItemPresenterEventsTest : BaseLibraryItemPresenterTest() {
 
       item.eventSink(LibraryItemUiEvent.DeleteItemClick(hardDelete = false))
 
-      // Drain until the launched coroutine completes and writes errorMessage
-      var withError = awaitItem()
-      while (withError.errorMessage == null) {
-        withError = awaitItem()
-      }
-      assertThat(withError.errorMessage).isEqualTo("boom")
-
-      withError.eventSink(LibraryItemUiEvent.ClearError)
-      val cleared = awaitItem()
-      assertThat(cleared.errorMessage).isNull()
-
+      awaitSnackbar("Couldn't delete this. Check your connection and try again.")
       assertThat(libraryItemRepository.deleteInvocations).hasSize(1)
 
       cancelAndIgnoreRemainingEvents()
     }
   }
+
+  @Test
+  fun deleteItemClick_whenNotAllowed_saysToAskAnAdmin() = runTest {
+    libraryItemRepository.libraryItemFlow.emit(emptyLibraryItem())
+    libraryItemRepository.deleteResult = Result.failure(ItemChangeNotAllowedException())
+
+    presenter.test {
+      skipItems(1)
+      awaitItem().eventSink(LibraryItemUiEvent.DeleteItemClick(hardDelete = true))
+
+      awaitSnackbar("Your account isn't allowed to delete this. Ask your server's admin.")
+      // Still here, as nothing was deleted
+      navigator.expectNoEvents()
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Burst
+  @Test
+  fun rescanClick_saysWhatTheServerFound(
+    outcome: RescanOutcome = burstValues(
+      RescanOutcome(Result.success(RescanResult.Updated), "Rescanned, and updated from its files"),
+      RescanOutcome(Result.success(RescanResult.UpToDate), "Rescanned. It already matched its files."),
+      RescanOutcome(Result.success(RescanResult.Nothing), "Your server couldn't find this to rescan it"),
+      RescanOutcome(
+        Result.failure(ItemChangeNotAllowedException()),
+        "Your account isn't allowed to rescan this. Ask your server's admin.",
+      ),
+      RescanOutcome(
+        Result.failure(IllegalStateException("offline")),
+        "Couldn't rescan this. Check your connection and try again.",
+      ),
+    ),
+  ) = runTest {
+    libraryItemRepository.libraryItemFlow.emit(emptyLibraryItem())
+    libraryItemRepository.rescanResult = outcome.result
+
+    presenter.test {
+      skipItems(1)
+      awaitItem().eventSink(LibraryItemUiEvent.RescanClick)
+
+      awaitSnackbar(outcome.message)
+      assertThat(libraryItemRepository.rescanInvocations).containsExactly(TestLibraryItemId)
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun quickMatchClick_asksAboutTheLibrarysSourceThenMatches() = runTest {
+    libraryItemRepository.libraryItemFlow.emit(emptyLibraryItem())
+    libraryRepository.libraries.value = listOf(library("preview_library_id", provider = "audible"))
+
+    presenter.test {
+      skipItems(1)
+      awaitItem().eventSink(LibraryItemUiEvent.QuickMatchClick)
+
+      val asking = awaitQuickMatchSource()
+      assertThat(asking.quickMatchSource).isEqualTo("Audible.com")
+      assertThat(matchRepository.quickMatches).isEmpty()
+
+      asking.eventSink(LibraryItemUiEvent.QuickMatch(QuickMatchChoice(replaceDetails = true)))
+
+      assertThat(awaitItem().quickMatchSource).isNull()
+      assertThat(matchRepository.quickMatches).containsExactly(
+        FakeQuickMatchRepository.QuickMatch(TestLibraryItemId, "audible", replaceDetails = true, replaceCover = false),
+      )
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun dismissQuickMatch_matchesNothing() = runTest {
+    libraryItemRepository.libraryItemFlow.emit(emptyLibraryItem())
+
+    presenter.test {
+      skipItems(1)
+      awaitItem().eventSink(LibraryItemUiEvent.QuickMatchClick)
+      awaitQuickMatchSource().eventSink(LibraryItemUiEvent.DismissQuickMatch)
+
+      assertThat(awaitItem().quickMatchSource).isNull()
+      assertThat(matchRepository.quickMatches).isEmpty()
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  /** Drains states until the source a quick match would ask is known. */
+  private suspend fun CircuitReceiveTurbine<LibraryItemUiState>.awaitQuickMatchSource(): LibraryItemUiState {
+    var state = awaitItem()
+    while (state.quickMatchSource == null) {
+      state = awaitItem()
+    }
+    return state
+  }
+
+  /**
+   * Waits for the app's snackbar to say [message]. Its words load off the test's own thread, so
+   * this polls from another, reading only the snackbar host's state there.
+   */
+  private suspend fun awaitSnackbar(message: String) = withContext(Dispatchers.Default) {
+    withTimeout(5.seconds) {
+      while (snackbarHost.currentSnackbarData?.visuals?.message != message) delay(10)
+    }
+  }
 }
+
+data class RescanOutcome(
+  val result: Result<RescanResult>,
+  val message: String,
+)
 
 data class EventTest(
   val event: LibraryItemUiEvent,
@@ -304,6 +480,7 @@ private val SeriesClick = EventTest(
 
 private val DiscardProgress = EventTest(
   event = LibraryItemUiEvent.DiscardProgress(libraryItem(TestLibraryItemId)),
+  setup = { playbackHistoryRepository.history[HistoryKey(TestLibraryItemId)] = listOf(TestPlayAction) },
   assert = {
     assertThat(analytics.events)
       .single()
@@ -324,11 +501,15 @@ private val DiscardProgress = EventTest(
       .firstInstanceOf<FakeMediaProgressRepository.Invocation.DeleteProgress>()
       .prop(FakeMediaProgressRepository.Invocation.DeleteProgress::libraryItemId)
       .isEqualTo(TestLibraryItemId)
+
+    // Resetting progress starts the listen over, so its history goes with it
+    assertThat(playbackHistoryRepository.history.getValue(HistoryKey(TestLibraryItemId))).isEmpty()
   },
 )
 
 private val MarkFinished = EventTest(
   event = LibraryItemUiEvent.MarkFinished(libraryItem(TestLibraryItemId)),
+  setup = { playbackHistoryRepository.history[HistoryKey(TestLibraryItemId)] = listOf(TestPlayAction) },
   assert = {
     assertThat(analytics.events)
       .single()
@@ -349,7 +530,23 @@ private val MarkFinished = EventTest(
       .firstInstanceOf<FakeMediaProgressRepository.Invocation.MarkFinished>()
       .prop(FakeMediaProgressRepository.Invocation.MarkFinished::libraryItemId)
       .isEqualTo(TestLibraryItemId)
+
+    // Only resetting progress clears history; finishing keeps the listen's history
+    assertThat(playbackHistoryRepository.history.getValue(HistoryKey(TestLibraryItemId)))
+      .containsExactly(TestPlayAction)
+    assertThat(playbackHistoryRecorder.records.map { it.libraryItemId to it.type })
+      .containsExactly(TestLibraryItemId to PlaybackActionType.Finished)
   },
+)
+
+private val TestPlayAction = PlaybackAction(
+  id = 1L,
+  libraryItemId = TestLibraryItemId,
+  userId = "user",
+  type = PlaybackActionType.Play,
+  timestamp = LocalDateTime(2026, 1, 1, 0, 0),
+  fromPosition = Duration.ZERO,
+  toPosition = null,
 )
 
 private val MarkNotFinished = EventTest(
@@ -464,10 +661,9 @@ private val DownloadClick = EventTest(
       .isEqualTo("download_clicked")
 
     assertThat(libraryViewSettings.showConfirmDownload).isFalse()
-    assertThat(offlineDownloadManager.invocations)
-      .firstInstanceOf<FakeOfflineDownloadManager.Invocation.Download>()
-      .transform { it.item.id }
-      .isEqualTo(TestLibraryItemId)
+    assertThat(downloads.invocations).containsExactly(
+      FakeDownloads.Invocation.Download(listOf(DownloadContent.Audiobook(TestLibraryItemId))),
+    )
   },
 )
 
@@ -479,10 +675,9 @@ private val RemoveDownloadClick = EventTest(
       .prop(AnalyticEvent::eventName)
       .isEqualTo("delete_download_clicked")
 
-    assertThat(offlineDownloadManager.invocations)
-      .firstInstanceOf<FakeOfflineDownloadManager.Invocation.Delete>()
-      .transform { it.item.id }
-      .isEqualTo(TestLibraryItemId)
+    assertThat(downloads.invocations).containsExactly(
+      FakeDownloads.Invocation.Delete(DownloadContent.Audiobook(TestLibraryItemId)),
+    )
   },
 )
 
@@ -494,10 +689,9 @@ private val StopDownloadClick = EventTest(
       .prop(AnalyticEvent::eventName)
       .isEqualTo("stop_download_clicked")
 
-    assertThat(offlineDownloadManager.invocations)
-      .firstInstanceOf<FakeOfflineDownloadManager.Invocation.Stop>()
-      .transform { it.item.id }
-      .isEqualTo(TestLibraryItemId)
+    assertThat(downloads.invocations).containsExactly(
+      FakeDownloads.Invocation.Stop(DownloadContent.Audiobook(TestLibraryItemId)),
+    )
   },
 )
 
@@ -520,13 +714,24 @@ private val DeleteItemClickSoft = EventTest(
     assertThat(libraryItemRepository.deleteInvocations)
       .single()
       .isEqualTo(TestLibraryItemId to false)
-
-    assertThat(offlineDownloadManager.invocations)
-      .firstInstanceOf<FakeOfflineDownloadManager.Invocation.Delete>()
-      .transform { it.item.id }
-      .isEqualTo(TestLibraryItemId)
+    assertThat(libraryViewSettings.deleteItemFilesByDefault).isFalse()
 
     navigator.awaitPop()
+  },
+)
+
+private val EditClick = EventTest(
+  event = LibraryItemUiEvent.EditClick(),
+  assert = {
+    assertThat(navigator.awaitNextScreen()).isEqualTo(ItemEditorScreen(TestLibraryItemId))
+  },
+)
+
+private val MatchClick = EventTest(
+  event = LibraryItemUiEvent.EditClick(ItemEditorScreen.Section.Match),
+  assert = {
+    assertThat(navigator.awaitNextScreen())
+      .isEqualTo(ItemEditorScreen(TestLibraryItemId, ItemEditorScreen.Section.Match))
   },
 )
 
@@ -536,6 +741,7 @@ private val DeleteItemClickHard = EventTest(
     assertThat(libraryItemRepository.deleteInvocations)
       .single()
       .isEqualTo(TestLibraryItemId to true)
+    assertThat(libraryViewSettings.deleteItemFilesByDefault).isTrue()
 
     navigator.awaitPop()
   },

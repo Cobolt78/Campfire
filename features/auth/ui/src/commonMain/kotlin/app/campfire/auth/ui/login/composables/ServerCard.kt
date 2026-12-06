@@ -81,7 +81,9 @@ import app.campfire.common.compose.icons.rounded.Disconnected
 import app.campfire.common.compose.icons.rounded.KeyboardArrowDown
 import app.campfire.common.compose.icons.rounded.Password
 import app.campfire.common.compose.icons.rounded.Person
+import app.campfire.common.compose.icons.rounded.QrCodeScanner
 import app.campfire.common.compose.icons.rounded.Settings
+import app.campfire.common.compose.icons.rounded.ShieldPerson
 import app.campfire.common.compose.icons.rounded.Visibility
 import app.campfire.common.compose.icons.rounded.VisibilityOff
 import app.campfire.common.compose.theme.PaytoneOneFontFamily
@@ -90,8 +92,13 @@ import app.campfire.core.model.NetworkSettings
 import app.campfire.ui.theming.api.AppTheme
 import app.campfire.ui.theming.api.DefaultAppThemes
 import campfire.features.auth.ui.generated.resources.Res
+import campfire.features.auth.ui.generated.resources.access_protected_server_url
+import campfire.features.auth.ui.generated.resources.access_rejected_server_url
+import campfire.features.auth.ui.generated.resources.action_add_service_token
+import campfire.features.auth.ui.generated.resources.action_change_service_token
 import campfire.features.auth.ui.generated.resources.action_clear_server_url
 import campfire.features.auth.ui.generated.resources.action_hide_password
+import campfire.features.auth.ui.generated.resources.action_scan_setup_code
 import campfire.features.auth.ui.generated.resources.action_show_password
 import campfire.features.auth.ui.generated.resources.invalid_server_url
 import campfire.features.auth.ui.generated.resources.label_login_error_auth
@@ -127,6 +134,7 @@ internal fun ServerCard(
   urlState: ServerUrlFieldState,
   networkSettings: NetworkSettings?,
   onEditNetworkSettingsClick: () -> Unit,
+  onServiceTokenClick: () -> Unit,
   username: String,
   onUsernameChange: (String) -> Unit,
   password: String,
@@ -138,6 +146,7 @@ internal fun ServerCard(
   modifier: Modifier = Modifier,
   autoFocus: Boolean = false,
   focusPassword: Boolean = false,
+  onScanSetupCodeClick: (() -> Unit)? = null,
 ) = SharedElementTransitionScope {
   val focusManager = LocalFocusManager.current
   val (serverNameFocus, serverUrlFocus, usernameFocus, passwordFocus) = remember { FocusRequester.createRefs() }
@@ -220,6 +229,13 @@ internal fun ServerCard(
             when (connectionState) {
               ConnectionState.Loading -> stringResource(Res.string.loading_server_url)
               is ConnectionState.Error -> stringResource(Res.string.invalid_server_url)
+              is ConnectionState.AccessProtected -> stringResource(
+                if (connectionState.serviceTokenRejected) {
+                  Res.string.access_rejected_server_url
+                } else {
+                  Res.string.access_protected_server_url
+                },
+              )
               is ConnectionState.Success -> stringResource(Res.string.valid_server_url)
             },
           )
@@ -241,6 +257,8 @@ internal fun ServerCard(
             }
           }
         }
+      } else if (onScanSetupCodeClick != null) {
+        { ScanSetupCodeButton(enabled = !isAuthenticating, onClick = onScanSetupCodeClick) }
       } else {
         null
       },
@@ -249,7 +267,8 @@ internal fun ServerCard(
         autoCorrectEnabled = false,
         imeAction = ImeAction.Next,
       ),
-      isError = connectionState is ConnectionState.Error,
+      isError = connectionState is ConnectionState.Error ||
+        (connectionState as? ConnectionState.AccessProtected)?.serviceTokenRejected == true,
       singleLine = true,
       modifier = Modifier
         .fillMaxWidth()
@@ -283,9 +302,16 @@ internal fun ServerCard(
 
         Spacer(Modifier.size(4.dp))
 
+        // A server behind Cloudflare Access needs a service token before anything else works, so
+        // that takes the place of the general network settings until it connects.
+        val accessProtected = connectionState as? ConnectionState.AccessProtected
+        if (accessProtected != null && onScanSetupCodeClick != null) {
+          ScanSetupCodeButton(enabled = !isAuthenticating, onClick = onScanSetupCodeClick)
+        }
+
         Button(
           enabled = !isAuthenticating,
-          onClick = onEditNetworkSettingsClick,
+          onClick = if (accessProtected != null) onServiceTokenClick else onEditNetworkSettingsClick,
           shapes = ButtonDefaults.shapes(
             shape = ButtonDefaults.squareShape,
           ),
@@ -294,13 +320,17 @@ internal fun ServerCard(
             .heightIn(buttonSize),
         ) {
           Icon(
-            CampfireIcons.Rounded.Settings,
+            if (accessProtected != null) CampfireIcons.Rounded.ShieldPerson else CampfireIcons.Rounded.Settings,
             contentDescription = null,
             modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonSize)),
           )
           Spacer(Modifier.size(ButtonDefaults.iconSpacingFor(buttonSize)))
           Text(
-            text = "Edit network settings",
+            text = when {
+              accessProtected == null -> "Edit network settings"
+              accessProtected.serviceTokenRejected -> stringResource(Res.string.action_change_service_token)
+              else -> stringResource(Res.string.action_add_service_token)
+            },
             style = ButtonDefaults.textStyleFor(buttonSize),
           )
         }
@@ -410,6 +440,21 @@ internal fun ServerCard(
     }
 
     Spacer(Modifier.size(16.dp))
+  }
+}
+
+/** Opens the camera to scan a setup link's QR code, which fills in the server and its token. */
+@Composable
+private fun ScanSetupCodeButton(
+  enabled: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val label = stringResource(Res.string.action_scan_setup_code)
+  IconButtonTooltip(text = label, modifier = modifier) {
+    IconButton(enabled = enabled, onClick = onClick) {
+      Icon(CampfireIcons.Rounded.QrCodeScanner, contentDescription = label)
+    }
   }
 }
 

@@ -15,14 +15,13 @@ import app.campfire.core.model.LibraryId
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.Series
 import app.campfire.core.model.SeriesId
-import app.campfire.core.model.SeriesSequence
 import app.campfire.core.model.User
 import app.campfire.core.model.UserId
+import app.campfire.core.model.sortedBySeriesSequence
 import app.campfire.core.session.UserSession
 import app.campfire.core.session.serverUrl
 import app.campfire.core.settings.ContentSortMode
 import app.campfire.core.settings.SortDirection
-import app.campfire.core.util.runIfNotNull
 import app.campfire.data.Series as DbSeries
 import app.campfire.data.SeriesBookJoin
 import app.campfire.data.ShelfJoin
@@ -33,6 +32,7 @@ import app.campfire.data.mapping.asDomainModel
 import app.campfire.data.mapping.asFetcherResult
 import app.campfire.data.mapping.model.mapToLibraryItemWithProgress
 import app.campfire.data.mapping.store.debugLogging
+import app.campfire.db.updatePrimarySeriesSequence
 import app.campfire.network.AudioBookShelfApi
 import app.campfire.network.models.LibraryItemFilter
 import app.campfire.network.models.LibraryItemMinified
@@ -125,6 +125,8 @@ class StoreSeriesRepository(
                 group = "series",
                 value = s.seriesId,
               ),
+              // The server's series order, kept for books whose sequence we can't read.
+              sortMode = "sequence",
             ).getOrNull()
           }.getOrNull()
         }
@@ -178,28 +180,31 @@ class StoreSeriesRepository(
               db.seriesBookJoinQueries.deleteForSeries(s.seriesId)
             }
 
-            // Insert the books
-            networkResult.books.forEachIndexed { index, item ->
-              val libraryItem = item.asDbModel(serverUrl)
-              val fallbackSeq = (index + 1).toDouble()
-              val media = item.media.asDbModel(item.id, fallbackSeriesSequence = fallbackSeq)
-              db.libraryItemsQueries.insertOrIgnore(libraryItem)
-              db.mediaQueries.insertOrIgnore(media)
+            // Insert the books in reading order. The server lists them by
+            // CAST(sequence AS FLOAT), which mis-orders dated series, so their join positions
+            // come from our own order instead.
+            networkResult.books
+              .mapIndexed { index, item ->
+                item to item.media.asDbModel(item.id, fallbackSeriesSequence = (index + 1).toDouble())
+              }
+              .sortedBySeriesSequence { (_, media) -> media.metadata_series?.find { it.id == s.seriesId } }
+              .forEachIndexed { index, (item, media) ->
+                val libraryItem = item.asDbModel(serverUrl)
+                db.libraryItemsQueries.insertOrIgnore(libraryItem)
+                db.mediaQueries.insertOrIgnore(media)
 
-              // Make sure we keep our item series sequence up to date
-              val seqToUpdate = media.metadata_series_sequence ?: fallbackSeq
-              val seriesIdToUpdate = media.metadata_series_id ?: s.seriesId
-              val seriesNameToUpdate = media.metadata_series_name ?: networkResult.series.name
-              db.mediaQueries.updateSeriesSequence(seriesIdToUpdate, seriesNameToUpdate, seqToUpdate, item.id)
+                // Make sure we keep our item series sequence up to date
+                db.mediaQueries.updatePrimarySeriesSequence(media)
 
-              // Insert junction entry
-              db.seriesBookJoinQueries.insert(
-                SeriesBookJoin(
-                  seriesId = s.seriesId,
-                  libraryItemId = item.id,
-                ),
-              )
-            }
+                // Insert junction entry
+                db.seriesBookJoinQueries.insert(
+                  SeriesBookJoin(
+                    seriesId = s.seriesId,
+                    libraryItemId = item.id,
+                    position = index.toLong(),
+                  ),
+                )
+              }
           }
         }
       },
@@ -296,9 +301,7 @@ class StoreSeriesRepository(
             response.dataOrNull()
           }.mapLatest { items ->
             // A book can sit in several series; order by its position in this one.
-            items.sortedBy {
-              it.media.metadata.seriesSequence(seriesId)?.sequence ?: SeriesSequence.UNKNOWN_SEQUENCE
-            }
+            items.sortedBySeriesSequence(seriesId)
           }.mapLatest { items ->
             val uniqueIds = items.map { it.id }.toSet()
             if (uniqueIds.size != items.size) {
@@ -391,6 +394,7 @@ class StoreSeriesRepository(
                       metadata_seriesName = row.metadata_seriesName, metadata_series_id = row.metadata_series_id,
                       metadata_series_name = row.metadata_series_name, metadata_series_sequence = row.metadata_series_sequence,
                       libraryItemId = row.libraryItemId, metadata_series = row.metadata_series,
+                      metadata_narrators = row.metadata_narrators,
                       id_ = row.id_, libraryItemId_ = row.libraryItemId_, userId = row.userId,
                       episodeId = row.episodeId, mediaItemId = row.mediaItemId, mediaItemType = row.mediaItemType,
                       duration = row.duration, progress = row.progress, currentTime = row.currentTime,
@@ -459,6 +463,7 @@ class StoreSeriesRepository(
                     SeriesBookJoin(
                       seriesId = s.id,
                       libraryItemId = libraryItem.id,
+                      position = null,
                     ),
                   )
                 }

@@ -31,10 +31,13 @@ kotlin {
 
         // Infra Modules
         api(projects.infra.audioplayer.impl)
+        api(projects.infra.covers.impl)
+        api(projects.infra.offline.impl)
         api(projects.infra.audioplayer.publicUi)
         api(projects.infra.updates.impl)
         api(projects.infra.whatsNew.impl)
         api(projects.infra.whatsNew.ui)
+        api(projects.infra.qrscanner)
         api(projects.infra.tracing)
         api(projects.infra.socket.impl)
 
@@ -55,6 +58,9 @@ kotlin {
 
         api(projects.features.collections.impl)
         api(projects.features.collections.ui)
+
+        api(projects.features.management.impl)
+        api(projects.features.management.ui)
 
         api(projects.features.author.impl)
         api(projects.features.author.ui)
@@ -80,8 +86,13 @@ kotlin {
         api(projects.features.podcasts.impl)
         api(projects.features.podcasts.ui)
 
+        api(projects.features.reader.impl)
+        api(projects.features.reader.ui)
+
         api(projects.features.discover.impl)
         api(projects.features.discover.ui)
+
+        api(projects.features.downloads.ui)
 
         api(projects.ui.navigation.ui)
         api(projects.ui.navigation.impl)
@@ -116,6 +127,8 @@ kotlin {
         implementation(libs.kotlin.test)
         implementation(libs.assertk)
         implementation(libs.kotlinx.coroutines.test)
+        implementation(libs.circuit.test)
+        implementation(projects.features.management.api)
         implementation(projects.features.settings.test)
         implementation(projects.features.sessions.test)
       }

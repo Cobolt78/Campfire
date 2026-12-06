@@ -54,6 +54,7 @@ import app.campfire.auth.ui.login.composables.ServerUrlFieldState
 import app.campfire.auth.ui.login.composables.TitleBanner
 import app.campfire.auth.ui.login.composables.rememberServerUrlFieldState
 import app.campfire.auth.ui.login.settings.NetworkSettingsResult
+import app.campfire.auth.ui.login.settings.showCloudflareAccessBottomSheet
 import app.campfire.auth.ui.login.settings.showNetworkSettingsBottomSheet
 import app.campfire.common.compose.LocalWindowSizeClass
 import app.campfire.common.compose.currentWindowSizeClass
@@ -121,13 +122,14 @@ private fun LoginContent(
                 when (screen) {
                   is LoginScreen.Additional,
                   is LoginScreen.Restore,
+                  is LoginScreen.Connect,
                   -> stringResource(Res.string.login_add_account_title)
                   is LoginScreen.ReAuthentication -> stringResource(Res.string.login_reauth_account_title)
                 },
               )
             },
             navigationIcon = {
-              if (screen is LoginScreen.Additional || screen is LoginScreen.Restore) {
+              if (screen is LoginScreen.Additional || screen is LoginScreen.Restore || screen is LoginScreen.Connect) {
                 NavigationBackButton(onClick = { state.eventSink(LoginUiEvent.NavigateBack) })
               }
             },
@@ -200,6 +202,14 @@ internal fun LoginUiContent(
           }
         }
       },
+      onServiceTokenClick = {
+        scope.launch {
+          val result = overlayHost.showCloudflareAccessBottomSheet(state.networkSettings)
+          if (result is NetworkSettingsResult.Success) {
+            eventSink(LoginUiEvent.ChangeNetworkSettings(result.settings))
+          }
+        }
+      },
       username = state.userName,
       onUsernameChange = { eventSink(LoginUiEvent.UserName(it)) },
       password = state.password,
@@ -208,6 +218,11 @@ internal fun LoginUiContent(
       connectionState = state.connectionState,
       authError = state.authError,
       isAuthenticating = state.isAuthenticating,
+      onScanSetupCodeClick = if (state.canScanSetupCode) {
+        { eventSink(LoginUiEvent.ScanSetupCode) }
+      } else {
+        null
+      },
       modifier = Modifier.onFocusChanged {
         hasFocus = it.hasFocus
       }.widthIn(max = MaxContentWidth),

@@ -12,6 +12,7 @@ import app.campfire.data.BookmarkFailedCreate
 import app.campfire.data.BookmarkFailedDelete
 import app.campfire.data.Bookmarks
 import app.campfire.data.CollectionsBookJoin
+import app.campfire.data.EbookContents
 import app.campfire.data.FilterData
 import app.campfire.data.Library
 import app.campfire.data.LibraryItem
@@ -29,6 +30,7 @@ import app.campfire.data.PodcastEpisodeAudioTrack
 import app.campfire.data.PodcastEpisodePage
 import app.campfire.data.PodcastEpisodePageJoin
 import app.campfire.data.PodcastMedia
+import app.campfire.data.ReaderBookSettings
 import app.campfire.data.Search_genres
 import app.campfire.data.Search_narrators
 import app.campfire.data.Search_tags
@@ -69,6 +71,7 @@ class DatabaseFactory(
       propertySizeAdapter = IntColumnAdapter,
       metadata_genresAdapter = StringListAdapter,
       metadata_seriesAdapter = SeriesSequenceListAdapter,
+      metadata_narratorsAdapter = StringListAdapter,
     )
 
   fun build(): CampfireDatabase {
@@ -138,6 +141,13 @@ class DatabaseFactory(
       timeInSecondsAdapter = IntColumnAdapter,
       createdAtAdapter = LocalDateTimeAdapter,
     ),
+    readerBookSettingsAdapter = ReaderBookSettings.Adapter(
+      fontScaleAdapter = IntColumnAdapter,
+    ),
+    ebookContentsAdapter = EbookContents.Adapter(
+      positionAdapter = IntColumnAdapter,
+      depthAdapter = IntColumnAdapter,
+    ),
     bookmarkFailedCreateAdapter = BookmarkFailedCreate.Adapter(
       timeInSecondsAdapter = IntColumnAdapter,
     ),
@@ -175,6 +185,8 @@ class DatabaseFactory(
     ),
     libraryItemPageJoinAdapter = LibraryItemPageJoin.Adapter(
       pageIndexAdapter = IntColumnAdapter,
+      numEpisodesIncompleteAdapter = IntColumnAdapter,
+      numEpisodesFinishedAtLoadAdapter = IntColumnAdapter,
     ),
     authorsPageAdapter = AuthorsPage.Adapter(
       pageAdapter = IntColumnAdapter,

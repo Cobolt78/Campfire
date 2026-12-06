@@ -27,15 +27,23 @@ import app.campfire.network.envelopes.PlayItemRequest
 import app.campfire.network.envelopes.PlaylistsResponse
 import app.campfire.network.envelopes.PodcastFeedRequest
 import app.campfire.network.envelopes.PodcastFeedResponse
+import app.campfire.network.envelopes.QuickMatchRequest
+import app.campfire.network.envelopes.QuickMatchResponse
+import app.campfire.network.envelopes.ScanItemResponse
 import app.campfire.network.envelopes.SeriesResponse
+import app.campfire.network.envelopes.SetCoverRequest
 import app.campfire.network.envelopes.SyncLocalSessionsResult
 import app.campfire.network.envelopes.SyncPlaybackSessionRequest
 import app.campfire.network.envelopes.SyncSessionRequest
 import app.campfire.network.envelopes.UpdateCollectionRequest
+import app.campfire.network.envelopes.UpdateMediaRequest
+import app.campfire.network.envelopes.UpdateMediaResponse
 import app.campfire.network.envelopes.UpdatePlaylistRequest
 import app.campfire.network.models.AudioBookmark
 import app.campfire.network.models.Author
+import app.campfire.network.models.BookMatchResult
 import app.campfire.network.models.Collection
+import app.campfire.network.models.CoverSearchResponse
 import app.campfire.network.models.DeviceInfo
 import app.campfire.network.models.FilterData
 import app.campfire.network.models.Library
@@ -55,6 +63,7 @@ import app.campfire.network.models.PodcastFeed
 import app.campfire.network.models.PodcastMetadata
 import app.campfire.network.models.PodcastSearchResultDto
 import app.campfire.network.models.RssPodcastEpisode
+import app.campfire.network.models.SearchProvidersResponse
 import app.campfire.network.models.SearchResult
 import app.campfire.network.models.Series
 import app.campfire.network.models.SeriesProviderEntriesResponse
@@ -66,8 +75,9 @@ import app.campfire.network.models.User
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
-import kotlin.time.Clock
 import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -84,6 +94,7 @@ import io.ktor.http.contentType
 import io.ktor.http.encodeURLQueryComponent
 import io.ktor.http.takeFrom
 import io.ktor.util.encodeBase64
+import kotlin.time.Clock
 
 @Inject
 @SingleIn(UserScope::class)
@@ -112,12 +123,14 @@ class KtorAudioBookShelfApi(
     sortDescending: Boolean,
     page: Int,
     limit: Int,
+    skipServerCache: Boolean,
   ): Result<PagedResponse<LibraryItemMinified>> {
     return trySendRequest<MinifiedLibraryItemsResponse> {
       hydratedClientRequest(
         {
           appendPathSegments("api", "libraries", libraryId, "items")
           parameters.append("minified", "1")
+          parameters.append("include", "numEpisodesIncomplete")
           filter?.let { f ->
             val filterValue = "${f.group}.${f.value.encodeBase64().encodeURLQueryComponent()}"
             parameters.append("filter", filterValue)
@@ -126,6 +139,8 @@ class KtorAudioBookShelfApi(
           if (sortDescending) parameters.append("desc", "1")
           if (page != INVALID) parameters.append("page", page.toString())
           if (limit != INVALID) parameters.append("limit", limit.toString())
+          // The server caches responses by URL, so a parameter it ignores makes this request its own
+          if (skipServerCache) parameters.append("t", Clock.System.now().toEpochMilliseconds().toString())
         },
       )
     }.map {
@@ -275,6 +290,19 @@ class KtorAudioBookShelfApi(
           appendPathSegments("api", "podcasts", libraryItemId, "clear-queue")
         },
       )
+    }
+  }
+
+  override suspend fun deletePodcastEpisode(libraryItemId: String, episodeId: String, hard: Boolean): Result<Unit> {
+    return trySendRequest({}) {
+      hydratedClientRequest(
+        {
+          appendPathSegments("api", "podcasts", libraryItemId, "episode", episodeId)
+        },
+      ) {
+        method = HttpMethod.Delete
+        if (hard) parameter("hard", "1")
+      }
     }
   }
 
@@ -492,6 +520,112 @@ class KtorAudioBookShelfApi(
       hydratedClientRequest("/api/items/$itemId") {
         method = HttpMethod.Delete
         if (hard) parameter("hard", "1")
+      }
+    }
+  }
+
+  override suspend fun scanLibraryItem(itemId: String): Result<String> {
+    return trySendRequest({ it.body<ScanItemResponse>().result }) {
+      hydratedClientRequest("/api/items/$itemId/scan") {
+        method = HttpMethod.Post
+      }
+    }
+  }
+
+  override suspend fun updateLibraryItemMedia(itemId: String, request: UpdateMediaRequest): Result<Boolean> {
+    return trySendRequest({ it.body<UpdateMediaResponse>().updated }) {
+      hydratedClientRequest("/api/items/$itemId/media") {
+        method = HttpMethod.Patch
+        setBody(request)
+      }
+    }
+  }
+
+  override suspend fun getSearchProviders(): Result<SearchProvidersResponse> {
+    return trySendRequest {
+      hydratedClientRequest("api/search/providers")
+    }
+  }
+
+  override suspend fun searchBooks(
+    provider: String,
+    title: String,
+    author: String?,
+    libraryItemId: String?,
+  ): Result<List<BookMatchResult>> {
+    return trySendRequest {
+      hydratedClientRequest(
+        {
+          appendPathSegments("api", "search", "books")
+          parameters.append("provider", provider)
+          parameters.append("title", title)
+          author?.let { parameters.append("author", it) }
+          libraryItemId?.let { parameters.append("id", it) }
+        },
+      ) {
+        // The server gives each source 10 seconds and tries again with looser terms when nothing
+        // turns up, so a search can take far longer than the usual request
+        timeout {
+          requestTimeoutMillis = BookSearchTimeoutMillis
+          socketTimeoutMillis = BookSearchTimeoutMillis
+        }
+      }
+    }
+  }
+
+  override suspend fun quickMatchLibraryItem(
+    itemId: String,
+    request: QuickMatchRequest,
+  ): Result<QuickMatchResponse> {
+    return trySendRequest {
+      hydratedClientRequest("/api/items/$itemId/match") {
+        method = HttpMethod.Post
+        setBody(request)
+        // A search behind it, with looser retries, then the cover to download
+        timeout {
+          requestTimeoutMillis = BookSearchTimeoutMillis
+          socketTimeoutMillis = BookSearchTimeoutMillis
+        }
+      }
+    }
+  }
+
+  override suspend fun searchCovers(
+    provider: String,
+    title: String,
+    author: String?,
+  ): Result<List<String>> {
+    return trySendRequest({ it.body<CoverSearchResponse>().results }) {
+      hydratedClientRequest(
+        {
+          appendPathSegments("api", "search", "covers")
+          parameters.append("provider", provider)
+          parameters.append("title", title)
+          author?.let { parameters.append("author", it) }
+        },
+      ) {
+        // Searched as a book search is, with looser retries
+        timeout {
+          requestTimeoutMillis = BookSearchTimeoutMillis
+          socketTimeoutMillis = BookSearchTimeoutMillis
+        }
+      }
+    }
+  }
+
+  override suspend fun setLibraryItemCover(itemId: String, path: String): Result<Unit> {
+    return trySendRequest({}) {
+      hydratedClientRequest("/api/items/$itemId/cover") {
+        method = HttpMethod.Patch
+        setBody(SetCoverRequest(path))
+      }
+    }
+  }
+
+  override suspend fun removeLibraryItemCover(itemId: String): Result<Unit> {
+    return trySendRequest({}) {
+      hydratedClientRequest("/api/items/$itemId/cover") {
+        method = HttpMethod.Delete
       }
     }
   }
@@ -849,3 +983,5 @@ internal fun cleanServerUrl(url: String): String {
     "https://${url.withoutFinalSlash()}"
   }
 }
+
+private const val BookSearchTimeoutMillis = 90_000L

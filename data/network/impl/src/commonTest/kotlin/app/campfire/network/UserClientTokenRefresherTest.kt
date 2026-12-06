@@ -9,6 +9,11 @@ import app.campfire.account.api.UserSessionManager
 import app.campfire.core.session.UserSession
 import app.campfire.network.di.installUserAuth
 import app.campfire.network.di.userBearerAuthProvider
+import app.campfire.network.reachability.Reachability
+import app.campfire.network.reachability.ReachabilityGate
+import app.campfire.network.reachability.reachability
+import app.campfire.network.reachability.serverOrigin
+import app.campfire.network.reachability.serverReachabilityPlugin
 import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNull
@@ -24,6 +29,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 
@@ -69,8 +76,10 @@ class UserClientTokenRefresherTest {
     engine: MockEngine,
     accountManager: AccountManager,
     sessionManager: UserSessionManager,
+    reachabilityGate: ReachabilityGate? = null,
   ): UserClientTokenRefresher {
     val client = HttpClient(engine) {
+      reachabilityGate?.let { install(serverReachabilityPlugin(it)) }
       install(ContentNegotiation) {
         json(
           Json {
@@ -79,7 +88,7 @@ class UserClientTokenRefresherTest {
           },
         )
       }
-      installUserAuth(userBearerAuthProvider(sessionManager, accountManager))
+      installUserAuth(userBearerAuthProvider(sessionManager, accountManager), sessionManager)
     }
     return UserClientTokenRefresher(client, accountManager, sessionManager)
   }
@@ -98,6 +107,56 @@ class UserClientTokenRefresherTest {
     assertThat(result).isEqualTo(AbsToken("access-new", "refresh-new"))
     assertThat(accountManager.tokens[user.id]).isEqualTo(AbsToken("access-new", "refresh-new"))
     assertThat(accountManager.invalidatedUser).isNull()
+  }
+
+  @Test
+  fun staleTokenIsRefreshedWhileTheServerIsBelievedUnreachable() = runTest {
+    val accountManager = FakeAccountManager().apply {
+      tokens[user.id] = AbsToken("access-old", "refresh-old")
+    }
+    val sessionManager = FakeUserSessionManager(UserSession.LoggedIn(user))
+    val engine = MockEngine { request -> absServer(request) }
+    // Five failures in a row: every ordinary request is skipped for the next ten minutes
+    val gate = reachability()
+    val origin = serverOrigin(user.serverUrl)
+    repeat(5) { gate.unreachable(origin) }
+    assertThat(gate.shouldFailFast(origin)).isEqualTo(true)
+
+    val result = refresher(engine, accountManager, sessionManager, gate)
+      .refresh(user.id, user.serverUrl, "access-old")
+
+    assertThat(result).isEqualTo(AbsToken("access-new", "refresh-new"))
+    assertThat(accountManager.invalidatedUser).isNull()
+    assertThat(gate.status.value).isEqualTo(Reachability.Reachable)
+  }
+
+  @Test
+  fun aRefreshTheServerAlreadyCommittedSurvivesItsRequestBeingCancelled() = runTest {
+    val accountManager = FakeAccountManager().apply {
+      tokens[user.id] = AbsToken("access-old", "refresh-old")
+    }
+    val sessionManager = FakeUserSessionManager(UserSession.LoggedIn(user))
+    // The server rotates the refresh token the moment it handles the request; the response is
+    // still on its way back when the screen that made the request goes away.
+    val rotated = CompletableDeferred<Unit>()
+    val respond = CompletableDeferred<Unit>()
+    val engine = MockEngine { request ->
+      if (request.url.encodedPath == "/auth/refresh") {
+        rotated.complete(Unit)
+        respond.await()
+      }
+      absServer(request)
+    }
+    val refresher = refresher(engine, accountManager, sessionManager)
+
+    val request = launch { refresher.refresh(user.id, user.serverUrl, "access-old") }
+    rotated.await()
+    request.cancel()
+    respond.complete(Unit)
+    request.join()
+
+    // "refresh-old" is spent on the server, so losing the rotated pair means signing in again
+    assertThat(accountManager.tokens[user.id]).isEqualTo(AbsToken("access-new", "refresh-new"))
   }
 
   @Test

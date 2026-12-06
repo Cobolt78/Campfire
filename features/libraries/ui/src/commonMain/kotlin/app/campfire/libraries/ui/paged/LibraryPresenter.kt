@@ -18,30 +18,42 @@ import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.Click
 import app.campfire.analytics.events.ContentSelected
 import app.campfire.analytics.events.ContentType
-import app.campfire.audioplayer.offline.OfflineDownloadManager
 import app.campfire.common.compose.lifecycle.RefreshOnForegroundStaleOut
 import app.campfire.common.compose.util.rememberRetainedCoroutineScope
 import app.campfire.core.di.UserScope
 import app.campfire.core.lifecycle.ForegroundResumeTracker
 import app.campfire.core.lifecycle.NoOpForegroundResumeTracker
+import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.MediaType
 import app.campfire.core.model.User
 import app.campfire.core.settings.ItemDisplayState
+import app.campfire.core.settings.LibraryItemSortModes
+import app.campfire.core.settings.PodcastSortModes
 import app.campfire.core.time.FatherTime
 import app.campfire.core.time.GrandFatherTime
 import app.campfire.libraries.api.LibraryRepository
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.api.screen.LibraryScreen
+import app.campfire.offline.Downloads
+import app.campfire.offline.observeByItem
+import app.campfire.podcasts.api.RemoteEpisodeDownloadTracker
 import app.campfire.podcasts.api.screen.AddPodcastScreen
+import app.campfire.podcasts.api.screen.PodcastDownloadQueueScreen
 import app.campfire.settings.api.LibraryViewSettings
+import app.campfire.user.api.MediaProgressRepository
 import app.campfire.user.api.UserRepository
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.foundation.NonPausablePresenter
+import com.slack.circuit.retained.collectAsRetainedState
 import com.slack.circuit.retained.rememberRetained
 import com.slack.circuit.retained.rememberRetainedSaveable
 import com.slack.circuit.runtime.Navigator
 import dev.zacsweers.metro.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 internal const val INVALID_ITEM_COUNT = -1
@@ -54,7 +66,9 @@ class LibraryPresenter(
   private val navigator: Navigator,
   private val userRepository: UserRepository,
   private val repository: LibraryRepository,
-  private val offlineDownloadManager: OfflineDownloadManager,
+  private val downloads: Downloads,
+  private val mediaProgressRepository: MediaProgressRepository,
+  private val remoteEpisodeDownloadTracker: RemoteEpisodeDownloadTracker,
   private val libraryViewSettings: LibraryViewSettings,
   private val analytics: Analytics,
   private val foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
@@ -68,9 +82,11 @@ class LibraryPresenter(
     // leaves the back stack
     val scope = rememberRetainedCoroutineScope("library_presenter_scope")
 
-    val currentLibrary by remember {
+    // Retained so returning from an item starts with the library already known. Starting from null
+    // would rekey the pager below, which then pages from the top and loses the list's scroll position
+    val currentLibrary by rememberRetained {
       repository.observeCurrentLibrary()
-    }.collectAsState(null)
+    }.collectAsRetainedState(null)
 
     var itemFilter by rememberRetainedSaveable(screen) {
       mutableStateOf(screen.filter)
@@ -84,32 +100,62 @@ class LibraryPresenter(
       mutableStateOf(screen.sortDirection)
     }
 
-    val storedSortMode by remember {
+    val librarySortMode by remember {
       libraryViewSettings.observeLibrarySortMode()
     }.collectAsState()
 
-    val storedSortDirection by remember {
+    val librarySortDirection by remember {
       libraryViewSettings.observeLibrarySortDirection()
     }.collectAsState()
 
-    val sortMode = overrideSortMode ?: storedSortMode
-    val sortDirection = overrideSortDirection ?: storedSortDirection
+    val podcastSortMode by remember {
+      libraryViewSettings.observePodcastSortMode()
+    }.collectAsState()
+
+    val podcastSortDirection by remember {
+      libraryViewSettings.observePodcastSortDirection()
+    }.collectAsState()
 
     val currentUser by userRepository.userFlow.collectAsState()
+
+    // Podcast and book libraries sort by different server keys, so the sort depends on the
+    // selected library's media type, which is unknown until that library loads (or catches up
+    // after a library switch).
+    val libraryMediaType = currentLibrary
+      ?.takeIf { it.id == currentUser.selectedLibraryId }
+      ?.mediaType
+
+    val sort = when (libraryMediaType) {
+      MediaType.Podcast -> LibrarySort(
+        overrideSortMode ?: podcastSortMode,
+        overrideSortDirection ?: podcastSortDirection,
+        PodcastSortModes,
+      )
+      else -> LibrarySort(
+        overrideSortMode ?: librarySortMode,
+        overrideSortDirection ?: librarySortDirection,
+        LibraryItemSortModes,
+      )
+    }
 
     val lazyPagingItems = rememberRetained(
       currentUser.id,
       currentUser.selectedLibraryId,
-      sortMode,
-      sortDirection,
+      libraryMediaType,
+      sort,
       itemFilter,
     ) {
-      repository.createLibraryItemPager(
-        user = currentUser,
-        filter = itemFilter,
-        sortMode = sortMode,
-        sortDirection = sortDirection,
-      ).flow.cachedIn(scope)
+      if (libraryMediaType == null) {
+        // Stays loading rather than paging the library with the other media type's sort
+        emptyFlow()
+      } else {
+        repository.createLibraryItemPager(
+          user = currentUser,
+          filter = itemFilter,
+          sortMode = sort.mode,
+          sortDirection = sort.direction,
+        ).flow.cachedIn(scope)
+      }
     }.collectAsLazyPagingItems()
 
     RefreshOnForegroundStaleOut(
@@ -117,31 +163,59 @@ class LibraryPresenter(
       fatherTime = fatherTime,
       currentUser.id,
       currentUser.selectedLibraryId,
-      sortMode,
-      sortDirection,
+      libraryMediaType,
+      sort,
       itemFilter,
       isExternalRefreshInProgress = lazyPagingItems.loadState.refresh is LoadState.Loading,
     ) {
       lazyPagingItems.refresh()
     }
 
-    val totalItemCount by rememberRetained(sortMode, sortDirection, itemFilter) {
-      repository.observeFilteredLibraryCount(
-        filter = itemFilter,
-        sortMode = sortMode,
-        sortDirection = sortDirection,
-      ).map { it ?: INVALID_ITEM_COUNT }
-    }.collectAsState(INVALID_ITEM_COUNT)
+    val totalItemCount by rememberRetained(libraryMediaType, sort, itemFilter) {
+      if (libraryMediaType == null) {
+        flowOf(INVALID_ITEM_COUNT)
+      } else {
+        repository.observeFilteredLibraryCount(
+          filter = itemFilter,
+          sortMode = sort.mode,
+          sortDirection = sort.direction,
+        ).map { it ?: INVALID_ITEM_COUNT }
+      }
+    }.collectAsRetainedState(INVALID_ITEM_COUNT)
 
-    val itemDisplayState by libraryViewSettings.observeLibraryItemDisplayState()
-      .collectAsState()
+    val isPodcastLibrary = libraryMediaType == MediaType.Podcast
+    val unfinishedEpisodes by rememberRetained(isPodcastLibrary, sort, itemFilter) {
+      if (isPodcastLibrary) {
+        repository.observeUnfinishedEpisodes(
+          filter = itemFilter,
+          sortMode = sort.mode,
+          sortDirection = sort.direction,
+        )
+      } else {
+        flowOf(emptyMap())
+      }
+    }.collectAsRetainedState(emptyMap())
+
+    val itemDisplayState by remember {
+      libraryViewSettings.observeLibraryItemDisplayState()
+    }.collectAsState()
 
     val offlineDownloads by remember {
-      offlineDownloadManager.observeAll()
-        .map { downloads ->
-          downloads.associateBy { it.libraryItemId }
-        }
+      downloads.observeByItem()
     }.collectAsState(emptyMap())
+
+    // The pages keep the progress they were loaded with, so the cards follow the progress as it
+    // changes from here instead, retained so returning to the list starts out knowing it
+    val progress by rememberRetained {
+      mediaProgressRepository.observeAllProgress()
+        .map { all -> all.filter { it.episodeId == null }.associateBy { it.libraryItemId } }
+        // Playing writes the progress every few seconds; a card only shows finished, or the percent
+        .distinctUntilChanged { old, new -> old.showsAs() == new.showsAs() }
+    }.collectAsRetainedState(null)
+
+    val serverDownloads by remember {
+      remoteEpisodeDownloadTracker.state
+    }.collectAsState()
 
     val canAddPodcasts by remember {
       derivedStateOf {
@@ -155,13 +229,17 @@ class LibraryPresenter(
     }
 
     return LibraryUiState(
+      isPodcastLibrary = isPodcastLibrary,
       canAddPodcasts = canAddPodcasts,
       lazyPagingItems = lazyPagingItems,
       totalItemCount = totalItemCount,
-      sort = LibrarySort(sortMode, sortDirection),
+      sort = sort,
       filter = itemFilter,
       offlineStates = offlineDownloads,
+      progress = progress,
+      unfinishedEpisodes = unfinishedEpisodes,
       itemDisplayState = itemDisplayState,
+      serverDownloadCount = if (isPodcastLibrary) serverDownloads.values.sumOf { it.size } else 0,
     ) { event ->
       when (event) {
         LibraryUiEvent.ToggleItemDisplayState -> {
@@ -177,15 +255,25 @@ class LibraryPresenter(
         is LibraryUiEvent.SortModeSelected -> {
           analytics.send(ActionEvent("sort_mode", "selected", event.mode.storageKey))
           if (overrideSortMode != null) {
-            if (sortMode == event.mode) {
-              overrideSortDirection = sortDirection.flip()
+            if (sort.mode == event.mode) {
+              overrideSortDirection = sort.direction.flip()
             }
             overrideSortMode = event.mode
           } else {
-            if (sortMode == event.mode) {
-              libraryViewSettings.librarySortDirection = sortDirection.flip()
+            when (libraryMediaType) {
+              MediaType.Podcast -> {
+                if (podcastSortMode == event.mode) {
+                  libraryViewSettings.podcastSortDirection = podcastSortDirection.flip()
+                }
+                libraryViewSettings.podcastSortMode = event.mode
+              }
+              else -> {
+                if (librarySortMode == event.mode) {
+                  libraryViewSettings.librarySortDirection = librarySortDirection.flip()
+                }
+                libraryViewSettings.librarySortMode = event.mode
+              }
             }
-            libraryViewSettings.librarySortMode = event.mode
           }
         }
 
@@ -199,6 +287,8 @@ class LibraryPresenter(
           navigator.goTo(LibraryItemScreen(event.libraryItem.id))
         }
 
+        LibraryUiEvent.ServerDownloadsClick -> navigator.goTo(PodcastDownloadQueueScreen)
+
         LibraryUiEvent.AddPodcastClick -> {
           val libraryId = currentLibrary?.id ?: return@LibraryUiState
           analytics.send(ActionEvent("add_podcast", Click))
@@ -208,3 +298,7 @@ class LibraryPresenter(
     }
   }
 }
+
+/** What the cards show of each item's progress: whether it's finished, and its whole percent */
+private fun Map<LibraryItemId, MediaProgress>.showsAs(): Map<LibraryItemId, Pair<Boolean, Int>> =
+  mapValues { (_, progress) -> progress.isFinished to (progress.progress * 100).toInt() }

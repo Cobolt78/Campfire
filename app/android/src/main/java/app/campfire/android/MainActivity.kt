@@ -31,6 +31,8 @@ import androidx.lifecycle.lifecycleScope
 import app.campfire.android.di.ActivityComponent
 import app.campfire.android.toast.AndroidToast
 import app.campfire.common.compose.toast.LocalToast
+import app.campfire.common.compose.window.LocalWindowScreenLauncher
+import app.campfire.common.compose.window.WindowScreenLauncher
 import app.campfire.core.ActivityIntentProvider
 import app.campfire.core.di.AppScope
 import app.campfire.core.di.ComponentHolder
@@ -83,9 +85,9 @@ class MainActivity : ComponentActivity() {
       component.localNetworkPermission.requestIfNeeded(serverUrl)
     }
 
-    // Parse Deeplink & Voice Intent
+    // Parse Deeplink & Voice Intent. When restoring, the intent is the one that first launched the activity.
     intent?.let {
-      updateDeepLink(it)
+      updateDeepLink(it, isRedelivery = savedInstanceState != null)
       handleVoiceIntent(it)
     }
 
@@ -107,9 +109,16 @@ class MainActivity : ComponentActivity() {
         }
       }
 
+      val windowScreenLauncher = remember {
+        WindowScreenLauncher { screen ->
+          startActivity(WindowScreenActivity.intent(this@MainActivity, screen))
+        }
+      }
+
       CompositionLocalProvider(
         LocalToast provides toaster,
         LocalUriHandler provides uriHandler,
+        LocalWindowScreenLauncher provides windowScreenLauncher,
       ) {
         component.campfireContent(
           ::finish,
@@ -178,10 +187,11 @@ class MainActivity : ComponentActivity() {
     }
   }
 
-  private fun updateDeepLink(intent: Intent) {
+  private fun updateDeepLink(intent: Intent, isRedelivery: Boolean = false) {
     val deepLink = intent.toDeepLink(
       allowAutomation = BuildConfig.DEBUG,
       nonce = System.nanoTime(),
+      isRedelivery = isRedelivery,
     )
     if (deepLink != DeepLink.None) {
       deepLinkFlow.value = deepLink
@@ -191,7 +201,6 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     bark { "MainActivity::onStart()" }
-    component.offlineDownloadManager.resumeDownloads()
   }
 
   override fun onResume() {

@@ -1,6 +1,6 @@
 <resources>
-  <string name="clear_session_title">Clear session and queue?</string>
-  <string name="clear_session_subtitle">Stop playback?</string>
+  <string name="clear_session_title">Stop playback?</string>
+  <string name="clear_session_subtitle">Release to stop</string>
 
   <string name="time_remaining">%1$s left</string>
   <string name="sync_available">Sync available from %1$s</string>
@@ -10,7 +10,12 @@
   <string name="audio_tracks_bottomsheet_title">Audio Tracks</string>
   <string name="chapters_loading_error">Uh-oh! Unable to load the chapters for this item.</string>
   <string name="misaligned_chapters_error_message">This item has misaligned chapter metadata and may not play back as expected</string>
-  <string name="playback_error_message">Unable to play this file. The audio format may not be supported on this device.</string>
+  <string name="playback_error_format">Unable to read this file. It may be damaged, or in an audio format this device can't play.</string>
+  <string name="playback_error_network">Lost the connection to your server while streaming. Check your connection and try again.</string>
+  <string name="playback_error_unauthorized">Your server refused access to this file. Try signing in again.</string>
+  <string name="playback_error_not_found">Your server couldn't find this file. It may have been moved or removed.</string>
+  <string name="playback_error_unknown">Something went wrong playing this item. Try again.</string>
+  <string name="playback_error_code">Error: %1$s</string>
   <string name="playback_engine_unavailable_message">Playback requires VLC media player. Install VLC 3 from videolan.org, then try again.</string>
 
   <string name="speed_bottomsheet_title">Playback speed</string>
@@ -127,6 +132,7 @@
   <string name="history_context_seek_forward">Fast forward</string>
   <string name="history_context_seek_backward">Rewind</string>
   <string name="history_context_sync">Remote sync</string>
+  <string name="history_context_finished">Finished</string>
 
   <!-- Content Descriptions -->
   <string name="cd_forward_time">Forward %1$s seconds</string>
@@ -146,4 +152,9 @@
   <string name="action_mute">Mute</string>
   <string name="action_unmute">Unmute</string>
   <string name="volume_content_description">Volume</string>
+
+  <string name="queue_screen_title">Queue</string>
+  <string name="queue_header_now_playing">Now playing</string>
+  <string name="queue_empty_message">Nothing is queued. Add books and episodes to your queue from their pages to listen to them next.</string>
+  <string name="action_play_queue">Play queue</string>
 </resources>

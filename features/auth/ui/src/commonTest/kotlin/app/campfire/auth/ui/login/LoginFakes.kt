@@ -3,20 +3,25 @@
 
 package app.campfire.auth.ui.login
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import app.campfire.account.api.BackedUpAccount
 import app.campfire.account.api.RestorableAccount
 import app.campfire.account.api.RestorableAccountRepository
 import app.campfire.auth.api.AuthException
 import app.campfire.auth.api.AuthRepository
+import app.campfire.auth.api.ConnectLinkInbox
 import app.campfire.auth.api.PasswordCredentials
 import app.campfire.auth.api.model.AUTH_METHOD_LOCAL
 import app.campfire.auth.api.model.ServerStatus
 import app.campfire.core.model.NetworkSettings
 import app.campfire.core.model.User
 import app.campfire.core.model.UserId
+import app.campfire.core.navigation.ConnectLinkResult
 import app.campfire.core.permission.LocalNetworkPermissionController
 import app.campfire.network.oidc.AuthorizationFlow
 import app.campfire.network.oidc.OpenIdAuthorization
+import app.campfire.qrscanner.QrCodeScanner
 import app.campfire.ui.theming.api.AppTheme
 import app.campfire.ui.theming.api.AppThemeRepository
 import kotlinx.coroutines.flow.Flow
@@ -42,12 +47,17 @@ internal class FakeRestorableAccountRepository(
 internal class FakeAuthRepository(
   private val authMethods: List<String> = listOf(AUTH_METHOD_LOCAL),
   private val addedServers: Map<String, String> = emptyMap(),
+  /** When set, the server sits behind Cloudflare Access and only lets this Client ID through. */
+  private val accessClientId: String? = null,
 ) : AuthRepository {
   val authenticatedUserNames = mutableListOf<String>()
   val authenticatedPasswords = mutableListOf<String>()
 
-  override suspend fun status(serverUrl: String, networkSettings: NetworkSettings?): Result<ServerStatus> =
-    Result.success(
+  override suspend fun status(serverUrl: String, networkSettings: NetworkSettings?): Result<ServerStatus> {
+    if (accessClientId != null && networkSettings?.extraHeaders?.get("CF-Access-Client-Id") != accessClientId) {
+      return Result.failure(AuthException.CloudflareAccess())
+    }
+    return Result.success(
       ServerStatus(
         serverVersion = "2.30.0",
         isInit = true,
@@ -55,6 +65,7 @@ internal class FakeAuthRepository(
         authMethods = authMethods,
       ),
     )
+  }
 
   override suspend fun authenticate(
     serverUrl: String,
@@ -115,6 +126,41 @@ internal class UnusedAuthorizationFlow : AuthorizationFlow {
     serverUrl: String,
     extraHeaders: Map<String, String>?,
   ): Result<OpenIdAuthorization> = error("Unused")
+}
+
+/** Records each authorization request, then fails it as if the user backed out of the provider. */
+internal class RecordingAuthorizationFlow : AuthorizationFlow {
+  val requests = mutableListOf<Pair<String, Map<String, String>?>>()
+
+  override suspend fun getAuthorization(
+    serverUrl: String,
+    extraHeaders: Map<String, String>?,
+  ): Result<OpenIdAuthorization> {
+    requests += serverUrl to extraHeaders
+    return Result.failure(IllegalStateException("Cancelled"))
+  }
+}
+
+internal class FakeConnectLinkInbox(
+  vararg links: Pair<Long, ConnectLinkResult>,
+) : ConnectLinkInbox {
+  val links = mutableMapOf(*links)
+
+  override fun deliver(id: Long, result: ConnectLinkResult): Boolean = links.put(id, result) == null
+  override fun get(id: Long): ConnectLinkResult? = links[id]
+  override fun discard(id: Long) {
+    links.remove(id)
+  }
+}
+
+internal class FakeQrCodeScanner(override val isSupported: Boolean) : QrCodeScanner {
+  @Composable
+  override fun Viewfinder(
+    onScanned: (String) -> Unit,
+    captured: Boolean,
+    hint: @Composable () -> Unit,
+    modifier: Modifier,
+  ) = Unit
 }
 
 internal class GrantedLocalNetworkPermission : LocalNetworkPermissionController {

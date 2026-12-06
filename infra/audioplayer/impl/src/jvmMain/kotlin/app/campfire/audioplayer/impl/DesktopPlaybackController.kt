@@ -7,6 +7,7 @@ import app.campfire.account.api.AccountManager
 import app.campfire.audioplayer.AudioOutputController
 import app.campfire.audioplayer.AudioPlayerHolder
 import app.campfire.audioplayer.PlaybackController
+import app.campfire.audioplayer.QueueOnStop
 import app.campfire.audioplayer.impl.engine.DesktopAudioEngineProvider
 import app.campfire.audioplayer.impl.engine.DesktopEngineSelection
 import app.campfire.audioplayer.impl.engine.PlaybackEngine
@@ -37,6 +38,7 @@ class DesktopPlaybackController(
   private val audioPlayerHolder: AudioPlayerHolder,
   private val sleepTimerManagerFactory: SleepTimerManager.Factory,
   private val accountManager: AccountManager,
+  private val serverRequestHeaders: ServerRequestHeaders,
   private val audioOutputController: AudioOutputController,
   private val engineProviders: Set<DesktopAudioEngineProvider>,
   private val offlineDownloadManager: DesktopOfflineDownloadManager,
@@ -49,20 +51,28 @@ class DesktopPlaybackController(
     chapterId: Int?,
     episodeId: PodcastEpisodeId?,
     methodOverride: PlayMethod?,
+    requeueCurrent: Boolean,
   ) {
     userScopeHolder.get().launch {
       initializeAudioPlayerIfNeeded()
-      playbackSessionManager.startSession(itemId, playImmediately, chapterId, episodeId, methodOverride)
+      playbackSessionManager.startSession(
+        itemId,
+        playImmediately,
+        chapterId,
+        episodeId,
+        methodOverride,
+        requeueCurrent,
+      )
     }
   }
 
   override fun stopSession(
     itemId: LibraryItemId,
-    clearQueue: Boolean,
+    queue: QueueOnStop,
     episodeId: PodcastEpisodeId?,
   ) {
     userScopeHolder.get().launch {
-      playbackSessionManager.stopSession(itemId, clearQueue, episodeId)
+      playbackSessionManager.stopSession(itemId, queue, episodeId)
       audioPlayerHolder.release()
     }
   }
@@ -94,6 +104,7 @@ class DesktopPlaybackController(
           sleepTimerManagerFactory = sleepTimerManagerFactory,
           engineFactory = engineFactory(),
           accessTokenProvider = { userId -> accountManager.getToken(userId)?.accessToken },
+          requestHeadersProvider = serverRequestHeaders::forUrl,
           audioOutputController = audioOutputController,
           offlineTrackFiles = offlineDownloadManager::localPathFor,
         ),

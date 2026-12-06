@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.exclude
@@ -38,8 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
-import app.campfire.audioplayer.offline.OfflineDownload
-import app.campfire.audioplayer.offline.asWidgetStatus
 import app.campfire.common.compose.CampfireWindowInsets
 import app.campfire.common.compose.OverlappedNavigationBarInsets
 import app.campfire.common.compose.extensions.plus
@@ -54,19 +53,22 @@ import app.campfire.common.compose.widgets.ContentPagingScaffoldScope
 import app.campfire.common.compose.widgets.FilterBar
 import app.campfire.common.compose.widgets.LibraryItemCard
 import app.campfire.common.compose.widgets.LibraryItemListItem
+import app.campfire.common.compose.widgets.ServerDownloadsBanner
 import app.campfire.core.di.UserScope
 import app.campfire.core.filter.ContentFilter
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.preview.libraryItem
 import app.campfire.core.settings.ContentSortMode
 import app.campfire.core.settings.ItemDisplayState
-import app.campfire.core.settings.LibraryItemSortModes
 import app.campfire.core.settings.SortDirection
 import app.campfire.filters.ContentFilterResult
 import app.campfire.filters.ContentFilterUi
 import app.campfire.filters.SortModeUi
 import app.campfire.libraries.api.screen.LibraryScreen
+import app.campfire.offline.ItemDownloads
+import app.campfire.offline.statusOf
 import app.campfire.ui.appbar.CampfireAppBar
 import app.campfire.ui.navigation.bar.AttachScrollBehaviorToLocalNavigationBar
 import app.campfire.ui.navigation.bar.CampfireNavigationBarWindowInsets
@@ -74,6 +76,7 @@ import campfire.features.libraries.ui.generated.resources.Res
 import campfire.features.libraries.ui.generated.resources.action_add_podcast
 import campfire.features.libraries.ui.generated.resources.empty_library_items_message
 import campfire.features.libraries.ui.generated.resources.filter_bar_book_count
+import campfire.features.libraries.ui.generated.resources.filter_bar_show_count
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.overlay.LocalOverlayHost
 import kotlinx.coroutines.launch
@@ -141,38 +144,50 @@ fun LibraryUi(
       .exclude(OverlappedNavigationBarInsets)
       .add(CampfireNavigationBarWindowInsets),
   ) { paddingValues ->
+    // Capture only what each callback reads: a lambda capturing the whole state is rebuilt on every
+    // state change, and every card it reaches then recomposes
+    val eventSink = state.eventSink
+    val totalItemCount = state.totalItemCount
+    val isPodcastLibrary = state.isPodcastLibrary
+    val filter = state.filter
+    val sort = state.sort
     LoadedContent(
-      totalCount = state.totalItemCount,
+      count = { ItemCount(totalItemCount, isPodcastLibrary) },
       lazyPagingItems = state.lazyPagingItems,
       offlineStates = state.offlineStates,
-      onItemClick = { state.eventSink(LibraryUiEvent.ItemClick(it)) },
+      progress = state.progress,
+      unfinishedEpisodes = state.unfinishedEpisodes,
+      // Podcast libraries keep a slot for the banner even while it's hidden, see LibraryGrid
+      serverDownloadCount = state.serverDownloadCount.takeIf { state.isPodcastLibrary },
+      onServerDownloadsClick = { eventSink(LibraryUiEvent.ServerDownloadsClick) },
+      onItemClick = { eventSink(LibraryUiEvent.ItemClick(it)) },
       itemDisplayState = state.itemDisplayState,
-      onDisplayStateClick = { state.eventSink(LibraryUiEvent.ToggleItemDisplayState) },
-      filter = state.filter,
+      onDisplayStateClick = { eventSink(LibraryUiEvent.ToggleItemDisplayState) },
+      filter = filter,
       onFilterClick = {
         coroutineScope.launch {
           val result = contentFilterUi.showContentFilterBottomSheet(
             overlayHost = overlayHost,
-            current = state.filter,
+            current = filter,
             allowedCategories = contentFilterUi.libraryItemFilterCategories,
           )
           if (result is ContentFilterResult.Selected) {
-            state.eventSink(LibraryUiEvent.ItemFilterSelected(result.filter))
+            eventSink(LibraryUiEvent.ItemFilterSelected(result.filter))
           }
         }
       },
-      sortMode = state.sort.mode,
-      sortDirection = state.sort.direction,
+      sortMode = sort.mode,
+      sortDirection = sort.direction,
       onSortClick = {
         coroutineScope.launch {
           val updatedSortMode = sortModeUi.showContentSortModeBottomSheet(
             overlayHost,
-            state.sort.mode,
-            state.sort.direction,
-            LibraryItemSortModes,
+            sort.mode,
+            sort.direction,
+            sort.config,
           )
           if (updatedSortMode != null) {
-            state.eventSink(LibraryUiEvent.SortModeSelected(updatedSortMode))
+            eventSink(LibraryUiEvent.SortModeSelected(updatedSortMode))
           }
         }
       },
@@ -186,9 +201,13 @@ fun LibraryUi(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LoadedContent(
-  totalCount: Int,
+  count: @Composable () -> Unit,
   lazyPagingItems: LazyPagingItems<LibraryItem>,
-  offlineStates: Map<LibraryItemId, OfflineDownload>,
+  offlineStates: Map<LibraryItemId, ItemDownloads>,
+  progress: Map<LibraryItemId, MediaProgress>?,
+  unfinishedEpisodes: Map<LibraryItemId, Int>,
+  serverDownloadCount: Int?,
+  onServerDownloadsClick: () -> Unit,
   onItemClick: (LibraryItem) -> Unit,
   itemDisplayState: ItemDisplayState,
   onDisplayStateClick: () -> Unit,
@@ -202,17 +221,26 @@ private fun LoadedContent(
   listState: LazyListState = rememberLazyListState(),
   gridState: LazyGridState = rememberLazyGridState(),
 ) {
+  // Scaffold's padding changes every frame the bottom bars slide; only follow the top edge here
+  val indicatorPadding by remember(contentPadding) {
+    derivedStateOf { contentPadding.calculateTopPadding() }
+  }
+
   ContentPagingScaffold(
     modifier = modifier,
     lazyPagingItems = lazyPagingItems,
     emptyMessage = stringResource(Res.string.empty_library_items_message),
-    indicatorPadding = contentPadding.calculateTopPadding(),
+    indicatorPadding = indicatorPadding,
   ) {
     when (itemDisplayState) {
       ItemDisplayState.List -> LibraryList(
-        totalCount = totalCount,
+        count = count,
         items = lazyPagingItems,
         offlineStates = offlineStates,
+        progress = progress,
+        unfinishedEpisodes = unfinishedEpisodes,
+        serverDownloadCount = serverDownloadCount,
+        onServerDownloadsClick = onServerDownloadsClick,
         onItemClick = onItemClick,
         itemDisplayState = itemDisplayState,
         onDisplayStateClick = onDisplayStateClick,
@@ -228,9 +256,13 @@ private fun LoadedContent(
       ItemDisplayState.GridDense,
       ItemDisplayState.Grid,
       -> LibraryGrid(
-        totalCount = totalCount,
+        count = count,
         items = lazyPagingItems,
         offlineStates = offlineStates,
+        progress = progress,
+        unfinishedEpisodes = unfinishedEpisodes,
+        serverDownloadCount = serverDownloadCount,
+        onServerDownloadsClick = onServerDownloadsClick,
         onItemClick = onItemClick,
         itemDisplayState = itemDisplayState,
         onDisplayStateClick = onDisplayStateClick,
@@ -251,9 +283,13 @@ private fun LoadedContent(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ContentPagingScaffoldScope.LibraryGrid(
-  totalCount: Int,
+  count: @Composable () -> Unit,
   items: LazyPagingItems<LibraryItem>,
-  offlineStates: Map<LibraryItemId, OfflineDownload>,
+  offlineStates: Map<LibraryItemId, ItemDownloads>,
+  progress: Map<LibraryItemId, MediaProgress>?,
+  unfinishedEpisodes: Map<LibraryItemId, Int>,
+  serverDownloadCount: Int?,
+  onServerDownloadsClick: () -> Unit,
   onItemClick: (LibraryItem) -> Unit,
   itemDisplayState: ItemDisplayState,
   onDisplayStateClick: () -> Unit,
@@ -281,24 +317,29 @@ private fun ContentPagingScaffoldScope.LibraryGrid(
       span = { GridItemSpan(this.maxLineSpan) },
       key = "filter-bar",
     ) {
-      FilterBar(
-        count = {
-          if (totalCount != INVALID_ITEM_COUNT) {
-            Text(
-              text = pluralStringResource(Res.plurals.filter_bar_book_count, totalCount, totalCount),
+      // The banner rides in the first item rather than an item of its own: a grid at its top stays
+      // at its top as the banner appears, and while hidden it leaves no gap
+      Column {
+        if (serverDownloadCount != null) {
+          AnimatedVisibility(visible = serverDownloadCount > 0) {
+            ServerDownloadsBanner(
+              count = serverDownloadCount,
+              onClick = onServerDownloadsClick,
+              modifier = Modifier.padding(top = 8.dp),
             )
-          } else {
-            Text("--")
           }
-        },
-        itemDisplayState = itemDisplayState,
-        onDisplayStateClick = onDisplayStateClick,
-        isFiltered = filter != null,
-        onFilterClick = onFilterClick,
-        sortMode = sortMode,
-        sortDirection = sortDirection,
-        onSortClick = onSortClick,
-      )
+        }
+        FilterBar(
+          count = count,
+          itemDisplayState = itemDisplayState,
+          onDisplayStateClick = onDisplayStateClick,
+          isFiltered = filter != null,
+          onFilterClick = onFilterClick,
+          sortMode = sortMode,
+          sortDirection = sortDirection,
+          onSortClick = onSortClick,
+        )
+      }
     }
 
     items(
@@ -310,10 +351,12 @@ private fun ContentPagingScaffoldScope.LibraryGrid(
       if (item == null) {
         PlaceholderItem()
       } else {
-        val offlineStatus = offlineStates[item.id]
+        val offlineStatus = offlineStates.statusOf(item.id)
         LibraryItemCard(
           item = item,
-          offlineStatus = offlineStatus.asWidgetStatus(),
+          offlineStatus = offlineStatus,
+          progress = progress.progressOf(item),
+          unfinishedEpisodes = unfinishedEpisodes[item.id] ?: 0,
           onClick = { onItemClick(item) },
           showInformation = itemDisplayState != ItemDisplayState.GridDense,
           shape = when (itemDisplayState) {
@@ -330,9 +373,13 @@ private fun ContentPagingScaffoldScope.LibraryGrid(
 
 @Composable
 private fun ContentPagingScaffoldScope.LibraryList(
-  totalCount: Int,
+  count: @Composable () -> Unit,
   items: LazyPagingItems<LibraryItem>,
-  offlineStates: Map<LibraryItemId, OfflineDownload>,
+  offlineStates: Map<LibraryItemId, ItemDownloads>,
+  progress: Map<LibraryItemId, MediaProgress>?,
+  unfinishedEpisodes: Map<LibraryItemId, Int>,
+  serverDownloadCount: Int?,
+  onServerDownloadsClick: () -> Unit,
   onItemClick: (LibraryItem) -> Unit,
   itemDisplayState: ItemDisplayState,
   onDisplayStateClick: () -> Unit,
@@ -351,17 +398,24 @@ private fun ContentPagingScaffoldScope.LibraryList(
     modifier = modifier.fillMaxSize(),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
+    // Always the first item, collapsed while nothing downloads: a list at its top stays anchored
+    // here and shows the banner as it appears. The filter bar is sticky, so the banner can't ride
+    // in it as it does in the grid
+    if (serverDownloadCount != null) {
+      item(key = "server-downloads") {
+        AnimatedVisibility(visible = serverDownloadCount > 0) {
+          ServerDownloadsBanner(
+            count = serverDownloadCount,
+            onClick = onServerDownloadsClick,
+            modifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp),
+          )
+        }
+      }
+    }
+
     stickyHeader(key = "filter-bar") {
       FilterBar(
-        count = {
-          if (totalCount != INVALID_ITEM_COUNT) {
-            Text(
-              text = pluralStringResource(Res.plurals.filter_bar_book_count, totalCount, totalCount),
-            )
-          } else {
-            Text("--")
-          }
-        },
+        count = count,
         itemDisplayState = itemDisplayState,
         onDisplayStateClick = onDisplayStateClick,
         isFiltered = filter != null,
@@ -382,13 +436,17 @@ private fun ContentPagingScaffoldScope.LibraryList(
       if (item == null) {
         PlaceholderItem()
       } else {
-        val offlineStatus = offlineStates[item.id].asWidgetStatus()
+        val offlineStatus = offlineStates.statusOf(item.id)
         LibraryItemListItem(
           libraryItem = item,
           onClick = {
             onItemClick(item)
           },
           offlineStatus = offlineStatus,
+          mediaProgress = progress.progressOf(item),
+          unfinishedEpisodes = unfinishedEpisodes[item.id] ?: 0,
+          meta = item.listMeta(sortMode, filter),
+          offersActions = true,
           modifier = Modifier.padding(
             horizontal = 16.dp,
           ),
@@ -397,5 +455,19 @@ private fun ContentPagingScaffoldScope.LibraryList(
     }
 
     appendingIndicatorItem()
+  }
+}
+
+@Composable
+private fun ItemCount(
+  totalCount: Int,
+  isPodcastLibrary: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  if (totalCount == INVALID_ITEM_COUNT) {
+    Text("--", modifier)
+  } else {
+    val label = if (isPodcastLibrary) Res.plurals.filter_bar_show_count else Res.plurals.filter_bar_book_count
+    Text(pluralStringResource(label, totalCount, totalCount), modifier)
   }
 }

@@ -17,6 +17,7 @@ import app.campfire.core.logging.LogPriority
 import app.campfire.core.logging.bark
 import app.campfire.settings.api.AppStateSettings
 import app.campfire.updates.source.AppUpdate
+import app.campfire.updates.source.AppUpdateCheckException
 import app.campfire.updates.source.AppUpdateProgress
 import app.campfire.updates.source.AppUpdateProgress.Status
 import app.campfire.updates.source.AppUpdateSource
@@ -25,6 +26,9 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -90,16 +94,16 @@ class GitHubAppUpdateSource(
 
   override val isSupported: Boolean = true
 
-  override fun isSignedIn(): Boolean = true
+  override val checkInterval: Duration = 1.hours
 
-  override suspend fun signIn() = Unit
-
-  override suspend fun isUpdateAvailable(): Boolean = getAvailableUpdate() != null
+  override val channel: String
+    get() = if (applicationInfo.flavor == Flavor.Foss) "foss" else "standard"
 
   override suspend fun getAvailableUpdate(): AppUpdate? {
     return when (val result = checkForUpdates(force = false)) {
       is CheckUpdateResult.Available -> result.update
-      else -> null
+      is CheckUpdateResult.UpToDate -> null
+      is CheckUpdateResult.Error -> throw AppUpdateCheckException(result.message ?: "Failed to check for updates")
     }
   }
 
@@ -146,6 +150,8 @@ class GitHubAppUpdateSource(
         var newestVersionCode: Long = 0L
         var newestVersionName: String = ""
         var newestDownloadUrl: String? = null
+        var newestSizeBytes: Long? = null
+        var newestPublishedAt: Instant? = null
         var newestBody: String = ""
         val isFoss = applicationInfo.flavor == Flavor.Foss
 
@@ -162,18 +168,22 @@ class GitHubAppUpdateSource(
 
           val assetsArray = releaseJson.optJSONArray("assets") ?: continue
           var matchedUrl: String? = null
+          var matchedSize: Long? = null
           for (j in 0 until assetsArray.length()) {
             val asset = assetsArray.getJSONObject(j)
             val assetName = asset.optString("name", "").lowercase()
             val downloadUrl = asset.optString("browser_download_url", "")
+            val assetSize = asset.optLong("size", -1L).takeIf { it > 0L }
 
             if (!assetName.endsWith(".apk")) continue
 
             if (isFoss && assetName.contains("foss")) {
               matchedUrl = downloadUrl
+              matchedSize = assetSize
               break
             } else if (!isFoss && (assetName.contains("standard") || !assetName.contains("foss"))) {
               matchedUrl = downloadUrl
+              matchedSize = assetSize
               break
             }
           }
@@ -187,6 +197,10 @@ class GitHubAppUpdateSource(
             newestVersionCode = vCode
             newestVersionName = vName
             newestDownloadUrl = matchedUrl
+            newestSizeBytes = matchedSize
+            newestPublishedAt = releaseJson.optString("published_at", "")
+              .takeIf { it.isNotBlank() }
+              ?.let { runCatching { Instant.parse(it) }.getOrNull() }
             newestBody = releaseJson.optString("body", "")
           }
         }
@@ -209,6 +223,9 @@ class GitHubAppUpdateSource(
           versionName = newestVersionName,
           versionCode = newestVersionCode,
           releaseNotes = newestBody.ifBlank { null },
+          sizeBytes = newestSizeBytes,
+          publishedAt = newestPublishedAt,
+          channel = channel,
         )
         cachedUpdate = update
         appStateSettings.cachedUpdateVersionCode = newestVersionCode

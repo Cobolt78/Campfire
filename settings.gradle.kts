@@ -116,6 +116,10 @@ include(
   ":infra:audioplayer:engine-vlc",
   ":infra:audioplayer:public-ui",
   ":infra:audioplayer:test",
+  ":infra:offline:api",
+  ":infra:offline:impl",
+  ":infra:offline:test",
+  ":infra:qrscanner",
   ":infra:shake",
   ":infra:updates:api",
   ":infra:updates:impl",
@@ -128,6 +132,10 @@ include(
   ":infra:socket:api",
   ":infra:socket:impl",
   ":infra:socket:test",
+)
+include(
+  ":infra:covers:api",
+  ":infra:covers:impl",
 )
 include(
   ":common:screens",
@@ -189,6 +197,11 @@ include(
   ":features:libraries:test",
 )
 include(
+  ":features:reader:api",
+  ":features:reader:impl",
+  ":features:reader:ui",
+)
+include(
   ":features:home:api",
   ":features:home:impl",
   ":features:home:ui",
@@ -203,6 +216,11 @@ include(
   ":features:collections:api",
   ":features:collections:impl",
   ":features:collections:ui",
+)
+include(
+  ":features:management:api",
+  ":features:management:impl",
+  ":features:management:ui",
 )
 include(
   ":features:author:api",
@@ -252,6 +270,7 @@ include(
   ":features:discover:impl",
   ":features:discover:ui",
 )
+include(":features:downloads:ui")
 include(
   ":ui:appbar",
   ":ui:navigation:api",

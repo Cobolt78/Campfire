@@ -19,7 +19,6 @@ import app.campfire.common.compose.icons.rounded.Code
 import app.campfire.common.compose.icons.rounded.Copyright
 import app.campfire.common.compose.icons.rounded.Crash
 import app.campfire.common.compose.icons.rounded.Github
-import app.campfire.common.compose.icons.rounded.Login
 import app.campfire.common.compose.icons.rounded.LogoDev
 import app.campfire.common.compose.icons.rounded.Policy
 import app.campfire.common.compose.icons.rounded.ShieldPerson
@@ -28,7 +27,6 @@ import app.campfire.core.app.ApplicationInfo
 import app.campfire.core.toast.Toast
 import app.campfire.core.toast.ToastHandle
 import app.campfire.ui.settings.SettingsUiEvent
-import app.campfire.ui.settings.SettingsUiEvent.AboutSettingEvent.AppUpdateSignInClick
 import app.campfire.ui.settings.SettingsUiEvent.AboutSettingEvent.AttributionsClick
 import app.campfire.ui.settings.SettingsUiEvent.AboutSettingEvent.ChangelogClick
 import app.campfire.ui.settings.SettingsUiEvent.AboutSettingEvent.DeveloperClick
@@ -40,8 +38,6 @@ import app.campfire.ui.settings.composables.ActionSetting
 import app.campfire.ui.settings.composables.Header
 import app.campfire.ui.settings.composables.SwitchSetting
 import campfire.features.settings.ui.generated.resources.Res
-import campfire.features.settings.ui.generated.resources.about_app_update_sign_in_subtitle
-import campfire.features.settings.ui.generated.resources.about_app_update_sign_in_title
 import campfire.features.settings.ui.generated.resources.about_attributions_title
 import campfire.features.settings.ui.generated.resources.about_changelog_title
 import campfire.features.settings.ui.generated.resources.about_data_analytic_reporting_subtitle
@@ -173,15 +169,6 @@ internal fun AboutPane(
         Unit
       }.takeIf { !state.developerSettings.developerModeEnabled },
     )
-
-    if (state.aboutSettings.showAppUpdateSignIn) {
-      ActionSetting(
-        leadingContent = { Icon(CampfireIcons.Rounded.Login, contentDescription = null) },
-        headlineContent = { Text(stringResource(Res.string.about_app_update_sign_in_title)) },
-        supportingContent = { Text(stringResource(Res.string.about_app_update_sign_in_subtitle)) },
-        onClick = { sendEvent(AppUpdateSignInClick) },
-      )
-    }
   }
 }
 

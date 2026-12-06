@@ -88,16 +88,16 @@ LEFT JOIN mediaProgress ON mediaProgress.libraryItemId = libraryItem.id
   AND mediaProgress.episodeId = ''
   AND mediaProgress.userId = :userId
 WHERE seriesBookJoin.seriesId = :seriesId
-ORDER BY media.metadata_series_sequence ASC;
+ORDER BY seriesBookJoin.position IS NULL, seriesBookJoin.position ASC, media.metadata_series_sequence ASC;
 
+-- No progress join: the home feed observes progress on its own, and a query that read
+-- mediaProgress would re-run (and re-hydrate every item) each time a playing book saved its
+-- position.
 selectForShelf:
-SELECT libraryItem.*,media.*,mediaProgress.* FROM libraryItem
+SELECT libraryItem.*,media.* FROM libraryItem
 INNER JOIN shelfJoin ON shelfJoin.entityId = libraryItem.id
 INNER JOIN media ON media.libraryItemId = libraryItem.id
-LEFT JOIN mediaProgress ON mediaProgress.libraryItemId = libraryItem.id
-  AND mediaProgress.episodeId = ''
-  AND mediaProgress.userId = :userId
-WHERE shelfJoin.shelfId = :shelfId
+WHERE shelfJoin.shelfId = ?
 ORDER BY shelfJoin.shelfOrder ASC;
 
 -- Podcast variant: same shape as selectForShelf but joins podcastMedia. Used by
@@ -165,6 +165,8 @@ purgeForId {
   DELETE FROM libraryItemPageJoin WHERE libraryItemId = :id;
   DELETE FROM shelfJoin WHERE entityId = :id;
   DELETE FROM search_books WHERE libraryItemId = :id;
+  DELETE FROM readerBookSettings WHERE libraryItemId = :id;
+  DELETE FROM ebookContents WHERE libraryItemId = :id;
 
   DELETE FROM mediaAudioFiles WHERE mediaId IN (SELECT mediaId FROM media WHERE libraryItemId = :id);
   DELETE FROM mediaAudioTracks WHERE mediaId IN (SELECT mediaId FROM media WHERE libraryItemId = :id);

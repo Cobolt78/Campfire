@@ -4,9 +4,11 @@
 package app.campfire.common.root.automation
 
 import app.campfire.audioplayer.PlaybackController
+import app.campfire.audioplayer.QueueOnStop
 import app.campfire.auth.api.AuthRepository
 import app.campfire.common.screens.AuthorsScreen
 import app.campfire.common.screens.CollectionsScreen
+import app.campfire.common.screens.DownloadsScreen
 import app.campfire.common.screens.HomeScreen
 import app.campfire.common.screens.SeriesScreen
 import app.campfire.common.screens.SettingsScreen
@@ -115,7 +117,7 @@ class UserAutomationDeepLinks(
     val session = sessionsRepository.getCurrentSession() ?: return
     playbackController.stopSession(
       itemId = session.libraryItem.id,
-      clearQueue = true,
+      queue = QueueOnStop.Clear,
       episodeId = session.episodeId,
     )
   }
@@ -133,6 +135,7 @@ object AutomationScreens {
     "collections" -> CollectionsScreen
     "playlists" -> PlaylistsScreen
     "statistics" -> StatisticsScreen
+    "downloads" -> DownloadsScreen
     "theme_picker" -> ThemePickerScreen
     "settings" -> SettingsScreen(
       page = navigate.arg

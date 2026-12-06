@@ -74,8 +74,12 @@ import campfire.features.settings.ui.generated.resources.setting_playback_min_pa
 import campfire.features.settings.ui.generated.resources.setting_playback_min_pause_title
 import campfire.features.settings.ui.generated.resources.setting_playback_mp3seeking_subtitle
 import campfire.features.settings.ui.generated.resources.setting_playback_mp3seeking_title
+import campfire.features.settings.ui.generated.resources.setting_playback_offload_subtitle
+import campfire.features.settings.ui.generated.resources.setting_playback_offload_title
 import campfire.features.settings.ui.generated.resources.setting_playback_remote_skip_subtitle
 import campfire.features.settings.ui.generated.resources.setting_playback_remote_skip_title
+import campfire.features.settings.ui.generated.resources.setting_playback_requeue_on_switch_subtitle
+import campfire.features.settings.ui.generated.resources.setting_playback_requeue_on_switch_title
 import campfire.features.settings.ui.generated.resources.setting_playback_resume_rewind_preview_header
 import campfire.features.settings.ui.generated.resources.setting_playback_rewind_range_subtitle
 import campfire.features.settings.ui.generated.resources.setting_playback_rewind_range_title
@@ -153,6 +157,34 @@ internal fun PlaybackPane(
       supportingContent = { Text(stringResource(Res.string.setting_playback_mp3seeking_subtitle)) },
     )
 
+    if (state.playbackSettings.audioOffloadAvailable) {
+      SwitchSetting(
+        value = state.playbackSettings.audioOffloadEnabled,
+        onValueChange = {
+          state.eventSink(PlaybackSettingEvent.AudioOffload(it))
+        },
+        headlineContent = { Text(stringResource(Res.string.setting_playback_offload_title)) },
+        supportingContent = { Text(stringResource(Res.string.setting_playback_offload_subtitle)) },
+      )
+    }
+
+    SwitchSetting(
+      value = state.playbackSettings.remoteNextPrevSkipsChapters,
+      onValueChange = {
+        state.eventSink(PlaybackSettingEvent.RemoteNextPrevSkipsChapters(it))
+      },
+      headlineContent = { Text(stringResource(Res.string.setting_playback_remote_skip_title)) },
+      supportingContent = { Text(stringResource(Res.string.setting_playback_remote_skip_subtitle)) },
+    )
+
+    SwitchSetting(
+      value = state.playbackSettings.requeueOnSwitch,
+      onValueChange = {
+        state.eventSink(PlaybackSettingEvent.RequeueOnSwitch(it))
+      },
+      headlineContent = { Text(stringResource(Res.string.setting_playback_requeue_on_switch_title)) },
+      supportingContent = { Text(stringResource(Res.string.setting_playback_requeue_on_switch_subtitle)) },
+    )
 
     Header(
       title = { Text(stringResource(Res.string.header_playback_speed_options)) },

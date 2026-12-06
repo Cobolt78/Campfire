@@ -16,7 +16,6 @@ import app.campfire.analytics.Analytics
 import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.ContentSelected
 import app.campfire.analytics.events.ContentType
-import app.campfire.audioplayer.offline.OfflineDownloadManager
 import app.campfire.common.compose.lifecycle.RefreshOnForegroundStaleOut
 import app.campfire.common.screens.ContinueSeriesScreen
 import app.campfire.common.screens.SeriesDetailScreen
@@ -26,6 +25,8 @@ import app.campfire.core.lifecycle.NoOpForegroundResumeTracker
 import app.campfire.core.time.FatherTime
 import app.campfire.core.time.GrandFatherTime
 import app.campfire.libraries.api.screen.LibraryItemScreen
+import app.campfire.offline.Downloads
+import app.campfire.offline.observeByItem
 import app.campfire.series.api.SeriesRepository
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressRepository
@@ -51,7 +52,7 @@ class ContinueSeriesPresenter(
   private val navigator: Navigator,
   private val seriesRepository: SeriesRepository,
   private val mediaProgressRepository: MediaProgressRepository,
-  private val offlineDownloadManager: OfflineDownloadManager,
+  private val downloads: Downloads,
   private val libraryViewSettings: LibraryViewSettings,
   private val analytics: Analytics,
   private val foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
@@ -174,13 +175,7 @@ class ContinueSeriesPresenter(
     val isLoading = cachedItems == null
 
     val offlineDownloads by remember {
-      snapshotFlow { cachedItems }
-        .filterNotNull()
-        .map { items -> items.map { it.nextUpBook } }
-        .distinctUntilChanged()
-        .flatMapLatest { books ->
-          offlineDownloadManager.observeForItems(books)
-        }
+      downloads.observeByItem()
     }.collectAsState(emptyMap())
 
     return ContinueSeriesUiState(

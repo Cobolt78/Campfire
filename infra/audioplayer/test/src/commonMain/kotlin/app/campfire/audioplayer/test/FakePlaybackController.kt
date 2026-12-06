@@ -4,6 +4,7 @@
 package app.campfire.audioplayer.test
 
 import app.campfire.audioplayer.PlaybackController
+import app.campfire.audioplayer.QueueOnStop
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.PlayMethod
 import app.campfire.core.model.PodcastEpisodeId
@@ -18,6 +19,7 @@ class FakePlaybackController : PlaybackController {
     chapterId: Int?,
     episodeId: PodcastEpisodeId?,
     methodOverride: PlayMethod?,
+    requeueCurrent: Boolean,
   ) {
     session = PlaybackControllerSession.Started(
       itemId = itemId,
@@ -25,17 +27,18 @@ class FakePlaybackController : PlaybackController {
       chapterId = chapterId,
       episodeId = episodeId,
       methodOverride = methodOverride,
+      requeueCurrent = requeueCurrent,
     )
   }
 
   override fun stopSession(
     itemId: LibraryItemId,
-    clearQueue: Boolean,
+    queue: QueueOnStop,
     episodeId: PodcastEpisodeId?,
   ) {
     session = PlaybackControllerSession.Stopped(
       itemId = itemId,
-      clearQueue = clearQueue,
+      queue = queue,
       episodeId = episodeId,
     )
   }
@@ -50,11 +53,12 @@ sealed interface PlaybackControllerSession {
     val chapterId: Int?,
     val episodeId: PodcastEpisodeId?,
     val methodOverride: PlayMethod? = null,
+    val requeueCurrent: Boolean = true,
   ) : PlaybackControllerSession
 
   data class Stopped(
     val itemId: LibraryItemId,
-    val clearQueue: Boolean,
+    val queue: QueueOnStop = QueueOnStop.PlayNext,
     val episodeId: PodcastEpisodeId? = null,
   ) : PlaybackControllerSession
 }

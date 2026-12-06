@@ -19,14 +19,15 @@ import app.campfire.audioplayer.AudioPlayer
 import app.campfire.audioplayer.AudioPlayerHolder
 import app.campfire.audioplayer.PlaybackController
 import app.campfire.audioplayer.history.PlaybackHistoryRepository
-import app.campfire.audioplayer.offline.OfflineDownload
-import app.campfire.audioplayer.offline.OfflineDownloadManager
+import app.campfire.audioplayer.observeLivePosition
+import app.campfire.audioplayer.withLivePosition
 import app.campfire.bookinfo.api.BookInfoRegistry
 import app.campfire.bookinfo.api.CommunityInfoState
 import app.campfire.bookinfo.api.ProviderId
 import app.campfire.bookinfo.api.bestMatch
 import app.campfire.common.screens.AuthorDetailScreen
 import app.campfire.common.screens.ConnectedProvidersScreen
+import app.campfire.common.screens.DownloadsScreen
 import app.campfire.common.screens.SeriesDetailScreen
 import app.campfire.common.screens.UrlScreen
 import app.campfire.core.coroutines.DispatcherProvider
@@ -35,16 +36,17 @@ import app.campfire.core.coroutines.onLoaded
 import app.campfire.core.filter.ContentFilter
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.MediaProgress
-import app.campfire.core.model.Session
 import app.campfire.libraries.api.LibraryItemValidation
 import app.campfire.libraries.api.LibraryItemValidator
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.api.screen.LibraryScreen
 import app.campfire.libraries.ui.detail.AbstractLibraryItemPresenter
 import app.campfire.libraries.ui.detail.ContentUiState
+import app.campfire.libraries.ui.detail.ItemFinisher
 import app.campfire.libraries.ui.detail.LibraryItemUiEvent
 import app.campfire.libraries.ui.detail.SessionUiState
 import app.campfire.libraries.ui.detail.composables.slots.AudioTrackSlot
+import app.campfire.libraries.ui.detail.composables.slots.BookDetailsSlot
 import app.campfire.libraries.ui.detail.composables.slots.ChapterHeaderSlot
 import app.campfire.libraries.ui.detail.composables.slots.ChapterSlot
 import app.campfire.libraries.ui.detail.composables.slots.ChipsSlot
@@ -53,6 +55,8 @@ import app.campfire.libraries.ui.detail.composables.slots.CollapsedChapterSlot
 import app.campfire.libraries.ui.detail.composables.slots.CommunitySlot
 import app.campfire.libraries.ui.detail.composables.slots.ContentSlot
 import app.campfire.libraries.ui.detail.composables.slots.CoverImageSlot
+import app.campfire.libraries.ui.detail.composables.slots.EbookContentsEntrySlot
+import app.campfire.libraries.ui.detail.composables.slots.EbookContentsHeaderSlot
 import app.campfire.libraries.ui.detail.composables.slots.ExpressiveControlSlot
 import app.campfire.libraries.ui.detail.composables.slots.ProgressSlot
 import app.campfire.libraries.ui.detail.composables.slots.SeriesSlot
@@ -61,9 +65,20 @@ import app.campfire.libraries.ui.detail.composables.slots.SpacerSlot
 import app.campfire.libraries.ui.detail.composables.slots.SplitAttributionSlot
 import app.campfire.libraries.ui.detail.composables.slots.SummarySlot
 import app.campfire.libraries.ui.detail.composables.slots.TitleSlot
+import app.campfire.libraries.ui.detail.dates.ListeningDatesEditor
+import app.campfire.offline.Download
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.Downloads
+import app.campfire.offline.download
+import app.campfire.offline.observe
 import app.campfire.playlists.api.dialog.AddToPlaylistDialog
 import app.campfire.playlists.api.screen.PlaylistDetailScreen
+import app.campfire.reader.api.EbookContentsEntry
+import app.campfire.reader.api.EbookContentsRepository
+import app.campfire.reader.api.entryAt
+import app.campfire.reader.api.screen.ReaderScreen
 import app.campfire.series.api.SeriesRepository
+import app.campfire.sessions.api.PlayingItem
 import app.campfire.sessions.api.SessionQueue
 import app.campfire.sessions.api.SessionsRepository
 import app.campfire.sessions.api.StreamingRoutePredictor
@@ -77,6 +92,8 @@ import campfire.features.libraries.ui.generated.resources.by_author_line
 import campfire.features.libraries.ui.generated.resources.by_narrator_line
 import campfire.features.libraries.ui.generated.resources.genres_title
 import campfire.features.libraries.ui.generated.resources.tags_title
+import com.slack.circuit.retained.collectAsRetainedState
+import com.slack.circuit.retained.rememberRetained
 import com.slack.circuit.runtime.Navigator
 import dev.zacsweers.metro.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -105,13 +122,16 @@ class BookPresenter(
   private val playbackHistoryRepository: PlaybackHistoryRepository,
   private val playbackController: PlaybackController,
   private val audioPlayerHolder: AudioPlayerHolder,
-  private val offlineDownloadManager: OfflineDownloadManager,
+  private val downloads: Downloads,
+  private val ebookContentsRepository: EbookContentsRepository,
   private val userRepository: UserRepository,
   private val libraryViewSettings: LibraryViewSettings,
   private val analytics: Analytics,
   private val themeManager: ThemeManager,
   private val addToPlaylistDialog: AddToPlaylistDialog,
   private val dispatcherProvider: DispatcherProvider,
+  private val listeningDatesEditor: ListeningDatesEditor,
+  private val itemFinisher: ItemFinisher,
 ) : AbstractLibraryItemPresenter {
 
   @Composable
@@ -122,24 +142,34 @@ class BookPresenter(
   ): ContentUiState {
     val scope = rememberCoroutineScope()
 
-    val currentSession by remember {
-      sessionsRepository.observeCurrentSession()
+    // Only which item is playing: the session itself changes with every saved position
+    val playingItem by remember {
+      sessionsRepository.observePlayingItem()
     }.collectAsState(null)
 
     val itemSession by remember {
       derivedStateOf {
-        currentSession
-          ?.takeIf { it.libraryItem.id == screen.libraryItemId }
+        playingItem
+          ?.takeIf { it.libraryItemId == screen.libraryItemId }
           ?.let { SessionUiState.Current(it) }
           ?: SessionUiState.None
       }
     }
 
+    // State that shapes the list is retained, so coming back to this screen (e.g. from a series)
+    // restores it as it was left. Rebuilt from loading, every chapter would show until the progress
+    // loaded and then the listened ones would fold away under the restored scroll position.
+
+    // The saved progress trails the player while this book plays, so its position comes from the
+    // player for as long as it is the one playing
     val mediaProgressState by remember {
-      mediaProgressRepository.observeProgress(screen.libraryItemId)
+      combine(
+        mediaProgressRepository.observeProgress(screen.libraryItemId),
+        audioPlayerHolder.observeLivePosition(),
+      ) { progress, live -> progress?.withLivePosition(live) }
         .map { LoadState.Loaded(it) as LoadState<MediaProgress?> }
         .catch { emit(LoadState.Error as LoadState<MediaProgress?>) }
-    }.collectAsState(LoadState.Loading)
+    }.collectAsRetainedState(LoadState.Loading)
 
     // Keyed on the series list so the flow rebuilds when the expanded metadata
     // (with the full series list) loads in after the initial minified item.
@@ -157,18 +187,36 @@ class BookPresenter(
           .map { LoadState.Loaded(it) as LoadState<List<SeriesWithBooks>> }
           .catch { emit(LoadState.Error as LoadState<List<SeriesWithBooks>>) }
       }
-    }.collectAsState(LoadState.Loading)
+    }.collectAsRetainedState(LoadState.Loading)
 
-    val offlineDownloadState by remember {
-      offlineDownloadManager.observeForItem(libraryItem)
+    // What downloading this item keeps: its ebook if that's all it has, otherwise its audio
+    val downloadContent = remember(libraryItem.id, libraryItem.isEbookOnly) {
+      if (libraryItem.isEbookOnly) {
+        DownloadContent.Ebook(libraryItem.id)
+      } else {
+        DownloadContent.Audiobook(libraryItem.id)
+      }
+    }
+
+    val offlineDownloadState by remember(downloadContent) {
+      downloads.observe(downloadContent)
     }.collectAsState(null)
+
+    // Only the reader knows an ebook's contents, so they show once the book has been opened here
+    val ebookContents by remember {
+      if (libraryItem.media.ebookFormat != null) {
+        ebookContentsRepository.observeContents(libraryItem.id).catch { emit(emptyList()) }
+      } else {
+        flowOf(emptyList())
+      }
+    }.collectAsRetainedState(emptyList())
 
     // Live from the user row, which the socket updates when an admin changes permissions
     val currentUser by userRepository.userFlow.collectAsState()
     val canDownload = currentUser.canDownload
 
     // Session-local community source override; null lets the registry pick.
-    var communitySource by remember { mutableStateOf<ProviderId?>(null) }
+    var communitySource by rememberRetained { mutableStateOf<ProviderId?>(null) }
 
     // Held in plain state (not re-collected from an initial value) so the
     // section keeps its last content while a source switch or expanded-metadata
@@ -176,7 +224,7 @@ class BookPresenter(
     // the match identifiers so the flow rebuilds when the expanded metadata
     // (carrying ISBN/ASIN) loads in after the initial minified item.
     val bookMatch = libraryItem.bestMatch()
-    var communityInfoState by remember { mutableStateOf<CommunityInfoState?>(null) }
+    var communityInfoState by rememberRetained { mutableStateOf<CommunityInfoState?>(null) }
     LaunchedEffect(bookMatch, communitySource) {
       bookInfoRegistry.observeCommunityInfo(libraryItem, communitySource)
         .catch { emit(null) }
@@ -232,7 +280,7 @@ class BookPresenter(
       libraryViewSettings.observeShowTimeInBook()
     }.collectAsState()
 
-    var collapseListenedChapters by remember { mutableStateOf(true) }
+    var collapseListenedChapters by rememberRetained { mutableStateOf(true) }
 
     val canStreamHls = remember(libraryItem) {
       streamingRoutePredictor.canStreamHls(libraryItem)
@@ -251,18 +299,19 @@ class BookPresenter(
       offlineDownloadState = offlineDownloadState,
       seriesContentState = seriesContentState,
       communityInfoState = communityInfoState,
+      ebookContents = ebookContents,
       showTimeInBook = showTimeInBook,
       showConfirmDownloadDialog = showConfirmDownloadDialog,
       canDownload = canDownload,
       confirmActionsSetting = confirmActionsSetting,
       warnOnCellularDownloadSetting = warnOnCellularDownloadSetting,
-      hasSession = currentSession != null,
-      session = itemSession.sessionOrNull(),
+      playingItem = itemSession.itemOrNull(),
       isQueued = isQueued,
       addToPlaylistDialog = addToPlaylistDialog,
+      listeningDatesEditor = listeningDatesEditor,
       collapseListenedChapters = collapseListenedChapters,
       canStreamHls = canStreamHls,
-      willStreamHls = willStreamHls && offlineDownloadState?.isCompleted != true,
+      willStreamHls = willStreamHls && offlineDownloadState?.isAvailable != true,
     )
 
     return ContentUiState(
@@ -283,7 +332,10 @@ class BookPresenter(
         }
 
         is LibraryItemUiEvent.PlayClick -> {
-          if (libraryItem.isEbookOnly) return@ContentUiState
+          if (libraryItem.isEbookOnly) {
+            navigator.goTo(ReaderScreen(libraryItem.id))
+            return@ContentUiState
+          }
           analytics.send(ActionEvent("play_item", Click, extras = event.method?.let { mapOf("method" to it) }))
           playbackController.startSession(libraryItem.id, methodOverride = event.method)
         }
@@ -311,7 +363,7 @@ class BookPresenter(
           analytics.send(ActionEvent("discard_progress", Click))
 
           // Only stop session if this item is the current playing item
-          if (currentSession?.libraryItem?.id == event.item.id) {
+          if (playingItem?.libraryItemId == event.item.id) {
             playbackController.stopSession(event.item.id)
           }
 
@@ -324,31 +376,24 @@ class BookPresenter(
 
         is LibraryItemUiEvent.MarkFinished -> {
           analytics.send(ActionEvent("mark_finished", Click))
-
-          // Only stop session if this item is the current playing item
-          if (currentSession?.libraryItem?.id == event.item.id) {
-            playbackController.stopSession(event.item.id)
-          }
-
+          val isPlaying = playingItem?.libraryItemId == event.item.id
           scope.launch {
-            sessionsRepository.markDeleted(event.item.id)
-            mediaProgressRepository.markFinished(event.item.id)
-            playbackHistoryRepository.clear(event.item.id)
+            itemFinisher.markFinished(event.item, isPlaying)
           }
         }
 
         is LibraryItemUiEvent.MarkNotFinished -> {
           analytics.send(ActionEvent("mark_not_finished", Click))
           scope.launch {
-            mediaProgressRepository.markNotFinished(event.item.id)
+            itemFinisher.markNotFinished(event.item.id)
           }
         }
 
         is LibraryItemUiEvent.ChapterClick -> {
           analytics.send(ActionEvent("chapter", Click))
-          val session = itemSession.sessionOrNull()
+          val playing = itemSession.itemOrNull()
           val currentPlayer = audioPlayerHolder.currentPlayer.value
-          if (event.item.id == session?.libraryItem?.id && currentPlayer != null) {
+          if (event.item.id == playing?.libraryItemId && currentPlayer != null) {
             // Just seek to the chapter id
             audioPlayerHolder.currentPlayer.value?.seekTo(event.chapter.id)
               ?: throw IllegalStateException("Current session doesn't have a player")
@@ -365,9 +410,9 @@ class BookPresenter(
 
         is LibraryItemUiEvent.AudioTrackClick -> {
           analytics.send(ActionEvent("track", Click))
-          val session = itemSession.sessionOrNull()
+          val playing = itemSession.itemOrNull()
           val currentPlayer = audioPlayerHolder.currentPlayer.value
-          if (event.item.id == session?.libraryItem?.id && currentPlayer != null) {
+          if (event.item.id == playing?.libraryItemId && currentPlayer != null) {
             // Just seek to the track index
             audioPlayerHolder.currentPlayer.value?.seekTo(event.track.index - 1)
               ?: throw IllegalStateException("Current session doesn't have a player")
@@ -377,22 +422,41 @@ class BookPresenter(
         }
 
         is LibraryItemUiEvent.DownloadClick -> {
-          if (libraryItem.isEbookOnly || !canDownload) return@ContentUiState
+          if (!canDownload) return@ContentUiState
           analytics.send(ActionEvent("download", Click))
           libraryViewSettings.showConfirmDownload = !event.doNotShowAgain
 
-          offlineDownloadManager.download(libraryItem)
+          downloads.download(downloadContent)
         }
 
         LibraryItemUiEvent.RemoveDownloadClick -> {
           analytics.send(ActionEvent("delete_download", Click))
 
-          offlineDownloadManager.delete(libraryItem)
+          downloads.delete(downloadContent)
         }
 
         LibraryItemUiEvent.StopDownloadClick -> {
+          // An ebook's single file can't be stopped part way
+          if (libraryItem.isEbookOnly) return@ContentUiState
           analytics.send(ActionEvent("stop_download", Click))
-          offlineDownloadManager.stop(libraryItem)
+          downloads.stop(downloadContent)
+        }
+
+        LibraryItemUiEvent.OpenDownloads -> {
+          analytics.send(ActionEvent("open_downloads", Click))
+          navigator.goTo(DownloadsScreen)
+        }
+
+        LibraryItemUiEvent.ReadClick -> {
+          if (libraryItem.media.ebookFormat == null) return@ContentUiState
+          analytics.send(ActionEvent("read", Click))
+          navigator.goTo(ReaderScreen(libraryItem.id))
+        }
+
+        is LibraryItemUiEvent.ReadAt -> {
+          if (libraryItem.media.ebookFormat == null) return@ContentUiState
+          analytics.send(ActionEvent("read_contents_entry", Click))
+          navigator.goTo(ReaderScreen(libraryItem.id, href = event.href))
         }
 
         is LibraryItemUiEvent.TimeInBookChange -> {
@@ -435,18 +499,19 @@ private fun buildSlots(
   isPlaying: Boolean,
   playbackSpeed: Float,
   mediaProgressState: LoadState<out MediaProgress?>,
-  offlineDownloadState: OfflineDownload?,
+  offlineDownloadState: Download?,
   seriesContentState: LoadState<out List<SeriesWithBooks>>,
   communityInfoState: CommunityInfoState?,
+  ebookContents: List<EbookContentsEntry>,
   showTimeInBook: Boolean,
   showConfirmDownloadDialog: Boolean,
   canDownload: Boolean,
   confirmActionsSetting: Boolean,
   warnOnCellularDownloadSetting: Boolean,
-  hasSession: Boolean,
   isQueued: Boolean,
-  session: Session?,
+  playingItem: PlayingItem?,
   addToPlaylistDialog: AddToPlaylistDialog,
+  listeningDatesEditor: ListeningDatesEditor,
   collapseListenedChapters: Boolean,
   canStreamHls: Boolean,
   willStreamHls: Boolean,
@@ -486,11 +551,18 @@ private fun buildSlots(
             ?: emptyList()
         }
       }
+      // The server sends an empty name for a book nobody narrates
+      .filter { it.isNotBlank() }
 
     this += SplitAttributionSlot(
       leftLabel = { stringResource(Res.string.by_author_line) },
       leftAttributions = authors,
-      rightLabel = { stringResource(Res.string.by_narrator_line) },
+      // An ebook has nobody reading it aloud
+      rightLabel = if (libraryItem.isEbookOnly && narrators.isEmpty()) {
+        null
+      } else {
+        { stringResource(Res.string.by_narrator_line) }
+      },
       rightAttributions = narrators,
       onLeftAttributeClick = { author ->
         LibraryItemUiEvent.AuthorClick(libraryItem, author)
@@ -501,9 +573,41 @@ private fun buildSlots(
     )
 
     mediaProgressState.onLoaded { mediaProgress ->
-      if (mediaProgress != null && mediaProgress.progress > 0f) {
+      if (mediaProgress == null) return@onLoaded
+      val hasAudioAndEbook = libraryItem.media.ebookFormat != null && !libraryItem.isEbookOnly
+      val readingProgress = mediaProgress.ebookProgress ?: 0f
+      if (hasAudioAndEbook && !mediaProgress.isFinished && readingProgress > 0f) {
+        // Listening and reading are separate places in the book, so each gets its own bar
         this += SpacerSlot.xlarge("progress_spacer_before")
-        this += ProgressSlot(isPlaying, playbackSpeed, mediaProgress, libraryItem)
+        if (mediaProgress.progress > 0f || mediaProgress.currentTime > 0f) {
+          this += ProgressSlot(
+            isPlaying = isPlaying,
+            playbackSpeed = playbackSpeed,
+            mediaProgress = mediaProgress,
+            libraryItem = libraryItem,
+            kind = ProgressSlot.Kind.Listening,
+          )
+          this += SpacerSlot.small("progress_spacer_between")
+        }
+        this += ProgressSlot(
+          isPlaying = false,
+          playbackSpeed = 1f,
+          mediaProgress = mediaProgress,
+          libraryItem = libraryItem,
+          chapter = ebookContents.entryAt(readingProgress)?.label,
+          kind = ProgressSlot.Kind.Reading,
+        )
+        this += SpacerSlot.small("progress_spacer_after")
+      } else if (mediaProgress.actualProgress > 0f) {
+        this += SpacerSlot.xlarge("progress_spacer_before")
+        this += ProgressSlot(
+          isPlaying = isPlaying,
+          playbackSpeed = playbackSpeed,
+          mediaProgress = mediaProgress,
+          libraryItem = libraryItem,
+          chapter = ebookContents.entryAt(mediaProgress.actualProgress)?.label,
+          listeningDatesEditor = listeningDatesEditor,
+        )
         this += SpacerSlot.small("progress_spacer_after")
       }
     }
@@ -513,14 +617,14 @@ private fun buildSlots(
       libraryItem = libraryItem,
       offlineDownload = offlineDownloadState,
       mediaProgress = mediaProgressState.dataOrNull,
-      isCurrentSession = session != null,
-      hasSession = hasSession,
+      isCurrentSession = playingItem != null,
       isQueued = isQueued,
       showConfirmDownloadDialogSetting = showConfirmDownloadDialog,
       canDownload = canDownload,
       confirmActionsSetting = confirmActionsSetting,
       warnOnCellularDownloadSetting = warnOnCellularDownloadSetting,
       addToPlaylistDialog = addToPlaylistDialog,
+      listeningDatesEditor = listeningDatesEditor,
       canStreamHls = canStreamHls,
       willStreamHls = willStreamHls,
     )
@@ -568,6 +672,56 @@ private fun buildSlots(
       )
     }
 
+    if (libraryItem.isEbookOnly) {
+      BookDetailsSlot.from(libraryItem.media.metadata)?.let { details ->
+        this += SpacerSlot.medium("book_details_spacer")
+        this += details
+      }
+    }
+
+    // An item with audio lists its chapters instead
+    if (libraryItem.isEbookOnly && ebookContents.isNotEmpty()) {
+      val readTo = mediaProgressState.dataOrNull
+        ?.takeIf { !it.isFinished }
+        ?.actualProgress
+      val current = readTo?.let { ebookContents.entryAt(it) }
+      val currentIndex = current?.let { ebookContents.indexOf(it) } ?: -1
+      // How far through the current entry, measured to where the next one starts
+      val start = current?.fraction
+      val progressInEntry = if (readTo != null && start != null) {
+        val end = ebookContents.drop(currentIndex + 1).firstNotNullOfOrNull { it.fraction } ?: 1f
+        if (end > start) (readTo - start) / (end - start) else 0f
+      } else {
+        0f
+      }
+      this += SpacerSlot.large("ebook_contents_spacer")
+      this += EbookContentsHeaderSlot()
+      // Like listened chapters, the entries read past (bar the first) fold into one row
+      var collapsedCount = 0
+      ebookContents.forEachIndexed { index, entry ->
+        if (collapseListenedChapters && index in 1 until currentIndex) {
+          collapsedCount++
+          return@forEachIndexed
+        }
+        if (collapsedCount > 0 && index == currentIndex) {
+          this += CollapsedChapterSlot(numOfCollapsedChapters = collapsedCount, isRead = true)
+        }
+        this += EbookContentsEntrySlot(
+          entry = entry,
+          index = index,
+          isFirst = index == 0,
+          isLast = index == ebookContents.lastIndex,
+          state = when {
+            mediaProgressState.dataOrNull?.isFinished == true -> EbookContentsEntrySlot.State.Read
+            index == currentIndex -> EbookContentsEntrySlot.State.Current
+            index < currentIndex -> EbookContentsEntrySlot.State.Read
+            else -> EbookContentsEntrySlot.State.Unread
+          },
+          progressInEntry = if (index == currentIndex) progressInEntry else 0f,
+        )
+      }
+    }
+
     if (libraryItem.media.chapters.isNotEmpty()) {
       this += SpacerSlot.large("chapters_spacer")
       this += ChapterHeaderSlot(
@@ -604,6 +758,8 @@ private fun buildSlots(
             showTimeInBook = showTimeInBook,
             mediaProgress = mediaProgressState.dataOrNull,
             isValid = invalidChapterIds?.contains(chapter.id) != true,
+            isFirst = index == 0,
+            isLast = index == libraryItem.media.chapters.lastIndex,
           )
         }
       }
@@ -613,12 +769,14 @@ private fun buildSlots(
         showTimeInBook = showTimeInBook,
         isAudioTracks = true,
       )
-      libraryItem.media.tracks.forEach { track ->
+      libraryItem.media.tracks.forEachIndexed { index, track ->
         this += AudioTrackSlot(
           libraryItem = libraryItem,
           track = track,
           showTimeInBook = showTimeInBook,
           mediaProgress = mediaProgressState.dataOrNull,
+          isFirst = index == 0,
+          isLast = index == libraryItem.media.tracks.lastIndex,
         )
       }
     }

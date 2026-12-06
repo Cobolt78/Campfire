@@ -56,7 +56,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.campfire.audioplayer.offline.asWidgetStatus
 import app.campfire.common.compose.CampfireWindowInsets
 import app.campfire.common.compose.OverlappedNavigationBarInsets
 import app.campfire.common.compose.icons.CampfireIcons
@@ -78,6 +77,7 @@ import app.campfire.core.di.UserScope
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.Series
 import app.campfire.core.offline.OfflineStatus
+import app.campfire.offline.statusOf
 import com.slack.circuit.codegen.annotations.CircuitInject
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -203,7 +203,7 @@ fun ContinueSeries(
               ) { item ->
                 ContinueSeriesGridCard(
                   item = item,
-                  offlineStatus = state.offlineStates[item.nextUpBook.id].asWidgetStatus(),
+                  offlineStatus = state.offlineStates.statusOf(item.nextUpBook.id),
                   onBookClick = { state.eventSink(ContinueSeriesUiEvent.OpenBook(it)) },
                 )
               }
@@ -225,7 +225,7 @@ fun ContinueSeries(
               ) { item ->
                 ContinueSeriesCard(
                   item = item,
-                  offlineStatus = state.offlineStates[item.nextUpBook.id].asWidgetStatus(),
+                  offlineStatus = state.offlineStates.statusOf(item.nextUpBook.id),
                   onSeriesClick = { state.eventSink(ContinueSeriesUiEvent.OpenSeries(it)) },
                   onBookClick = { state.eventSink(ContinueSeriesUiEvent.OpenBook(it)) },
                 )

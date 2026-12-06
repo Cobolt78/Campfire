@@ -3,8 +3,6 @@
 
 package app.campfire.audioplayer.impl.offline
 
-import app.campfire.audioplayer.offline.OfflineDownload
-import app.campfire.audioplayer.offline.OfflineDownloadManager
 import app.campfire.core.di.AppScope
 import app.campfire.core.logging.bark
 import app.campfire.core.model.LibraryItem
@@ -16,13 +14,15 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 
 @SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class)
 @Inject
 class IosOfflineDownloadManager : OfflineDownloadManager {
+  // Nothing is downloaded, rather than never knowing, so downloaded ebooks still keep their covers
   override fun observeAll(): Flow<List<OfflineDownload>> {
-    return emptyFlow()
+    return flowOf(emptyList())
   }
 
   override fun observeForItem(item: LibraryItem): Flow<OfflineDownload> {

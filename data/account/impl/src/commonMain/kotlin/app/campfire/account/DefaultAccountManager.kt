@@ -122,8 +122,9 @@ class DefaultAccountManager(
   }
 
   override suspend fun switchAccount(user: User) = withContext(accountManagerCoroutineContext) {
-    // If we are switching to the current account, just ignore the action
-    if (user.id == deviceSettings.currentUserId) return@withContext
+    // If we are switching to the account that's already signed in, just ignore the action. The
+    // stored current user doesn't answer that: it also names an account waiting to sign in again.
+    if (user.id == userSessionManager.current.userId) return@withContext
 
     // Validate that we have a stored token for this user
     checkNotNull(tokenStorage.get(user.id)) { "There is no account for ${user.name}" }
@@ -137,10 +138,11 @@ class DefaultAccountManager(
   override suspend fun logout(server: Server) = withContext(accountManagerCoroutineContext) {
     val isCurrent = deviceSettings.currentUserId == server.user.id
     if (isCurrent) {
-      // Change the session over to a new one
-      changeSession {
-        // Pre-emptively switch the account over as deleting it would create a less
-        // then ideal experience for users
+      // Delete the account between tearing down its session and publishing the next one. While
+      // it's being deleted the UI sits in the loading state, so nothing is on screen to watch its
+      // data disappear, and whatever the next session shows (Welcome restores kept accounts as
+      // soon as it appears) never sees an account that is only half gone.
+      changeSession(beforeCreate = { removeAccount(server) }) {
         val remainingAccounts = serverRepository.getAllServers()
           .filter { it.user.id != server.user.id }
 
@@ -148,12 +150,21 @@ class DefaultAccountManager(
           // No more account put app into logged out state
           UserSession.LoggedOut
         } else {
-          val newAccount = remainingAccounts.first()
-          UserSession.LoggedIn(newAccount.user)
+          // Only an account that still has its token can be signed in. One that lost it (it was
+          // invalidated earlier) has to sign in again, or it would sit signed in with no token.
+          val newAccount = remainingAccounts.firstOrNull { account ->
+            tokenStorage.get(account.user.id) != null
+          }
+          newAccount?.let { UserSession.LoggedIn(it.user) }
+            ?: UserSession.NeedsAuthentication(remainingAccounts.first())
         }
       }
+    } else {
+      removeAccount(server)
     }
+  }
 
+  private suspend fun removeAccount(server: Server) {
     // Delete the accounts token / data
     tokenStorage.remove(server.user.id)
     credentialStorage.remove(server.user.id)
@@ -192,7 +203,17 @@ class DefaultAccountManager(
   override fun observeExtraHeaders(userId: UserId): Flow<Map<String, String>> =
     extraHeaderStorage.observe(userId)
 
-  private suspend inline fun changeSession(block: suspend () -> UserSession) {
+  private suspend inline fun changeSession(block: suspend () -> UserSession) =
+    changeSession(beforeCreate = {}, block = block)
+
+  /**
+   * Switches to the session [block] picks. [beforeCreate] runs once the current session's graph is
+   * gone and before the next one exists, for work neither session should witness.
+   */
+  private suspend inline fun changeSession(
+    beforeCreate: suspend () -> Unit,
+    block: suspend () -> UserSession,
+  ) {
     // Force the UI into a loading state, making sure to pull all usages of the current graph
     // out of composition.
     userSessionManager.current = UserSession.Loading
@@ -202,10 +223,17 @@ class DefaultAccountManager(
 
     // Re-create the UserScope/UserComponent
     userGraphManager.destroy()
+    beforeCreate()
     userGraphManager.create(newSession)
 
     // Update persisted settings and observers
-    deviceSettings.currentUserId = newSession.userId
+    // An account waiting to sign in again stays the current one, so the next launch asks for
+    // that sign-in instead of starting over from the welcome screen.
+    deviceSettings.currentUserId = when (newSession) {
+      is UserSession.LoggedIn -> newSession.user.id
+      is UserSession.NeedsAuthentication -> newSession.server.user.id
+      UserSession.LoggedOut, UserSession.Loading -> null
+    }
     userSessionManager.current = newSession
   }
   override suspend fun saveCredentials(userId: UserId, credentials: UserCredentials) {

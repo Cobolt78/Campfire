@@ -9,389 +9,271 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.rounded.Close
-import app.campfire.common.compose.icons.rounded.Login
-import app.campfire.common.compose.icons.rounded.NewReleases
 import app.campfire.common.compose.theme.PaytoneOneFontFamily
 import app.campfire.common.compose.widgets.IconButtonTooltip
 import app.campfire.core.di.AppScope
 import app.campfire.core.extensions.asReadableBytes
-import app.campfire.settings.api.AppStateSettings
 import app.campfire.updates.source.AppUpdate
-import app.campfire.updates.source.AppUpdateProgress
-import app.campfire.updates.source.AppUpdateSource
-import com.slack.circuit.overlay.LocalOverlayHost
-import com.slack.circuit.overlay.OverlayHost
-import com.slack.circuitx.overlays.BottomSheetOverlay
+import campfire.infra.updates.impl.generated.resources.Res
+import campfire.infra.updates.impl.generated.resources.update_action_dismiss
+import campfire.infra.updates.impl.generated.resources.update_action_install
+import campfire.infra.updates.impl.generated.resources.update_action_reinstall
+import campfire.infra.updates.impl.generated.resources.update_action_retry
+import campfire.infra.updates.impl.generated.resources.update_action_switch
+import campfire.infra.updates.impl.generated.resources.update_action_update
+import campfire.infra.updates.impl.generated.resources.update_card_available
+import campfire.infra.updates.impl.generated.resources.update_card_channel_ended
+import campfire.infra.updates.impl.generated.resources.update_card_downloading
+import campfire.infra.updates.impl.generated.resources.update_card_failed
+import campfire.infra.updates.impl.generated.resources.update_card_installing
+import campfire.infra.updates.impl.generated.resources.update_card_pull_request
+import campfire.infra.updates.impl.generated.resources.update_card_ready
+import campfire.infra.updates.impl.generated.resources.update_card_reinstall
+import campfire.infra.updates.impl.generated.resources.update_card_switch_to_main
+import campfire.infra.updates.impl.generated.resources.update_card_version
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.stringResource
 
 @ContributesBinding(AppScope::class)
 @Inject
 class AppUpdateWidgetImpl(
-  private val appUpdateSource: AppUpdateSource,
-  private val appStateSettings: AppStateSettings,
+  private val appUpdates: AppUpdates,
 ) : AppUpdateWidget {
 
   @Composable
-  override fun Content(modifier: Modifier) {
-    if (!appUpdateSource.isSupported) return
+  override fun Content(
+    onClick: () -> Unit,
+    modifier: Modifier,
+  ) {
+    if (!appUpdates.isSupported) return
 
-    val scope = rememberCoroutineScope()
-    val overlayHost = LocalOverlayHost.current
+    val visibleUpdate by appUpdates.undismissedUpdate.collectAsState()
+    var showInstallSheet by remember { mutableStateOf(false) }
 
-    var invalidator by remember { mutableIntStateOf(0) }
-    LaunchedEffect(appUpdateSource) {
-      appUpdateSource.changes().collect { invalidator++ }
-    }
-
-    var state by remember { mutableStateOf<AppUpdateState?>(null) }
-    LaunchedEffect(invalidator) {
-      val isSignedIn = appUpdateSource.isSignedIn()
-      state = AppUpdateState(
-        isSignedIn = isSignedIn,
-        appUpdate = if (isSignedIn) appUpdateSource.getAvailableUpdate() else null,
-      )
-    }
-    val signInDismissed by appStateSettings.observeAppUpdateSignInDismissed().collectAsState()
-    val dismissedVersionCode by appStateSettings.observeAppUpdateDismissedVersionCode().collectAsState()
-
-    val currentState = state
-    val availableUpdate = currentState?.appUpdate?.takeIf { it.versionCode != dismissedVersionCode }
-    val mode = when {
-      availableUpdate != null -> WidgetMode.UpdateAvailable(availableUpdate)
-      currentState?.isSignedIn == false && !signInDismissed -> WidgetMode.SignIn
-      else -> null
-    }
-
-    // Retain the last visible mode so the exit animation renders the same card
+    // Retain the last visible update so the exit animation renders the same card
     // that was on screen when the widget was dismissed or invalidated.
-    var lastMode by remember { mutableStateOf<WidgetMode?>(null) }
-    if (mode != null && mode != lastMode) {
-      lastMode = mode
+    var lastUpdate by remember { mutableStateOf<AppUpdate?>(null) }
+    if (visibleUpdate != null && visibleUpdate != lastUpdate) {
+      lastUpdate = visibleUpdate
     }
 
     AnimatedVisibility(
-      visible = mode != null,
+      visible = visibleUpdate != null,
       enter = slideInHorizontally { -it } + fadeIn(),
       exit = slideOutHorizontally { -it } +
         shrinkVertically(shrinkTowards = Alignment.CenterVertically) { 0 } +
         fadeOut(),
       modifier = modifier,
     ) {
-      when (val m = mode ?: lastMode) {
-        is WidgetMode.UpdateAvailable -> AppUpdateWidgetCard(
-          title = "Update available",
-          subtitle = m.update.versionName,
-          icon = CampfireIcons.Rounded.NewReleases,
-          onClick = {
-            scope.launch {
-              overlayHost.showAppUpdateSheet(m.update)
-              invalidator++
-            }
-          },
-          onDismiss = {
-            appStateSettings.appUpdateDismissedVersionCode = m.update.versionCode
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        )
-
-        WidgetMode.SignIn, null -> AppUpdateWidgetCard(
-          title = "App updates",
-          subtitle = "Sign in to enable",
-          icon = CampfireIcons.Rounded.Login,
-          onClick = {
-            scope.launch {
-              appUpdateSource.signIn()
-              invalidator++
-            }
-          },
-          onDismiss = {
-            appStateSettings.appUpdateSignInDismissed = true
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        )
-      }
+      val update = visibleUpdate ?: lastUpdate ?: return@AnimatedVisibility
+      AppUpdateCard(
+        update = update,
+        // A pull request build is short-lived, so its card says which one it is
+        pullRequest = (appUpdates.channel?.let(ReleaseChannel::parse) as? ReleaseChannel.PullRequest)?.number,
+        onClick = onClick,
+        onInstall = { showInstallSheet = true },
+        onDismiss = { appUpdates.dismiss(update) }.takeIf { update.status.isDismissable },
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(top = 8.dp),
+      )
     }
-  }
 
-  @Composable
-  override fun UpdateCard(
-    update: AppUpdate,
-    modifier: Modifier,
-    onDismiss: (() -> Unit)?,
-  ) {
-    val scope = rememberCoroutineScope()
-    val overlayHost = LocalOverlayHost.current
-    AppUpdateWidgetCard(
-      title = "Update available",
-      subtitle = "${update.versionName} • Tap to view & install",
-      icon = CampfireIcons.Rounded.NewReleases,
-      onClick = {
-        scope.launch {
-          overlayHost.showAppUpdateSheet(update)
-        }
-      },
-      onDismiss = onDismiss,
-      modifier = modifier.fillMaxWidth(),
-    )
-  }
-
-  private suspend fun OverlayHost.showAppUpdateSheet(appUpdate: AppUpdate) {
-    show(
-      BottomSheetOverlay<AppUpdate, Unit>(
-        model = appUpdate,
-        sheetShape = RoundedCornerShape(
-          topStart = 32.dp,
-          topEnd = 32.dp,
-        ),
-        onDismiss = { },
-        skipPartiallyExpandedState = true,
-      ) { update, _ ->
-        AppUpdateSheetContent(update)
-      },
-    )
-  }
-
-  @Composable
-  private fun AppUpdateSheetContent(
-    appUpdate: AppUpdate,
-    modifier: Modifier = Modifier,
-  ) {
-    val scope = rememberCoroutineScope()
-    var updateProgress by remember { mutableStateOf<AppUpdateProgress?>(null) }
-
-    Column(
-      modifier = modifier
-        .fillMaxWidth()
-        .padding(horizontal = 24.dp)
-        .navigationBarsPadding(),
-    ) {
-      Text(
-        text = "Update available",
-        style = MaterialTheme.typography.headlineSmall,
-        fontFamily = PaytoneOneFontFamily,
+    if (showInstallSheet) {
+      appUpdates.installSheet.Content(
+        onDismiss = {
+          showInstallSheet = false
+          appUpdates.refresh()
+        },
       )
-
-      Text(
-        text = "${appUpdate.versionName} (${appUpdate.versionCode})",
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-
-      val releaseNotes = appUpdate.releaseNotes?.trim()
-      if (!releaseNotes.isNullOrBlank()) {
-        Spacer(Modifier.height(16.dp))
-        Text(
-          text = releaseNotes,
-          style = MaterialTheme.typography.bodyMedium,
-          modifier = Modifier
-            .weight(1f, fill = false)
-            .verticalScroll(rememberScrollState()),
-        )
-      }
-
-      Spacer(Modifier.height(24.dp))
-
-      val progress = updateProgress
-      when (progress?.status) {
-        null,
-        AppUpdateProgress.Status.Downloaded,
-        AppUpdateProgress.Status.Failed,
-        AppUpdateProgress.Status.Canceled,
-        -> {
-          if (progress != null) {
-            if (progress.status == AppUpdateProgress.Status.Downloaded) {
-              LinearProgressIndicator(
-                progress = { 1f },
-                modifier = Modifier.fillMaxWidth(),
-              )
-              Spacer(Modifier.height(8.dp))
-            }
-            Text(
-              text = progress.statusText,
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.Medium,
-            )
-            Spacer(Modifier.height(8.dp))
-          }
-          Button(
-            onClick = {
-              scope.launch {
-                appUpdateSource.installUpdate()
-                  .collect { updateProgress = it }
-              }
-            },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            val buttonLabel = when (progress?.status) {
-              AppUpdateProgress.Status.Downloaded -> "Install"
-              AppUpdateProgress.Status.Failed, AppUpdateProgress.Status.Canceled -> "Try again"
-              else -> "Update now"
-            }
-            Text(buttonLabel)
-          }
-          Spacer(Modifier.height(8.dp))
-          Text(
-            text = "Campfire will close briefly while Android installs the update.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-
-        AppUpdateProgress.Status.Pending,
-        AppUpdateProgress.Status.Downloading,
-        -> {
-          if (progress.status == AppUpdateProgress.Status.Pending) {
-            LinearProgressIndicator(
-              modifier = Modifier.fillMaxWidth(),
-            )
-          } else {
-            LinearProgressIndicator(
-              progress = { progress.progress },
-              modifier = Modifier.fillMaxWidth(),
-            )
-          }
-          Spacer(Modifier.height(8.dp))
-          Text(
-            text = progress.statusText,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-          )
-        }
-      }
-
-      Spacer(Modifier.height(16.dp))
     }
   }
 }
 
-private sealed interface WidgetMode {
-  data object SignIn : WidgetMode
-  data class UpdateAvailable(val update: AppUpdate) : WidgetMode
-}
-
+/**
+ * The drawer's update card: a small version of the App updates pane's hero, saying where the
+ * update stands, with its one action, or its progress while it downloads and installs.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AppUpdateWidgetCard(
-  title: String,
-  subtitle: String,
-  icon: ImageVector,
+internal fun AppUpdateCard(
+  update: AppUpdate,
   onClick: () -> Unit,
+  onInstall: () -> Unit,
   modifier: Modifier = Modifier,
+  pullRequest: Int? = null,
   onDismiss: (() -> Unit)? = null,
 ) {
   Card(
     modifier = modifier,
     colors = CardDefaults.cardColors(
-      containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-      contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+      containerColor = MaterialTheme.colorScheme.primaryContainer,
+      contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
     ),
     shape = MaterialTheme.shapes.large,
     onClick = onClick,
   ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-      Box(
-        modifier = Modifier
-          .padding(16.dp),
-        contentAlignment = Alignment.Center,
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Icon(
-          icon,
-          contentDescription = null,
-          modifier = Modifier.size(24.dp),
+        Box(
+          Modifier
+            .size(8.dp)
+            .background(
+              color = if (update.status == AppUpdate.Status.Failed) {
+                MaterialTheme.colorScheme.error
+              } else {
+                MaterialTheme.colorScheme.primary
+              },
+              shape = CircleShape,
+            ),
         )
-      }
-
-      Column(
-        modifier = Modifier.weight(1f),
-      ) {
         Text(
-          text = title,
-          style = MaterialTheme.typography.titleMedium,
+          text = update.status.kicker()
+            .let { kicker ->
+              pullRequest?.let { stringResource(Res.string.update_card_pull_request, it, kicker) } ?: kicker
+            }
+            .uppercase(),
+          style = MaterialTheme.typography.labelMedium,
           fontWeight = FontWeight.SemiBold,
+          letterSpacing = 1.sp,
+          modifier = Modifier.weight(1f),
         )
-
-        Text(
-          text = subtitle,
-          style = MaterialTheme.typography.labelMediumEmphasized,
-        )
-      }
-
-      if (onDismiss != null) {
-        val dismissLabel = "Dismiss"
-        IconButtonTooltip(text = dismissLabel) {
-          IconButton(
-            onClick = onDismiss,
-          ) {
-            Icon(
-              CampfireIcons.Rounded.Close,
-              contentDescription = dismissLabel,
-            )
+        if (onDismiss != null) {
+          // Kept to the kicker's height, so the close button doesn't push the content down
+          Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            val dismissLabel = stringResource(Res.string.update_action_dismiss)
+            IconButtonTooltip(text = dismissLabel) {
+              IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                  .offset(x = 6.dp)
+                  .requiredSize(36.dp),
+              ) {
+                Icon(
+                  CampfireIcons.Rounded.Close,
+                  contentDescription = dismissLabel,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
           }
         }
       }
 
-      Spacer(Modifier.size(8.dp))
+      Text(
+        text = stringResource(Res.string.update_card_version, update.versionName),
+        style = MaterialTheme.typography.titleLarge,
+        fontFamily = PaytoneOneFontFamily,
+        modifier = Modifier.padding(top = 4.dp),
+      )
+
+      val headline = if (update.status == AppUpdate.Status.ChannelEnded) {
+        stringResource(Res.string.update_card_switch_to_main)
+      } else {
+        update.headline
+      }
+      if (headline != null) {
+        Text(
+          text = headline,
+          style = MaterialTheme.typography.bodyMedium,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      Spacer(Modifier.size(10.dp))
+
+      when (val status = update.status) {
+        is AppUpdate.Status.Downloading -> LinearWavyProgressIndicator(
+          progress = { status.progress },
+          modifier = Modifier.fillMaxWidth(),
+          trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        )
+
+        AppUpdate.Status.Installing -> LinearWavyProgressIndicator(
+          modifier = Modifier.fillMaxWidth(),
+          trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        )
+
+        else -> Row(
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = update.sizeBytes?.asReadableBytes().orEmpty(),
+            style = MaterialTheme.typography.labelMedium,
+            color = LocalContentColor.current.copy(alpha = 0.8f),
+            modifier = Modifier.weight(1f),
+          )
+          Button(
+            onClick = onInstall,
+          ) {
+            Text(update.status.action())
+          }
+        }
+      }
     }
   }
 }
 
-private val AppUpdateProgress.statusText: String
-  get() = when (status) {
-    AppUpdateProgress.Status.Pending -> "Download queued…"
-    AppUpdateProgress.Status.Downloading ->
-      "Downloading ${bytes.asReadableBytes()} of ${totalBytes.asReadableBytes()}"
-    AppUpdateProgress.Status.Downloaded -> "Download completed!"
-    AppUpdateProgress.Status.Failed -> "Update failed!"
-    AppUpdateProgress.Status.Canceled -> "Update canceled"
-  }
+@Composable
+private fun AppUpdate.Status.kicker(): String = when (this) {
+  AppUpdate.Status.Available -> stringResource(Res.string.update_card_available)
+  AppUpdate.Status.ChannelEnded -> stringResource(Res.string.update_card_channel_ended)
+  AppUpdate.Status.ReinstallRequired -> stringResource(Res.string.update_card_reinstall)
+  is AppUpdate.Status.Downloading -> stringResource(Res.string.update_card_downloading, (progress * 100).toInt())
+  AppUpdate.Status.ReadyToInstall -> stringResource(Res.string.update_card_ready)
+  AppUpdate.Status.Installing -> stringResource(Res.string.update_card_installing)
+  AppUpdate.Status.Failed -> stringResource(Res.string.update_card_failed)
+}
 
-data class AppUpdateState(
-  val isSignedIn: Boolean = false,
-  val appUpdate: AppUpdate? = null,
-)
+@Composable
+private fun AppUpdate.Status.action(): String = when (this) {
+  AppUpdate.Status.ChannelEnded -> stringResource(Res.string.update_action_switch)
+  AppUpdate.Status.ReinstallRequired -> stringResource(Res.string.update_action_reinstall)
+  AppUpdate.Status.ReadyToInstall -> stringResource(Res.string.update_action_install)
+  AppUpdate.Status.Failed -> stringResource(Res.string.update_action_retry)
+  else -> stringResource(Res.string.update_action_update)
+}

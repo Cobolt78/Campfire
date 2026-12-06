@@ -18,15 +18,17 @@ import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.ContentSelected
 import app.campfire.analytics.events.ContentType
 import app.campfire.audioplayer.PlaybackController
-import app.campfire.audioplayer.history.PlaybackHistoryRepository
-import app.campfire.audioplayer.offline.OfflineDownload
-import app.campfire.audioplayer.offline.OfflineDownloadManager
+import app.campfire.audioplayer.history.PlaybackHistoryRecorder
+import app.campfire.audioplayer.history.recordFinished
 import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.di.UserScope
 import app.campfire.core.di.qualifier.ForScope
 import app.campfire.core.model.Playlist
 import app.campfire.libraries.api.screen.LibraryItemScreen
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.Downloads
+import app.campfire.offline.observeByItem
 import app.campfire.playlists.api.PlaylistsRepository
 import app.campfire.playlists.api.screen.PlaylistDetailScreen
 import app.campfire.sessions.api.SessionQueue
@@ -53,11 +55,11 @@ class PlaylistDetailPresenter(
   private val playbackController: PlaybackController,
   private val sessionsRepository: SessionsRepository,
   private val sessionQueue: SessionQueue,
-  private val downloadManager: OfflineDownloadManager,
+  private val downloads: Downloads,
   private val userRepository: UserRepository,
   private val libraryViewSettings: LibraryViewSettings,
   private val mediaProgressRepository: MediaProgressRepository,
-  private val playbackHistoryRepository: PlaybackHistoryRepository,
+  private val playbackHistoryRecorder: PlaybackHistoryRecorder,
   @ForScope(UserScope::class) private val userScopeHolder: CoroutineScopeHolder,
 ) : Presenter<PlaylistDetailUiState> {
 
@@ -65,22 +67,13 @@ class PlaylistDetailPresenter(
   override fun present(): PlaylistDetailUiState {
     val scope = rememberCoroutineScope()
 
-    val session by remember {
-      sessionsRepository.observeCurrentSession()
+    // Only which item is playing: the session itself changes with every saved position
+    val playingItem by remember {
+      sessionsRepository.observePlayingItem()
     }.collectAsState(null)
 
     val offlineStates by remember {
-      downloadManager.observeAll()
-        .map { list ->
-          val map = mutableMapOf<String, OfflineDownload>()
-          for (item in list) {
-            map[item.libraryItemId] = item
-            if (item.episodeId != null) {
-              map["${item.libraryItemId}:${item.episodeId}"] = item
-            }
-          }
-          map
-        }
+      downloads.observeByItem()
     }.collectAsState(emptyMap())
 
     val progressStates by remember {
@@ -147,7 +140,7 @@ class PlaylistDetailPresenter(
     return PlaylistDetailUiState(
       name = playlistName,
       description = playlistDescription,
-      currentSession = session,
+      playingItem = playingItem,
       showConfirmDownloadDialog = showConfirmDownloadDialog,
       canDownload = currentUser.canDownload,
       playlistState = playlistContentState,
@@ -225,6 +218,8 @@ class PlaylistDetailPresenter(
             playbackController.startSession(
               itemId = firstItem.libraryItem.id,
               episodeId = firstItem.episodeId,
+              // The playlist replaces the queue, so what was playing doesn't stay in it
+              requeueCurrent = false,
             )
             if (queueItems.isNotEmpty()) {
               sessionQueue.clear()
@@ -240,26 +235,28 @@ class PlaylistDetailPresenter(
           if (!currentUser.canDownload) return@PlaylistDetailUiState
           analytics.send(ActionEvent("playlist", "download"))
           libraryViewSettings.showConfirmDownload = !event.doNotShowAgain
-          // Offline downloads are item-scoped, not episode-scoped; de-dupe podcast
-          // entries that share a library item.
-          val uniqueLibraryItems = playlistItems
-            .map { it.libraryItem }
-            .distinctBy { it.id }
-          downloadManager.downloadAll(uniqueLibraryItems)
+          downloads.download(
+            playlistItems
+              .map { item ->
+                item.episodeId?.let { DownloadContent.Episode(item.libraryItemId, it) }
+                  ?: DownloadContent.Audiobook(item.libraryItemId)
+              }
+              .distinct(),
+          )
         }
 
         is PlaylistDetailUiEvent.DownloadItems -> {
           if (!currentUser.canDownload) return@PlaylistDetailUiState
           analytics.send(ActionEvent("playlist", "download"))
-          val distinctItems = event.items.distinctBy { it.key }
-          distinctItems.forEach { item ->
-            val episode = item.episode
-            if (episode != null) {
-              downloadManager.downloadEpisode(item.libraryItem, episode)
-            } else {
-              downloadManager.download(item.libraryItem)
-            }
-          }
+          downloads.download(
+            event.items
+              .distinctBy { it.key }
+              .map { item ->
+                item.episodeId?.let { DownloadContent.Episode(item.libraryItemId, it) }
+                  ?: DownloadContent.Audiobook(item.libraryItemId)
+              }
+              .distinct(),
+          )
         }
 
         is PlaylistDetailUiEvent.SortPlaylist -> {
@@ -287,21 +284,26 @@ class PlaylistDetailPresenter(
 
           // Stop playback when the current item is one being finished, as marking a single
           // item finished does, so the session can't write its progress back over it
-          val currentSession = session
-          if (
-            currentSession != null &&
-            MediaProgressKey(currentSession.libraryItem.id, currentSession.episodeId) in unfinishedKeys
-          ) {
+          val playing = playingItem
+          if (playing != null && MediaProgressKey(playing.libraryItemId, playing.episodeId) in unfinishedKeys) {
             playbackController.stopSession(
-              itemId = currentSession.libraryItem.id,
-              episodeId = currentSession.episodeId,
+              itemId = playing.libraryItemId,
+              episodeId = playing.episodeId,
             )
           }
 
+          // The same item can appear more than once; record its finish once
+          val finishing = unfinishedKeys.mapNotNull { key -> playlistItems.firstOrNull { it.progressKey == key } }
           launchProgressUpdate(onComplete = { isUpdatingProgress = false }) {
             unfinishedKeys.forEach { sessionsRepository.markDeleted(it.libraryItemId, it.episodeId) }
             mediaProgressRepository.markAllFinished(unfinishedKeys)
-            unfinishedKeys.forEach { playbackHistoryRepository.clear(it.libraryItemId, it.episodeId) }
+            finishing.forEach { item ->
+              playbackHistoryRecorder.recordFinished(
+                libraryItemId = item.libraryItemId,
+                duration = item.episode?.duration ?: item.libraryItem.media.duration,
+                episodeId = item.episodeId,
+              )
+            }
           }
         }
 

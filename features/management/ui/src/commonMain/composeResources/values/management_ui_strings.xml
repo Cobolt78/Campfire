@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="editor_title">Edit details</string>
+  <string name="editor_subtitle">%1$s · %2$s</string>
+  <string name="action_close_editor">Close editor</string>
+  <string name="action_save">Save</string>
+  <string name="action_discard">Discard</string>
+  <string name="action_save_close">Save &amp; close</string>
+  <string name="shortcut_save">save</string>
+  <string name="shortcut_close">close</string>
+  <string name="shortcut_browse">browse</string>
+  <string name="shortcut_toggle">toggle</string>
+  <string name="shortcut_apply">apply to form</string>
+  <string name="match_review_empty">Pick a result to compare it with the book</string>
+  <string name="review_column_field">Field</string>
+  <string name="review_column_current">Current</string>
+  <string name="review_column_new">From %1$s</string>
+  <string name="review_value_none">None</string>
+  <string name="cd_editor_sections">Parts of the editor</string>
+  <plurals name="editor_changes">
+    <item quantity="one">%1$d change</item>
+    <item quantity="other">%1$d changes</item>
+  </plurals>
+
+  <string name="label_title">Title</string>
+  <string name="label_subtitle">Subtitle</string>
+  <string name="placeholder_optional">Optional</string>
+  <string name="label_description">Description</string>
+  <string name="label_publisher">Publisher</string>
+  <string name="label_published_year">Year</string>
+  <string name="label_language">Language</string>
+  <string name="label_isbn">ISBN</string>
+  <string name="label_asin">ASIN</string>
+  <string name="label_explicit">Explicit</string>
+  <string name="label_abridged">Abridged</string>
+  <string name="cd_changed">Changed</string>
+  <string name="label_authors">Authors</string>
+  <string name="label_narrators">Narrators</string>
+  <string name="label_series_name">Series</string>
+  <string name="label_series_sequence">Number</string>
+  <string name="label_genres">Genres</string>
+  <string name="label_tags">Tags</string>
+  <string name="action_add_series">Add series</string>
+  <string name="cd_remove_series">Remove series</string>
+  <string name="cd_remove">Remove</string>
+  <string name="suggestion_add">Add “%1$s”</string>
+
+  <string name="section_people">People</string>
+  <string name="section_series">Series</string>
+  <string name="section_publishing">Publishing</string>
+  <string name="section_classification">Genres and tags</string>
+  <string name="section_identifiers">Identifiers</string>
+
+  <string name="error_title_required">A book needs a title</string>
+  <string name="error_year_invalid">Use four digits, like 2019</string>
+  <string name="error_series_name_missing">Name the series, or remove it</string>
+  <string name="error_series_duplicate">This series is already listed</string>
+  <string name="warning_explicit_hidden">Your account can't see explicit books, so you won't see this one once it's saved</string>
+  <string name="editor_footer">Changes are saved to the book on your server and kept when it's rescanned. A detail you clear can come back with a scan if the book's files have it.</string>
+
+  <string name="banner_cant_edit">Your account isn't allowed to change items. Ask your server's admin.</string>
+  <string name="banner_behind_server">This book was changed on your server while you were editing it</string>
+  <string name="action_reload">Reload</string>
+  <string name="action_keep_mine">Keep mine</string>
+
+  <string name="dialog_discard_title">Discard your changes?</string>
+  <string name="dialog_discard_message">Your changes to this book's details won't be saved.</string>
+  <string name="dialog_discard_confirm">Discard</string>
+  <string name="dialog_discard_cancel">Keep editing</string>
+
+  <string name="editor_load_failed">Couldn't load this book's details</string>
+  <string name="action_retry">Try again</string>
+  <string name="editor_save_not_allowed">Your account isn't allowed to change this. Ask your server's admin.</string>
+  <string name="editor_save_failed">Couldn't save. Check your connection and try again.</string>
+  <string name="editor_saved">Saved the details of %1$s</string>
+  <string name="editor_already_saved">Your server already had these details</string>
+  <string name="action_undo">Undo</string>
+  <string name="editor_undone">Put the details of %1$s back</string>
+  <string name="editor_undo_failed">Couldn't undo. Check your connection and try again.</string>
+  <string name="tab_details">Details</string>
+  <string name="tab_match">Match</string>
+  <string name="tab_cover">Cover</string>
+  <string name="cover_current">Current cover</string>
+  <string name="cover_none">No cover yet</string>
+  <string name="cover_low_resolution">Low resolution</string>
+  <string name="cover_mode_search">Search</string>
+  <string name="cover_mode_address">From an address</string>
+  <string name="cover_mode_files">Book files</string>
+  <string name="cover_mode_files_count">Book files · %1$d</string>
+  <string name="cover_remove">Remove cover</string>
+  <string name="cover_upload_needed">Searching for covers, or using one from an address, takes the upload permission</string>
+  <string name="cover_source_best">Best results</string>
+  <string name="cover_title">Title</string>
+  <string name="cover_results_none">None found</string>
+  <string name="cover_results_failed">Couldn't search</string>
+  <string name="cover_size_square">%1$d²</string>
+  <string name="cd_cover_result">Cover %1$d from %2$s</string>
+  <string name="cover_address_label">Image address</string>
+  <string name="cover_address_hint">Your server downloads the image when you save.</string>
+  <string name="cover_address_preview">Preview</string>
+  <string name="cover_files_failed">Couldn't list the book's files. Check your connection and try again.</string>
+  <string name="cover_files_retry">Try again</string>
+  <string name="cover_files_none">There are no images in the book's folder</string>
+  <string name="cover_file_chosen">Chosen</string>
+  <string name="cover_file_in_use">In use</string>
+  <string name="cover_file_use">Use</string>
+  <string name="cover_preview_count">Cover %1$d of %2$d</string>
+  <string name="cover_preview_single">New cover</string>
+  <string name="cd_previous_cover">Previous cover</string>
+  <string name="cd_next_cover">Next cover</string>
+  <string name="cover_preview_cancel">Cancel</string>
+  <string name="cover_preview_use">Use this cover</string>
+
+  <string name="match_source">Source</string>
+  <string name="match_title">Title or ASIN</string>
+  <string name="match_author">Author</string>
+  <string name="action_search">Search</string>
+  <plurals name="match_results">
+    <item quantity="one">%1$d result</item>
+    <item quantity="other">%1$d results</item>
+  </plurals>
+  <string name="match_book_length">Your book is %1$s</string>
+  <string name="match_same_length">Same length</string>
+  <string name="match_confidence">%1$d% match</string>
+  <string name="match_same_asin">Same ASIN</string>
+  <string name="match_empty">Nothing found on %1$s. Try another source, or fewer words.</string>
+  <string name="match_failed">Couldn't search %1$s. Try again in a moment.</string>
+  <string name="match_sources_failed">Couldn't load the sources to search. Check your connection.</string>
+  <string name="cd_match_cover">Cover of %1$s</string>
+
+  <string name="review_title">Review changes</string>
+  <string name="review_from">From %1$s</string>
+  <string name="review_from_confidence">From %1$s · %2$d% match</string>
+  <string name="review_all">All</string>
+  <string name="review_empty_only">Missing</string>
+  <string name="review_none">None</string>
+  <string name="review_selected">%1$d of %2$d selected</string>
+  <string name="review_currently">Currently: %1$s</string>
+  <string name="review_currently_none">Currently: none</string>
+  <string name="review_current_cover">Current</string>
+  <string name="review_new_cover">New</string>
+  <string name="review_cover_none">No cover</string>
+  <string name="review_cover_size">%1$d × %2$d</string>
+  <string name="review_cover_larger">larger</string>
+  <string name="review_cover_smaller">smaller</string>
+  <string name="review_use_new_cover">Use the new cover</string>
+  <plurals name="review_unchanged">
+    <item quantity="one">%1$d detail is the same</item>
+    <item quantity="other">%1$d details are the same</item>
+  </plurals>
+  <string name="review_replace">Replace</string>
+  <string name="review_add">Add</string>
+  <plurals name="review_apply_save">
+    <item quantity="one">Apply %1$d change and save</item>
+    <item quantity="other">Apply %1$d changes and save</item>
+  </plurals>
+  <string name="review_apply_form">Apply to form</string>
+  <string name="review_cover_needs_upload">Changing the cover takes the upload permission</string>
+  <string name="review_cover_no_undo">A new cover can't be undone</string>
+  <string name="label_cover">Cover</string>
+  <string name="value_yes">Yes</string>
+  <string name="value_no">No</string>
+
+  <string name="banner_filled_from">Filled in from %1$s. Look over the details and save.</string>
+  <string name="cd_dismiss">Dismiss</string>
+  <string name="new_cover_title">New cover</string>
+  <string name="new_cover_message">Takes the place of the book's cover when you save. This can't be undone.</string>
+  <string name="new_cover_message_file">%1$s from the book's folder takes the place of its cover when you save.</string>
+  <string name="new_cover_title_removed">Cover removed</string>
+  <string name="new_cover_message_removed">The book's cover is taken away when you save. This can't be undone.</string>
+  <string name="cd_new_cover">The new cover</string>
+  <string name="cd_current_cover">The current cover</string>
+  <string name="action_keep_cover">Keep the current cover</string>
+</resources>

@@ -6,21 +6,20 @@ package app.campfire.ui.settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import app.campfire.account.api.AccountManager
 import app.campfire.account.api.ServerRepository
 import app.campfire.account.api.TokenBackup
 import app.campfire.analytics.Analytics
+import app.campfire.audioplayer.AudioPlayerHolder
 import app.campfire.audioplayer.history.PlaybackHistoryRepository
 import app.campfire.audioplayer.model.PlaybackTimer
-import app.campfire.audioplayer.offline.OfflineDownloadManager
 import app.campfire.common.screens.AttributionScreen
 import app.campfire.common.screens.ConnectedProvidersScreen
+import app.campfire.common.screens.DownloadsScreen
 import app.campfire.common.screens.SettingsScreen
 import app.campfire.common.screens.UrlScreen
 import app.campfire.core.Platform
@@ -29,23 +28,22 @@ import app.campfire.core.app.ApplicationUrls
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.currentPlatform
 import app.campfire.core.di.UserScope
-import app.campfire.core.logging.bark
-import app.campfire.core.model.Media
 import app.campfire.core.model.Server
 import app.campfire.core.permission.LocalNetworkPermissionController
 import app.campfire.core.session.UserSession
 import app.campfire.core.session.requiredUser
 import app.campfire.audioplayer.battery.BatteryOptimization
 import app.campfire.core.session.user
-import app.campfire.libraries.api.LibraryItemRepository
-import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.network.reachability.NetworkMonitor
 import app.campfire.network.reachability.ServerReachability
+import app.campfire.network.reachability.WorkOffline
+import app.campfire.offline.Downloads
 import app.campfire.sessions.api.HlsPlaybackSupport
 import app.campfire.settings.api.AndroidAutoSettings
 import app.campfire.settings.api.AppStateSettings
 import app.campfire.settings.api.ConnectionSettings
 import app.campfire.settings.api.DevSettings
+import app.campfire.settings.api.DownloadSettings
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.settings.api.MobileDataSettings
 import app.campfire.settings.api.PlaybackSettings
@@ -69,10 +67,9 @@ import app.campfire.ui.settings.SettingsUiEvent.AppearanceSettingEvent.DynamicPl
 import app.campfire.ui.settings.SettingsUiEvent.AppearanceSettingEvent.ItemCardMarqueeEnabled
 import app.campfire.ui.settings.SettingsUiEvent.AppearanceSettingEvent.Theme
 import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.ConfirmActions
-import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.DeleteDownload
-import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.DownloadClicked
 import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.ShowDownloadConfirmation
 import app.campfire.ui.settings.SettingsUiEvent.DownloadsSettingEvent.WarnOnCellularDownload
+import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.AudioOffload
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.AutoRewindOnResumeEnabled
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.AutoRewindStopAtChapterBoundary
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.AutoSyncEnabled
@@ -85,6 +82,7 @@ import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.PlaybackHis
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.PlaybackRateChanged
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.PlaybackWavyScrubber
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.RemoteNextPrevSkipsChapters
+import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.RequeueOnSwitch
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.ResumeRewindRange
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.ScrollingTitles
 import app.campfire.ui.settings.SettingsUiEvent.PlaybackSettingEvent.StreamingMethodChanged
@@ -106,22 +104,20 @@ import app.campfire.ui.settings.analytics.SettingsAnalyticUiEventHandler
 import app.campfire.ui.settings.auto.AndroidAuto
 import app.campfire.ui.theming.api.AppThemeRepository
 import app.campfire.ui.theming.api.screen.ThemePickerScreen
-import app.campfire.updates.source.AppUpdateSource
+import app.campfire.updates.AppUpdates
 import app.campfire.whatsnew.api.screen.ChangelogScreen
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.foundation.NonPausablePresenter
 import com.slack.circuit.runtime.Navigator
 import dev.zacsweers.metro.Inject
 import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalCoroutinesApi::class)
 @CircuitInject(SettingsScreen::class, UserScope::class)
 @Inject
 class SettingsPresenter(
@@ -143,21 +139,24 @@ class SettingsPresenter(
   private val androidAutoSettings: AndroidAutoSettings,
   private val devSettings: DevSettings,
   private val serverRepository: ServerRepository,
-  private val offlineDownloadManager: OfflineDownloadManager,
-  private val libraryItemRepository: LibraryItemRepository,
+  private val downloads: Downloads,
   private val accountManager: AccountManager,
   private val tokenBackup: TokenBackup,
   private val playbackHistoryRepository: PlaybackHistoryRepository,
   private val shakeDetector: ShakeDetector,
   private val androidAuto: AndroidAuto,
-  private val appUpdateSource: AppUpdateSource,
+  private val appUpdates: AppUpdates,
   private val mobileDataSettings: MobileDataSettings,
+  private val downloadSettings: DownloadSettings,
   private val serverReachability: ServerReachability,
+  private val workOffline: WorkOffline,
   private val networkMonitor: NetworkMonitor,
   private val localNetworkPermission: LocalNetworkPermissionController,
   private val batteryOptimization: BatteryOptimization,
+  private val audioPlayerHolder: AudioPlayerHolder,
 ) : NonPausablePresenter<SettingsUiState> {
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   @Composable
   override fun present(): SettingsUiState {
     val scope = rememberCoroutineScope()
@@ -196,9 +195,11 @@ class SettingsPresenter(
     val backwardTime by remember { playbackSettings.observeBackwardTimeMs() }.collectAsState()
     val trackResetThreshold by remember { playbackSettings.observeTrackResetThreshold() }.collectAsState()
     val mp3IndexSeeking by remember { playbackSettings.observeMp3IndexSeeking() }.collectAsState()
+    val audioOffloadEnabled by remember { playbackSettings.observeAudioOffloadEnabled() }.collectAsState()
     val remoteNextPrevSkipsChapters by remember {
       playbackSettings.observeRemoteNextPrevSkipsChapters()
     }.collectAsState()
+    val requeueOnSwitch by remember { playbackSettings.observeRequeueOnSwitch() }.collectAsState()
     val syncEnabled by remember { playbackSettings.observeSyncEnabled() }.collectAsState()
     val autoSyncEnabled by remember { playbackSettings.observeAutoSyncEnabled() }.collectAsState()
     val streamingMethod by remember { playbackSettings.observeStreamingMethod() }.collectAsState()
@@ -251,39 +252,12 @@ class SettingsPresenter(
       .collectAsState()
     val warnOnCellularDownload by remember { libraryViewSettings.observeWarnOnCellularDownload() }
       .collectAsState()
+    val downloadEpisodesOnPlayOrQueue by remember {
+      downloadSettings.observeDownloadEpisodesOnPlayOrQueue()
+    }.collectAsState()
+    val deleteFinishedEpisodes by remember { downloadSettings.observeDeleteFinishedEpisodes() }.collectAsState()
 
-    val downloads by remember {
-      offlineDownloadManager.observeAll()
-    }.collectAsState(emptyList())
-
-    val downloadEntries by remember {
-      snapshotFlow { downloads }
-        .mapLatest { items ->
-          items
-            .mapNotNull { download ->
-              // A download whose item can't be resolved (server unreachable with no cached copy,
-              // or deleted on the server) shouldn't take the whole settings screen down.
-              val libraryItem = try {
-                libraryItemRepository.getLibraryItem(download.libraryItemId)
-              } catch (e: CancellationException) {
-                throw e
-              } catch (e: Exception) {
-                bark(throwable = e) { "Unable to resolve library item for download ${download.libraryItemId}" }
-                return@mapNotNull null
-              }
-              val episodeId = download.episodeId
-              if (episodeId == null) {
-                DownloadEntry.Book(libraryItem, download)
-              } else {
-                val media = libraryItem.media as? Media.Podcast ?: return@mapNotNull null
-                val episode = media.episodes.find { it.id == episodeId }
-                  ?: return@mapNotNull null
-                DownloadEntry.Episode(libraryItem, episode, download)
-              }
-            }
-            .sortedByDescending { it.download.updateTimeMs }
-        }
-    }.collectAsState(emptyList())
+    val downloadCount by remember { downloads.observeAll().map { it.size } }.collectAsState(0)
 
     // Sleep Settings
     val shakeToResetEnabled by remember { sleepSettings.observeShakeToResetEnabled() }.collectAsState()
@@ -306,6 +280,9 @@ class SettingsPresenter(
       .collectAsState()
     val analyticReportingEnabled by remember { privacySettings.observeAnalyticReportingEnabled() }
       .collectAsState()
+    val offline by remember { workOffline.state }.collectAsState()
+    val workOfflineOnMobileData by remember { connectionSettings.observeWorkOfflineOnMobileData() }
+      .collectAsState()
     val socketSyncEnabled by remember { connectionSettings.observeSocketEnabled() }
       .collectAsState()
 
@@ -323,10 +300,10 @@ class SettingsPresenter(
     var localNetworkDenied by remember { mutableStateOf(false) }
     val isIgnoringBatteryOptimizations by remember { batteryOptimization.observeIgnoringBatteryOptimizations() }
       .collectAsState(batteryOptimization.isIgnoringBatteryOptimizations())
-    val appUpdateSignInDismissed by remember { appStateSettings.observeAppUpdateSignInDismissed() }
-      .collectAsState()
-    var appUpdateInvalidator by remember { mutableIntStateOf(0) }
-    val appUpdateSignedIn = remember(appUpdateInvalidator) { appUpdateSource.isSignedIn() }
+    // App updates
+    val appUpdate by remember { appUpdates.update }.collectAsState()
+    val appUpdateCheck by remember { appUpdates.check }.collectAsState()
+    var showAppUpdateSheet by remember { mutableStateOf(false) }
 
     // Android Auto Settings
     val androidAutoCategories by remember {
@@ -343,12 +320,14 @@ class SettingsPresenter(
     val hlsLargeItemThreshold by remember { devSettings.observeHlsLargeItemThreshold() }.collectAsState()
     val showWidgetPinningPrompt by remember { appStateSettings.observeHasShownWidgetPinning() }.collectAsState()
     val mediaButtonPackages by remember { devSettings.observeMediaButtonPackages() }.collectAsState()
-    val fakeAppUpdateSignedIn by remember { devSettings.observeFakeAppUpdateSignedIn() }.collectAsState()
     val fakeAppUpdateAvailable by remember { devSettings.observeFakeAppUpdateAvailable() }.collectAsState()
     val fakeAppUpdateFailDownload by remember { devSettings.observeFakeAppUpdateFailDownload() }.collectAsState()
     val adaptToUnreachableServer by remember { devSettings.observeAdaptToUnreachableServer() }.collectAsState()
     val reachability by remember { serverReachability.status }.collectAsState()
     val network by remember { networkMonitor.snapshot }.collectAsState()
+    val audioOutput by remember {
+      audioPlayerHolder.currentPlayer.flatMapLatest { player -> player?.audioOutputDiagnostics ?: flowOf(null) }
+    }.collectAsState(null)
     val inRange by remember(serverUrl) {
       serverUrl?.let(serverReachability::observeInRange) ?: flowOf(true)
     }.collectAsState(true)
@@ -376,7 +355,10 @@ class SettingsPresenter(
         warnOnCellularDownload = warnOnCellularDownload,
         isWifiOnlyAvailable = currentPlatform == Platform.ANDROID,
         downloadOnWifiOnly = downloadOnWifiOnly,
-        downloads = downloadEntries,
+        isAudioDownloadAvailable = currentPlatform != Platform.IOS,
+        downloadEpisodesOnPlayOrQueue = downloadEpisodesOnPlayOrQueue,
+        deleteFinishedEpisodes = deleteFinishedEpisodes,
+        downloadCount = downloadCount,
       ),
       playbackSettings = PlaybackSettingsInfo(
         playbackRates = playbackRates,
@@ -384,7 +366,10 @@ class SettingsPresenter(
         backwardTime = backwardTime.milliseconds,
         trackResetThreshold = trackResetThreshold,
         mp3IndexSeeking = mp3IndexSeeking,
+        audioOffloadEnabled = audioOffloadEnabled,
+        audioOffloadAvailable = currentPlatform == Platform.ANDROID,
         remoteNextPrevSkipsChapters = remoteNextPrevSkipsChapters,
+        requeueOnSwitch = requeueOnSwitch,
         syncEnabled = syncEnabled,
         streamingMethod = streamingMethod,
         hlsAvailable = hlsPlaybackSupport.supportsHls,
@@ -430,6 +415,10 @@ class SettingsPresenter(
           null
         },
       ),
+      offline = offline,
+      canDetectWifi = workOffline.canDetectWifi,
+      workOfflineOnMobileData = workOfflineOnMobileData,
+      reachability = reachability,
       socketSyncEnabled = socketSyncEnabled,
       customHeaders = customHeaders,
       localNetworkAccess = when {
@@ -444,8 +433,20 @@ class SettingsPresenter(
       aboutSettings = AboutSettingsInfo(
         crashReportingEnabled = crashReportingEnabled,
         analyticReportingEnabled = analyticReportingEnabled,
-        showAppUpdateSignIn = appUpdateSignInDismissed && !appUpdateSignedIn,
       ),
+      appUpdates = if (appUpdates.isSupported) {
+        AppUpdatesSettingsInfo(
+          update = appUpdate,
+          check = appUpdateCheck,
+          installedVersion = applicationInfo.versionName,
+          installedBuild = applicationInfo.versionCode.toLong(),
+          channel = appUpdates.channel,
+          sheet = appUpdates.installSheet,
+          showSheet = showAppUpdateSheet,
+        )
+      } else {
+        null
+      },
       androidAutoSettings = AndroidAutoSettingsInfo(
         isAndroidAutoAvailable = isAndroidAutoAvailable,
         categories = androidAutoCategories,
@@ -458,7 +459,6 @@ class SettingsPresenter(
         showWidgetPinningPrompt = showWidgetPinningPrompt,
         analyticsDebugState = analytics.debugState,
         mediaButtonPackages = mediaButtonPackages,
-        fakeAppUpdateSignedIn = fakeAppUpdateSignedIn,
         fakeAppUpdateAvailable = fakeAppUpdateAvailable,
         fakeAppUpdateFailDownload = fakeAppUpdateFailDownload,
         adaptToUnreachableServer = adaptToUnreachableServer,
@@ -470,6 +470,7 @@ class SettingsPresenter(
           networkSupported = networkMonitor.isSupported,
           localNetworkPermissionMissing = localNetworkMissing,
         ),
+        audioOutput = audioOutput,
       ),
     ) { event ->
       analyticUiEventHandler.handle(event)
@@ -493,6 +494,14 @@ class SettingsPresenter(
         }
 
         is SettingsUiEvent.ConnectionSettingEvent -> when (event) {
+          is SettingsUiEvent.ConnectionSettingEvent.GoOffline -> workOffline.goOffline(event.choice)
+
+          SettingsUiEvent.ConnectionSettingEvent.GoOnline -> workOffline.goOnline()
+
+          is SettingsUiEvent.ConnectionSettingEvent.WorkOfflineOnMobileData -> {
+            connectionSettings.workOfflineOnMobileData = event.enabled
+          }
+
           is SettingsUiEvent.ConnectionSettingEvent.SocketSyncEnabled -> {
             connectionSettings.socketEnabled = event.enabled
           }
@@ -543,19 +552,13 @@ class SettingsPresenter(
           is SettingsUiEvent.DownloadsSettingEvent.DownloadOnWifiOnly -> {
             mobileDataSettings.downloadOnWifiOnly = event.enabled
           }
-          is DownloadClicked -> navigator.goTo(
-            LibraryItemScreen(
-              libraryItemId = event.entry.libraryItem.id,
-              episodeId = (event.entry as? DownloadEntry.Episode)?.episode?.id,
-            ),
-          )
-          is DeleteDownload -> when (val entry = event.entry) {
-            is DownloadEntry.Book -> offlineDownloadManager.delete(entry.libraryItem)
-            is DownloadEntry.Episode -> offlineDownloadManager.deleteEpisode(
-              entry.libraryItem,
-              entry.episode,
-            )
+          is SettingsUiEvent.DownloadsSettingEvent.DownloadEpisodesOnPlayOrQueue -> {
+            downloadSettings.downloadEpisodesOnPlayOrQueue = event.enabled
           }
+          is SettingsUiEvent.DownloadsSettingEvent.DeleteFinishedEpisodes -> {
+            downloadSettings.deleteFinishedEpisodes = event.enabled
+          }
+          SettingsUiEvent.DownloadsSettingEvent.ViewAllDownloads -> navigator.goTo(DownloadsScreen)
         }
 
         is SettingsUiEvent.HeadsetControlsSettingEvent -> when (event) {
@@ -591,8 +594,10 @@ class SettingsPresenter(
           is BackwardTime -> playbackSettings.backwardTimeMs = event.backwardTime.inWholeMilliseconds
           is TrackResetThreshold -> playbackSettings.trackResetThreshold = event.trackResetThreshold
           is Mp3IndexSeeking -> playbackSettings.enableMp3IndexSeeking = event.mp3IndexSeeking
+          is AudioOffload -> playbackSettings.audioOffloadEnabled = event.enabled
           is RemoteNextPrevSkipsChapters ->
             playbackSettings.remoteNextPrevSkipsChapters = event.remoteNextPrevSkipsChapters
+          is RequeueOnSwitch -> playbackSettings.requeueOnSwitch = event.enabled
           is SyncEnabled -> playbackSettings.syncEnabled = event.enabled
           is AutoSyncEnabled -> playbackSettings.autoSyncEnabled = event.enabled
           is StreamingMethodChanged -> playbackSettings.streamingMethod = event.method
@@ -654,14 +659,14 @@ class SettingsPresenter(
           is SettingsUiEvent.AboutSettingEvent.CrashReportingEnabled -> {
             privacySettings.crashReportingEnabled = event.enabled
           }
-          SettingsUiEvent.AboutSettingEvent.AppUpdateSignInClick -> {
-            scope.launch {
-              appUpdateSource.signIn()
-              if (appUpdateSource.isSignedIn()) {
-                appStateSettings.appUpdateSignInDismissed = false
-              }
-              appUpdateInvalidator++
-            }
+        }
+
+        is SettingsUiEvent.AppUpdatesSettingEvent -> when (event) {
+          SettingsUiEvent.AppUpdatesSettingEvent.CheckNow -> appUpdates.refresh()
+          SettingsUiEvent.AppUpdatesSettingEvent.OpenUpdateSheet -> showAppUpdateSheet = true
+          SettingsUiEvent.AppUpdatesSettingEvent.UpdateSheetDismissed -> {
+            showAppUpdateSheet = false
+            appUpdates.refresh()
           }
         }
 
@@ -680,16 +685,12 @@ class SettingsPresenter(
               accountManager.invalidateAccount(userSession.requiredUser)
             }
           }
-          is SettingsUiEvent.DeveloperSettingEvent.FakeAppUpdateSignedIn ->
-            devSettings.fakeAppUpdateSignedIn = event.enabled
           is SettingsUiEvent.DeveloperSettingEvent.FakeAppUpdateAvailable ->
             devSettings.fakeAppUpdateAvailable = event.enabled
           is SettingsUiEvent.DeveloperSettingEvent.FakeAppUpdateFailDownload ->
             devSettings.fakeAppUpdateFailDownload = event.enabled
           is SettingsUiEvent.DeveloperSettingEvent.ResetAppUpdateDismissals -> {
-            appStateSettings.appUpdateSignInDismissed = false
             appStateSettings.appUpdateDismissedVersionCode = 0L
-            appUpdateInvalidator++
           }
         }
 

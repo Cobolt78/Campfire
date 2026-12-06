@@ -5,13 +5,26 @@ package app.campfire.search.ui
 
 import androidx.compose.foundation.text.input.TextFieldState
 import app.campfire.analytics.test.FakeAnalytics
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
+import app.campfire.common.screens.AuthorDetailScreen
+import app.campfire.common.screens.SeriesDetailScreen
+import app.campfire.core.model.BasicSearchResult
+import app.campfire.home.ui.author
 import app.campfire.home.ui.libraryItem
 import app.campfire.home.ui.media
 import app.campfire.home.ui.mediaMetadata
+import app.campfire.home.ui.series
+import app.campfire.libraries.api.screen.LibraryItemScreen
+import app.campfire.libraries.api.screen.LibraryScreen
+import app.campfire.offline.Download
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.ItemDownloads
+import app.campfire.offline.test.FakeDownloads
 import app.campfire.search.api.SearchRepository
 import app.campfire.search.api.SearchResult
+import app.campfire.search.api.ui.SearchResultNavEvent
+import app.cash.turbine.ReceiveTurbine
 import assertk.assertThat
+import assertk.assertions.containsExactly
 import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
@@ -23,80 +36,138 @@ import kotlinx.coroutines.test.runTest
 
 class SearchPresenterTest {
 
-  private class FakeSearchRepository : SearchRepository {
-    val searchCalls = mutableListOf<String>()
-    val cached = mutableMapOf<String, SearchResult.Success>()
+  private val book = libraryItem(id = "book")
+  private val repository = FakeSearchRepository(SearchResult.Empty.copy(books = listOf(book)))
+  private val downloads = FakeDownloads()
+  private val navEvents = mutableListOf<SearchResultNavEvent>()
 
-    override fun getCachedResult(query: String): SearchResult.Success? {
-      return cached[query.trim()]
-    }
-
-    override fun searchCurrentLibrary(query: String): Flow<SearchResult> {
-      searchCalls += query
-      val result = cached[query.trim()] ?: SearchResult.Empty
-      return flowOf(result)
-    }
-  }
-
-  private val searchRepository = FakeSearchRepository()
-  private val offlineDownloadManager = FakeOfflineDownloadManager()
-  private val analytics = FakeAnalytics()
-
-  private fun createPresenter(textFieldState: TextFieldState) = SearchPresenter(
+  private fun presenter(
+    query: String,
+    searchRepository: SearchRepository = repository,
+  ) = SearchPresenter(
     searchRepository = searchRepository,
-    textFieldState = textFieldState,
-    onSearchEvent = {},
-    offlineDownloadManager = offlineDownloadManager,
-    analytics = analytics,
+    textFieldState = TextFieldState(query),
+    onSearchEvent = { navEvents += it },
+    downloads = downloads,
+    analytics = FakeAnalytics(),
   )
 
   @Test
-  fun cachedQueryEmitsSuccessImmediatelyWithoutLoadingOrRefetch() = runTest {
-    val book = libraryItem(id = "book-1", media = media(metadata = mediaMetadata(title = "Dune")))
-    val expected = SearchResult.Empty.copy(books = listOf(book))
-    searchRepository.cached["dune"] = expected
+  fun present_searchesTheQuery_withEachResultsDownloads() = runTest {
+    val download = Download(DownloadContent.Audiobook(book.id), Download.State.Downloaded)
+    downloads.downloads.value = listOf(download)
 
-    val presenter = createPresenter(TextFieldState(initialText = "dune"))
-    presenter.test {
+    presenter("dune").test {
+      val state = awaitItemMatching {
+        (it.searchResult as? SearchResult.Success)?.books?.isNotEmpty() == true && it.offlineStates.isNotEmpty()
+      }
+
+      assertThat(state.query).isEqualTo("dune")
+      assertThat(state.offlineStates).isEqualTo(mapOf(book.id to ItemDownloads(book.id, audiobook = download)))
+      assertThat(repository.queries).containsExactly("dune")
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun cachedQueryEmitsSuccessImmediatelyWithoutLoadingOrRefetch() = runTest {
+    val cachedBook = libraryItem(id = "book-1", media = media(metadata = mediaMetadata(title = "Dune")))
+    val expected = SearchResult.Empty.copy(books = listOf(cachedBook))
+    val cachedRepo = FakeSearchRepository(SearchResult.Empty).apply {
+      cached["dune"] = expected
+    }
+
+    presenter("dune", cachedRepo).test {
       val initial = awaitItem()
       assertThat(initial.searchResult).isInstanceOf<SearchResult.Success>()
       assertThat((initial.searchResult as SearchResult.Success).books.map { it.id })
         .isEqualTo(listOf("book-1"))
-      assertThat(searchRepository.searchCalls).isEmpty()
+      assertThat(cachedRepo.queries).isEmpty()
       cancelAndIgnoreRemainingEvents()
     }
   }
 
   @Test
   fun uncachedQueryFetchesViaRepository() = runTest {
-    val book = libraryItem(id = "book-2", media = media(metadata = mediaMetadata(title = "Foundation")))
-    val expected = SearchResult.Empty.copy(books = listOf(book))
+    val fetchedBook = libraryItem(id = "book-2", media = media(metadata = mediaMetadata(title = "Foundation")))
+    val expected = SearchResult.Empty.copy(books = listOf(fetchedBook))
+    val fetchRepo = FakeSearchRepository(expected)
 
-    val repo = object : SearchRepository {
-      val calls = mutableListOf<String>()
-      override fun searchCurrentLibrary(query: String): Flow<SearchResult> {
-        calls += query
-        return flowOf(expected)
-      }
-    }
-
-    val presenter = SearchPresenter(
-      searchRepository = repo,
-      textFieldState = TextFieldState(initialText = "foundation"),
-      onSearchEvent = {},
-      offlineDownloadManager = offlineDownloadManager,
-      analytics = analytics,
-    )
-
-    presenter.test {
-      var state = awaitItem()
-      while (state.searchResult.let { it !is SearchResult.Success || it.books.isEmpty() }) {
-        state = awaitItem()
+    presenter("foundation", fetchRepo).test {
+      val state = awaitItemMatching {
+        (it.searchResult as? SearchResult.Success)?.books?.isNotEmpty() == true
       }
       assertThat((state.searchResult as SearchResult.Success).books.map { it.id })
         .isEqualTo(listOf("book-2"))
-      assertThat(repo.calls).isEqualTo(listOf("foundation"))
+      assertThat(fetchRepo.queries).isEqualTo(listOf("foundation"))
       cancelAndIgnoreRemainingEvents()
     }
+  }
+
+  @Test
+  fun present_blankQuery_searchesNothing() = runTest {
+    presenter(" ").test {
+      assertThat(awaitItem().searchResult).isEqualTo(SearchResult.Empty)
+      assertThat(repository.queries).isEmpty()
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun resultClicks_navigate() = runTest {
+    val author = author(id = "au_1", name = "Frank Herbert")
+    val series = series(id = "se_1", name = "Dune")
+    val narrator = BasicSearchResult("Scott Brick", 3)
+    val tag = BasicSearchResult("Classics", 2)
+    val genre = BasicSearchResult("Science Fiction", 9)
+
+    presenter("").test {
+      val eventSink = awaitItem().eventSink
+      eventSink(SearchUiEvent.OnBookClick(book))
+      eventSink(SearchUiEvent.OnAuthorClick(author))
+      eventSink(SearchUiEvent.OnSeriesClick(series))
+      eventSink(SearchUiEvent.OnNarratorClick(narrator))
+      eventSink(SearchUiEvent.OnTagClick(tag))
+      eventSink(SearchUiEvent.OnGenreClick(genre))
+
+      // ContentFilters compare by identity, so the library filters are compared by kind and value
+      assertThat(navEvents.map { it.describe() }).containsExactly(
+        SearchResultNavEvent(LibraryItemScreen(book.id), false).toString(),
+        SearchResultNavEvent(AuthorDetailScreen("au_1", "Frank Herbert"), false).toString(),
+        SearchResultNavEvent(SeriesDetailScreen("se_1", "Dune"), false).toString(),
+        "Narrators Scott Brick, resetRoot=true",
+        "Tags Classics, resetRoot=true",
+        "Genres Science Fiction, resetRoot=true",
+      )
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+}
+
+private fun SearchResultNavEvent.describe(): String {
+  val filter = (screen as? LibraryScreen)?.filter ?: return toString()
+  return "${filter::class.simpleName} ${filter.value}, resetRoot=$resetRoot"
+}
+
+private class FakeSearchRepository(private val result: SearchResult) : SearchRepository {
+
+  val queries = mutableListOf<String>()
+  val cached = mutableMapOf<String, SearchResult.Success>()
+
+  override fun getCachedResult(query: String): SearchResult.Success? = cached[query.trim()]
+
+  override fun searchCurrentLibrary(query: String): Flow<SearchResult> {
+    queries += query
+    val hit = cached[query.trim()] ?: result
+    return flowOf(hit)
+  }
+}
+
+private suspend inline fun ReceiveTurbine<SearchUiState>.awaitItemMatching(
+  predicate: (SearchUiState) -> Boolean,
+): SearchUiState {
+  while (true) {
+    val item = awaitItem()
+    if (predicate(item)) return item
   }
 }

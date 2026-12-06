@@ -38,6 +38,10 @@ class PlaybackSettingsImpl(
   override var enableMp3IndexSeeking: Boolean by enableMp3IndexSeekingProperty
   override fun observeMp3IndexSeeking(): StateFlow<Boolean> = enableMp3IndexSeekingProperty.observe()
 
+  private val audioOffloadEnabledProperty = booleanSetting(PREF_AUDIO_OFFLOAD, defaultValue = true)
+  override var audioOffloadEnabled: Boolean by audioOffloadEnabledProperty
+  override fun observeAudioOffloadEnabled(): StateFlow<Boolean> = audioOffloadEnabledProperty.observe()
+
   private val forwardTimeMsProperty = longSetting(PREF_FORWARD_TIME_MS, DEFAULT_FORWARD_TIME_MS)
   override var forwardTimeMs: Long by forwardTimeMsProperty
   override fun observeForwardTimeMs(): StateFlow<Long> = forwardTimeMsProperty.observe()
@@ -173,6 +177,10 @@ class PlaybackSettingsImpl(
     combine(observeNextButtonAction(), observePreviousButtonAction()) { next, _ ->
       next == RemoteControlAction.NEXT_CHAPTER
     }.stateIn(scope, SharingStarted.Lazily, nextButtonAction == RemoteControlAction.NEXT_CHAPTER)
+
+  private val requeueOnSwitchProperty = booleanSetting(PREF_REQUEUE_ON_SWITCH, DEFAULT_REQUEUE_ON_SWITCH)
+  override var requeueOnSwitch: Boolean by requeueOnSwitchProperty
+  override fun observeRequeueOnSwitch(): StateFlow<Boolean> = requeueOnSwitchProperty.observe()
 
   private val syncEnabledProperty = booleanSetting(PREF_SYNC, DEFAULT_AUTO_SYNC)
   override var syncEnabled: Boolean by syncEnabledProperty
@@ -323,6 +331,7 @@ class PlaybackSettingsImpl(
 }
 
 internal const val PREF_MP3_SEEKING = "pref_playback_mp3_seeking"
+internal const val PREF_AUDIO_OFFLOAD = "pref_playback_audio_offload"
 internal const val PREF_FORWARD_TIME_MS = "pref_playback_forward_time_ms"
 internal const val PREF_BACKWARD_TIME_MS = "pref_playback_backward_time_ms"
 internal const val PREF_TRACK_RESET_THRESHOLD = "pref_playback_track_reset_threshold"
@@ -343,6 +352,7 @@ internal const val PREF_NOTIFICATION_BOOKMARK_BUTTON_ENABLED = "pref_notificatio
 internal const val PREF_REMOTE_BOOKMARK_CHIME_ENABLED = "pref_remote_bookmark_chime_enabled"
 internal const val PREF_REMOTE_BOOKMARK_VIBRATE_ENABLED = "pref_remote_bookmark_vibrate_enabled"
 internal const val PREF_REMOTE_SKIP_CHIME_ENABLED = "pref_remote_skip_chime_enabled"
+internal const val PREF_REQUEUE_ON_SWITCH = "pref_playback_requeue_on_switch"
 internal const val PREF_PLAYBACK_HISTORY = "pref_playback_history_enabled"
 internal const val PREF_SYNC_INTERVAL_UNMETERED = "pref_sync_interval_unmetered"
 internal const val PREF_SYNC_INTERVAL_METERED = "pref_sync_interval_metered"
@@ -369,6 +379,7 @@ internal const val DEFAULT_TRACK_RESET_THRESHOLD_SECONDS = 5.0 // 5s
 internal val DEFAULT_PLAYBACK_RATES = listOf(1f, 1.1f, 1.25f, 1.5f, 2f)
 internal const val DEFAULT_PLAYBACK_SPEED = 1f
 internal const val DEFAULT_REMOTE_NEXT_PREV_SKIPS_CHAPTERS = false
+internal const val DEFAULT_REQUEUE_ON_SWITCH = true
 internal const val DEFAULT_AUTO_SYNC = true
 internal const val DEFAULT_PLAYBACK_HISTORY = true
 internal val DEFAULT_SYNC_INTERVAL_UNMETERED = 15.seconds

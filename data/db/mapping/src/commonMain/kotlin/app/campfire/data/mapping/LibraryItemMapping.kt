@@ -149,6 +149,7 @@ fun <T : Media> T.asDbModel(
       } else {
         series.sequence.toSeriesSequenceOrNull() ?: SeriesSequence.UNKNOWN_SEQUENCE
       },
+      label = series.sequence,
     )
   }
 
@@ -205,6 +206,7 @@ fun <T : Media> T.asDbModel(
     metadata_series_name = metadataSeries?.name,
     metadata_series_sequence = metadataSeriesSequence,
     metadata_series = metadataSeriesList,
+    metadata_narrators = (metadata as? ExpandedBookMetadata)?.narrators,
   )
 }
 
@@ -253,6 +255,7 @@ fun DomainMedia.asDbModel(
     metadata_series_name = metadataSeries?.name,
     metadata_series_sequence = metadataSeries?.sequence,
     metadata_series = metadata.series,
+    metadata_narrators = metadata.narrators,
   )
 }
 
@@ -267,7 +270,13 @@ private fun mergedSeries(
   primary: SeriesSequence?,
   series: List<SeriesSequence>?,
 ): List<SeriesSequence> = buildList {
-  primary?.let(::add)
+  primary?.let { primary ->
+    // The primary columns only hold the parsed number, so borrow the stored label as long
+    // as it still describes the same position.
+    val label = series?.find { it.id == primary.id }?.label
+      ?.takeIf { it.toSeriesSequenceOrNull() == primary.sequence }
+    add(primary.copy(label = label))
+  }
   series?.forEach { if (it.id != primary?.id) add(it) }
 }.sortedByName()
 
@@ -359,8 +368,8 @@ private fun LibraryItemExpanded.Book.asDomainModelBook(
         sizeInBytes = size ?: -1,
         ebookFormat = resolvedEbookFormat,
 
-        audioFiles = audioFiles.map {
-          it.asDomainModel()
+        audioFiles = audioFiles.mapIndexed { position, audioFile ->
+          audioFile.asDomainModel(fallbackIndex = position + 1)
         },
 
         chapters = chapters.map {
@@ -437,6 +446,7 @@ suspend fun LibraryItemWithMedia.asDomainModel(
             name = it.name,
           )
         },
+        narrators = metadata_narrators ?: emptyList(),
       ),
       audioFiles = mediaAudioFiles.map {
         AudioFile(

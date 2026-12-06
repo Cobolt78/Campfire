@@ -692,6 +692,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Calibrated shake-to-reset thresholds and sensor delay.
   - Widened equalizer bottom sheet label column to 90.dp to prevent word wrapping.
 
+## [1.3.0]
+
+### Added
+
+- [Android, iOS] Read e-books and comics (EPUB, MOBI, AZW3, FB2 and CBZ) in a full-screen reader, or download them to read offline, with your place kept in sync with Audiobookshelf
+- E-book details show the format, file size, contents, edition details and the chapter you're on, and audiobooks that come with an e-book show your reading progress alongside your listening progress
+- Work offline from the navigation drawer or Connection settings, until you turn it off, for a few hours, until you're back on Wi-Fi, or whenever you're on mobile data. Campfire runs from your downloads and syncs your progress when you're back online
+- Downloads has a screen of its own in the navigation, grouping audiobooks, podcasts and e-books with how much space they take up. Swipe a download away to remove it, retry one that failed, or clear finished books or a show's episodes in one go
+- Downloaded books and podcasts keep their cover art offline, even after the app's cache is cleared
+- Connect to servers protected by Cloudflare Access with a service token
+- [Android] Add a Cloudflare Access server from a setup link or by scanning its QR code
+- Edit a book's details on your server, or match it against Audible, Google Books and your server's other sources to fill them in and get a new cover, when your account is allowed to. You can also rescan or delete books and podcasts from your server
+- Long-press or right-click a book in any list to play or read it, download it, mark it finished, queue it, or add it to a playlist or collection
+- Change the dates you started and finished a book by tapping its progress bar
+- Swipe a podcast episode right to add it to the queue, or left to delete it from your server, when your account is allowed to
+- [Android, Desktop] Download podcast episodes automatically as you play or queue them, and remove them once you've finished listening
+- Each podcast's cover in Shows counts the episodes you haven't finished, and Shows and Latest check for new episodes every time you open them
+- Download, stop or remove an episode right from Latest
+- Podcast libraries have their own sort options, matching the web app, and sort by title by default
+- A book's details show its position in each series it belongs to
+- The library's list layout shows what you're sorting or filtering by, such as publish year, size or time left
+- [Android] App updates have their own page in Settings with what's new, and Campfire checks for updates whenever you come back to it
+
+### Changed
+
+- Your playback queue is kept when you close the player or switch accounts, and you can open it from Playlists to reorder or remove what's next, even when nothing is playing
+- What you were listening to moves to the top of Up Next when you start something else, instead of disappearing (turn off in Playback settings)
+- Finishing a book or episode keeps its playback history and records when you finished it
+- [Android] Books play using less battery on phones whose audio hardware can play them directly, at any speed (turn off with Low-power playback in Playback settings)
+- [Android] Playback errors say what went wrong, such as a connection, sign-in or missing file problem, with an error code to include in bug reports
+- The custom theme builder has been redesigned around a live preview of Campfire's screens. Start from your own books' cover colors, fine-tune any part of the app in light and dark mode, and get a one-tap fix when something becomes hard to read
+- The theme picker previews each theme with your own books, and lets you edit, duplicate or delete your themes
+- Colors that mean done, synced or connecting now match your theme
+- Podcast episodes your server is downloading show as a banner on Shows and Latest, replacing the podcast Queue tab
+- Long titles on cards wait until you stop scrolling before they scroll
+
+### Fixed
+
+- The app feeling sluggish while a book is playing, and lists stuttering as you scroll
+- Being signed out for no reason, most often when reopening the app after a long break
+- Campfire staying offline until restarted, or taking up to ten minutes to notice your server was back, after it was briefly unreachable
+- Problems when signing out or switching accounts, including a crash when signing out of your only account and requests using the previous account's sign-in
+- Reopening the app after your sign-in expired starting over from the welcome screen, and a crash shortly after being asked to sign in again
+- Your server sign-in and custom headers being sent to other websites when loading cover art or following a redirect
+- [Desktop] Books not playing, and their cover missing from Now Playing, on servers that need custom headers
+- [Android] OpenID sign-in failing on servers that need custom headers
+- [Android] Books that had been streaming fine failing with "Unable to play this file" until the app's cache was cleared
+- [Android] Rewinding or skipping while paused not updating the time left, or being lost if the app closed before you pressed play
+- [Android] Playback history missing the play when a book starts, including when moving on to the next in the queue
+- Books whose download failed or was stopped playing as though they were downloaded
+- Podcast libraries not loading in Home, Shows and Latest when a podcast has a blank or hand-typed release date, as RSS and OPML imports often do
+- New podcast episodes no longer showing up once Audiobookshelf rescanned an episode
+- Podcast episodes in a playlist failing to play until their podcast's page was opened, being skipped when downloading the playlist, or showing another episode's download status
+- Shows saying podcasts have 0 episodes in the list layout, and counting podcasts as books
+- Marking a book finished or not finished, or discarding its progress, not updating its library card until the library was reloaded
+- A series' missing books disappearing and reappearing while one of its books plays
+- A book's chapter list jumping and folding back up when you return to it
+- Series numbers like 2026.10.10 being cut short or shown out of order; they now show exactly as entered
+- Sorting the library by size not sorting anything
+- E-books in lists showing a length of "0s" instead of their file size
+- "1 hours ago" and similar wording for a single minute, hour, day, month or year
+- Series cards on Home scrolling their titles with Marquee scrolling turned off
+- Short titles in the playback bar showing faded edges as if they were about to scroll
+- The book you're listening to losing its checkmark, or being counted twice, when selecting books to remove from a collection
+- Empty space at the bottom of some screens, such as Add Podcast, while something is playing
+
 ## [1.2.1]
 
 ### Added
@@ -1267,6 +1333,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial Alpha Release.
 
+[1.3.0]: https://github.com/r0adkll/Campfire/compare/1.2.1...1.3.0
 [1.2.1]: https://github.com/r0adkll/Campfire/compare/1.2.0...1.2.1
 [1.2.0]: https://github.com/r0adkll/Campfire/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/r0adkll/Campfire/compare/1.0.5...1.1.0

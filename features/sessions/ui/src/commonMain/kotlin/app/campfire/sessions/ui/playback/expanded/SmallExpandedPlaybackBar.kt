@@ -57,7 +57,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.campfire.audioplayer.PlaybackEngineUnavailableException
 import app.campfire.audioplayer.model.EqualizerState
 import app.campfire.audioplayer.ui.cast.CastButton
 import app.campfire.common.compose.LocalWindowSizeClass
@@ -93,6 +92,7 @@ import app.campfire.sessions.ui.playback.expanded.composables.BookTimeProgressIn
 import app.campfire.sessions.ui.playback.expanded.composables.ExpandedItemImage
 import app.campfire.sessions.ui.playback.expanded.composables.ExpandedPlaybackTopBar
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackActions
+import app.campfire.sessions.ui.playback.expanded.composables.PlaybackErrorText
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackQueueSwitcher
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackSeekBar
 import app.campfire.sessions.ui.playback.expanded.composables.PlayerCloseButton
@@ -113,8 +113,6 @@ import app.campfire.sessions.ui.sheets.tracks.AudioTrackResult
 import app.campfire.sessions.ui.sheets.tracks.showAudioTrackBottomSheet
 import campfire.features.sessions.ui.generated.resources.Res
 import campfire.features.sessions.ui.generated.resources.misaligned_chapters_error_message
-import campfire.features.sessions.ui.generated.resources.playback_engine_unavailable_message
-import campfire.features.sessions.ui.generated.resources.playback_error_message
 import com.slack.circuit.overlay.LocalOverlayHost
 import com.slack.circuit.overlay.OverlayHost
 import com.slack.circuit.runtime.Navigator
@@ -331,11 +329,17 @@ private fun SharedTransitionScope.SmallExpandedPlaybackContent(
   val isDragged by interactionSource.collectIsDraggedAsState()
   val isInteracting = isPressed || isDragged
 
+  // BoxWithConstraints composes its content while measuring, so content that captured the player
+  // state directly would be a new lambda on every position tick, re-measuring this region and
+  // composing it again inside the measure pass. Reading the ticking values through State keeps
+  // the lambda the same, so a tick only recomposes what reads them.
+  val latestSession by rememberUpdatedState(session)
+  val latestPlayerState by rememberUpdatedState(playerState)
   BoxWithConstraints(modifier) {
     // The cover column stacks a square cover over the whole-book readout, and on the shortest
     // regions the two together do not fit — the readout ran off the bottom edge. It gives way
     // first, the same trade the wide layout makes, rather than the cover shrinking to nothing.
-    val showBookTime = playerState.bookTimeEnabled && maxHeight >= BookTimeMinHeight
+    val showBookTime = latestPlayerState.bookTimeEnabled && maxHeight >= BookTimeMinHeight
 
     Row(
       modifier = Modifier
@@ -343,8 +347,8 @@ private fun SharedTransitionScope.SmallExpandedPlaybackContent(
         .fillMaxHeight(),
     ) {
       this@SmallExpandedPlaybackContent.ItemMetadata(
-        playerState = playerState,
-        session = session,
+        playerState = latestPlayerState,
+        session = latestSession,
         itemValidation = itemValidation,
         animatedVisibilityScope = animatedVisibilityScope,
         onItemClick = onItemClick,
@@ -355,8 +359,8 @@ private fun SharedTransitionScope.SmallExpandedPlaybackContent(
       )
 
       ItemActions(
-        session = session,
-        playerState = playerState,
+        session = latestSession,
+        playerState = latestPlayerState,
         syncState = syncState,
         isInteracting = isInteracting,
         interactionSource = interactionSource,
@@ -367,8 +371,8 @@ private fun SharedTransitionScope.SmallExpandedPlaybackContent(
 
       PlaybackOptionsColumn(
         overlayHost = overlayHost,
-        session = session,
-        playerState = playerState,
+        session = latestSession,
+        playerState = latestPlayerState,
         playbackHistoryEnabled = playbackHistoryEnabled,
         volumeState = volumeState,
         outputDeviceState = outputDeviceState,
@@ -450,6 +454,8 @@ internal fun ItemActions(
   modifier: Modifier = Modifier,
   buttonSize: Dp = SmallTransportButtonSize,
 ) {
+  // Stable across ticks, unlike playerState; callbacks capturing it keep their identity
+  val playerEvents = playerState.eventSink
   Column(
     modifier = modifier,
     verticalArrangement = Arrangement.Center,
@@ -488,18 +494,8 @@ internal fun ItemActions(
     Spacer(Modifier.height(16.dp))
 
     if (playerState.error != null) {
-      Text(
-        text = stringResource(
-          if (playerState.error is PlaybackEngineUnavailableException) {
-            Res.string.playback_engine_unavailable_message
-          } else {
-            Res.string.playback_error_message
-          },
-        ),
-        textAlign = TextAlign.Center,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.error,
-        fontStyle = FontStyle.Italic,
+      PlaybackErrorText(
+        error = playerState.error,
         modifier = Modifier
           .align(Alignment.CenterHorizontally)
           .padding(horizontal = 64.dp),
@@ -536,19 +532,19 @@ internal fun ItemActions(
       buttonShape = MaterialTheme.shapes.largeIncreased,
       playButtonExtraWidth = buttonSize * PlayButtonExtraWidthFraction,
       onSkipPreviousClick = {
-        playerState.eventSink(PlayerUiEvent.PreviousClick)
+        playerEvents(PlayerUiEvent.PreviousClick)
       },
       onRewindClick = {
-        playerState.eventSink(PlayerUiEvent.RewindClick)
+        playerEvents(PlayerUiEvent.RewindClick)
       },
       onPlayPauseClick = {
-        playerState.eventSink(PlayerUiEvent.PlayPauseClick)
+        playerEvents(PlayerUiEvent.PlayPauseClick)
       },
       onForwardClick = {
-        playerState.eventSink(PlayerUiEvent.FastForwardClick)
+        playerEvents(PlayerUiEvent.FastForwardClick)
       },
       onSkipNextClick = {
-        playerState.eventSink(PlayerUiEvent.NextClick)
+        playerEvents(PlayerUiEvent.NextClick)
       },
     )
 
@@ -560,7 +556,7 @@ internal fun ItemActions(
       currentDuration = playerState.duration,
       playbackSpeed = playerState.speed,
       onSeek = { percent ->
-        playerState.eventSink(PlayerUiEvent.Seek.Percent(percent))
+        playerEvents(PlayerUiEvent.Seek.Percent(percent))
       },
       interactionSource = interactionSource,
     )
@@ -684,7 +680,7 @@ internal fun rememberPlaybackOptionActions(
         scope.launch {
           val result = overlayHost.showChapterBottomSheet(
             chapters = session.libraryItem.media.chapters,
-            currentChapter = session.chapter,
+            currentChapter = session.chapterAt(playerState.bookTime),
             playbackSpeed = playerState.speed,
           )
           if (result is ChapterResult.Selected) {
@@ -695,7 +691,7 @@ internal fun rememberPlaybackOptionActions(
         scope.launch {
           val result = overlayHost.showAudioTrackBottomSheet(
             audioTracks = session.libraryItem.media.tracks,
-            currentAudioTrack = session.audioTrack,
+            currentAudioTrack = session.audioTrackAt(playerState.bookTime),
             playbackSpeed = playerState.speed,
           )
           if (result is AudioTrackResult.Selected) {

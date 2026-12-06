@@ -1,10 +1,25 @@
 <resources>
   <string name="time_ago_now">now</string>
-  <string name="time_ago_minutes">%1$d minutes ago</string>
-  <string name="time_ago_hours">%1$d hours ago</string>
-  <string name="time_ago_days">%1$d days ago</string>
-  <string name="time_ago_months">%1$d months ago</string>
-  <string name="time_ago_years">%1$d years ago</string>
+  <plurals name="time_ago_minutes">
+    <item quantity="one">%1$d minute ago</item>
+    <item quantity="other">%1$d minutes ago</item>
+  </plurals>
+  <plurals name="time_ago_hours">
+    <item quantity="one">%1$d hour ago</item>
+    <item quantity="other">%1$d hours ago</item>
+  </plurals>
+  <plurals name="time_ago_days">
+    <item quantity="one">%1$d day ago</item>
+    <item quantity="other">%1$d days ago</item>
+  </plurals>
+  <plurals name="time_ago_months">
+    <item quantity="one">%1$d month ago</item>
+    <item quantity="other">%1$d months ago</item>
+  </plurals>
+  <plurals name="time_ago_years">
+    <item quantity="one">%1$d year ago</item>
+    <item quantity="other">%1$d years ago</item>
+  </plurals>
 
   <string name="relative_day_today">Today</string>
   <string name="relative_day_yesterday">Yesterday</string>
@@ -12,6 +27,16 @@
   <string name="added_time_ago">Added %1$s</string>
   <string name="duration_remaining">%1$s left</string>
   <string name="duration_finished">Finished</string>
+
+  <string name="item_meta_series_position">Book %1$s</string>
+  <plurals name="item_meta_episode_count">
+    <item quantity="one">%1$d episode</item>
+    <item quantity="other">%1$d episodes</item>
+  </plurals>
+  <plurals name="item_meta_track_count">
+    <item quantity="one">%1$d track</item>
+    <item quantity="other">%1$d tracks</item>
+  </plurals>
 
   <string name="unknown_library_title">Unknown</string>
   <string name="unknown_author_name">Unknown author</string>
@@ -28,6 +53,33 @@
   <string name="action_filter">Filter</string>
   <string name="action_sort">Sort</string>
   <string name="action_open_menu">Open menu</string>
+  <string name="action_undo">Undo</string>
+
+  <string name="action_add_episode_to_queue">Add to queue</string>
+  <string name="action_remove_episode_from_queue">Remove from queue</string>
+  <string name="swipe_episode_queue">QUEUE</string>
+  <string name="swipe_episode_dequeue">DEQUEUE</string>
+  <string name="episode_added_to_queue">Added to queue</string>
+  <string name="episode_removed_from_queue">Removed from queue</string>
+
+  <string name="action_delete_episode">Delete from server…</string>
+  <string name="swipe_delete">DELETE</string>
+  <string name="episode_removed">Removed %1$s from its podcast</string>
+  <string name="episode_deleted_file">Deleted %1$s and its file</string>
+  <string name="episode_delete_not_allowed">Your account isn't allowed to delete episodes. Ask your server's admin.</string>
+  <string name="episode_delete_failed">Couldn't delete this episode. Check your connection and try again.</string>
+
+  <string name="dialog_delete_action_cancel">Cancel</string>
+  <string name="dialog_delete_episode_title">Delete %1$s?</string>
+  <string name="dialog_delete_episode_remove">Remove from podcast</string>
+  <string name="dialog_delete_episode_remove_description">Its audio file stays on your server, so a library scan adds it back.</string>
+  <string name="dialog_delete_episode_hard">Delete its file from the server</string>
+  <string name="dialog_delete_episode_hard_description">Permanently deletes its audio file from your server's disk. This can't be undone.</string>
+  <string name="dialog_delete_episode_progress">Removes everyone's listening progress for it</string>
+  <string name="dialog_delete_episode_lists">Removes it from playlists</string>
+  <string name="dialog_delete_episode_action_remove">Remove</string>
+  <string name="dialog_delete_episode_action_hard">Delete file</string>
+  <string name="dialog_delete_episode_action_hard_again">Press again to delete file</string>
 
   <string name="dialog_download_message_prefix">This will download</string>
   <string name="dialog_download_message_suffix">onto your devices internal storage.</string>
@@ -58,4 +110,38 @@
   <string name="playback_speed_dialog_cancel">Cancel</string>
   <string name="action_back">Back</string>
   <string name="action_close">Close</string>
+
+  <string name="work_offline_title">Work offline</string>
+  <string name="work_offline_choice_until_turned_off">Until I turn it off</string>
+  <string name="work_offline_choice_one_hour">For 1 hour</string>
+  <string name="work_offline_choice_four_hours">For 4 hours</string>
+  <string name="work_offline_choice_until_tomorrow">Until tomorrow morning</string>
+  <string name="work_offline_choice_until_wifi">Until I'm on Wi-Fi</string>
+  <string name="work_offline_choice_until_wifi_reconnect">Until I reconnect to Wi-Fi</string>
+  <string name="work_offline_status_until_turned_off">Working offline</string>
+  <string name="work_offline_status_until_today">Offline until %1$s</string>
+  <string name="work_offline_status_until_tomorrow">Offline until %1$s tomorrow</string>
+  <string name="work_offline_status_until_wifi">Offline until you're on Wi-Fi</string>
+  <string name="work_offline_status_until_wifi_reconnect">Offline until you reconnect to Wi-Fi</string>
+  <string name="work_offline_status_mobile_data">Offline on mobile data</string>
+  <string name="work_offline_go_online">Go online now</string>
+  <string name="work_offline_go_online_until_wifi">Go online until next Wi-Fi</string>
+  <string name="work_offline_back_online">Back online</string>
+  <plurals name="unfinished_episodes">
+    <item quantity="one">%1$d unfinished episode</item>
+    <item quantity="other">%1$d unfinished episodes</item>
+  </plurals>
+  <string name="unfinished_episodes_capped">%1$d+</string>
+  <string name="date_picker_dialog_confirm">Save</string>
+  <string name="date_picker_dialog_dismiss">Cancel</string>
+  <string name="item_actions_label">More actions</string>
+  <plurals name="server_downloads_banner">
+    <item quantity="one">%1$d episode downloading on server</item>
+    <item quantity="other">%1$d episodes downloading on server</item>
+  </plurals>
+
+  <string name="action_download_episode">Download episode for offline</string>
+  <string name="action_remove_episode_download">Remove offline episode</string>
+  <string name="action_episode_download_queued">Episode download queued</string>
+  <string name="action_episode_download_in_progress">Episode downloading</string>
 </resources>

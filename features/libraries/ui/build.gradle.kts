@@ -12,9 +12,11 @@ kotlin {
       dependencies {
         implementation(projects.data.bookinfo.api)
         implementation(projects.infra.audioplayer.api)
+        implementation(projects.infra.offline.api)
         implementation(projects.features.author.api)
         implementation(projects.features.collections.api)
         implementation(projects.features.libraries.api)
+        implementation(projects.features.management.api)
         implementation(projects.features.podcasts.api)
         implementation(projects.features.series.api)
         implementation(projects.features.sessions.api)
@@ -22,6 +24,7 @@ kotlin {
         implementation(projects.features.filters.api)
         implementation(projects.ui.appbar)
         implementation(projects.features.playlists.api)
+        implementation(projects.features.reader.api)
         implementation(projects.ui.navigation.api)
         implementation(projects.ui.theming.api)
 
@@ -45,6 +48,7 @@ kotlin {
         implementation(projects.features.settings.test)
         implementation(projects.features.user.test)
         implementation(projects.infra.audioplayer.test)
+        implementation(projects.infra.offline.test)
         implementation(projects.ui.theming.test)
       }
     }

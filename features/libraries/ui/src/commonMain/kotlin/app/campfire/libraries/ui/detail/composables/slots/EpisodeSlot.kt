@@ -4,53 +4,45 @@
 package app.campfire.libraries.ui.detail.composables.slots
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import app.campfire.audioplayer.offline.OfflineDownload
 import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.filled.MarkFinished
-import app.campfire.common.compose.icons.rounded.Download
-import app.campfire.common.compose.icons.rounded.DownloadDone
 import app.campfire.common.compose.icons.rounded.MarkFinished
 import app.campfire.common.compose.icons.rounded.PlaylistAdd
 import app.campfire.common.compose.permission.PermissionState
 import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
+import app.campfire.common.compose.widgets.EpisodeDownloadAction
 import app.campfire.common.compose.widgets.EpisodeListItem
 import app.campfire.common.compose.widgets.EpisodeListItemDefaults
 import app.campfire.common.compose.widgets.IconButtonTooltip
 import app.campfire.common.compose.widgets.dialog.ConfirmDownloadDialog
+import app.campfire.common.compose.widgets.dialog.DeleteEpisodeDialog
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.Media
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.libraries.ui.detail.LibraryItemUiEvent
+import app.campfire.offline.Download
 import app.campfire.playlists.api.dialog.AddToPlaylistDialog
 import app.campfire.playlists.api.dialog.PlaylistDialogResult
 import campfire.features.libraries.ui.generated.resources.Res
 import campfire.features.libraries.ui.generated.resources.action_add_episode_to_playlist
-import campfire.features.libraries.ui.generated.resources.action_download_episode
-import campfire.features.libraries.ui.generated.resources.action_episode_download_in_progress
-import campfire.features.libraries.ui.generated.resources.action_episode_download_queued
 import campfire.features.libraries.ui.generated.resources.action_mark_episode_finished
 import campfire.features.libraries.ui.generated.resources.action_mark_episode_not_finished
-import campfire.features.libraries.ui.generated.resources.action_remove_episode_download
 import org.jetbrains.compose.resources.stringResource
 
 class EpisodeSlot(
@@ -59,20 +51,23 @@ class EpisodeSlot(
   private val episode: PodcastEpisode,
   private val progress: MediaProgress?,
   private val isCurrentSession: Boolean,
-  private val offlineDownload: OfflineDownload?,
+  private val isQueued: Boolean,
+  private val offlineDownload: Download?,
   /** Whether the user may start a download; an existing download stays stoppable and removable. */
   private val canDownload: Boolean,
+  /** Whether the user may delete the episode from the server, which a swipe offers. */
+  private val canDelete: Boolean,
+  /** Whether deleting it starts with deleting its file chosen, the last choice confirmed. */
+  private val deleteFileByDefault: Boolean,
   private val showConfirmDownloadDialog: Boolean,
   private val addToPlaylistDialog: AddToPlaylistDialog,
+  /** Where it sits in its list, which rounds the corners of the first and last rows. */
+  private val isFirst: Boolean = true,
+  private val isLast: Boolean = true,
 ) : ContentSlot {
 
   override val id: String = "episode_${episode.id}"
   override val contentType = ContentSlot.ContentType.Episode
-
-  private val isFirst = media.episodes.indexOf(episode) == 0
-  private val isLast = media.episodes.run {
-    indexOf(episode) == lastIndex
-  }
 
   @Composable
   override fun Content(
@@ -117,6 +112,19 @@ class EpisodeSlot(
       )
     }
 
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    if (showDeleteDialog) {
+      DeleteEpisodeDialog(
+        episodeTitle = episode.title,
+        deleteFileByDefault = deleteFileByDefault,
+        onConfirm = { hardDelete ->
+          showDeleteDialog = false
+          eventSink(LibraryItemUiEvent.DeleteEpisode(episode, hardDelete))
+        },
+        onDismissRequest = { showDeleteDialog = false },
+      )
+    }
+
     val isFinished = progress?.isFinished == true
 
     Column(
@@ -127,6 +135,21 @@ class EpisodeSlot(
         episode = episode,
         mediaProgress = progress,
         isCurrentSession = isCurrentSession,
+        isQueued = isQueued,
+        onQueueChange = { queued ->
+          eventSink(
+            if (queued) {
+              LibraryItemUiEvent.AddEpisodeToQueue(episode)
+            } else {
+              LibraryItemUiEvent.RemoveEpisodeFromQueue(episode)
+            },
+          )
+        },
+        onDelete = if (canDelete) {
+          { showDeleteDialog = true }
+        } else {
+          null
+        },
         onClick = {
           eventSink(LibraryItemUiEvent.OpenEpisode(episode))
         },
@@ -144,12 +167,12 @@ class EpisodeSlot(
         },
         actions = {
           // Without permission the action only remains to stop or remove a download that exists
-          val downloadState = offlineDownload?.state ?: OfflineDownload.State.None
-          val hasActiveOrCompletedDownload = downloadState == OfflineDownload.State.Queued ||
-            downloadState == OfflineDownload.State.Downloading ||
-            downloadState == OfflineDownload.State.Completed
+          val downloadState = offlineDownload?.state
+          val hasActiveOrCompletedDownload = downloadState == Download.State.Queued ||
+            downloadState == Download.State.Downloading ||
+            downloadState == Download.State.Downloaded
           if (episode.audioTrack != null && (canDownload || hasActiveOrCompletedDownload)) {
-            DownloadEpisodeAction(
+            EpisodeDownloadAction(
               offlineDownload = offlineDownload,
               onDownloadClick = {
                 if (showConfirmDownloadDialog) {
@@ -233,107 +256,6 @@ class EpisodeSlot(
         Spacer(Modifier.height(2.dp))
       } else {
         Spacer(Modifier.height(48.dp))
-      }
-    }
-  }
-}
-
-@Composable
-private fun DownloadEpisodeAction(
-  offlineDownload: OfflineDownload?,
-  onDownloadClick: () -> Unit,
-  onStopClick: () -> Unit,
-  onRemoveClick: () -> Unit,
-) {
-  val state = offlineDownload?.state ?: OfflineDownload.State.None
-
-  val label = stringResource(
-    when (state) {
-      OfflineDownload.State.Queued -> Res.string.action_episode_download_queued
-      OfflineDownload.State.Downloading -> Res.string.action_episode_download_in_progress
-      OfflineDownload.State.Completed -> Res.string.action_remove_episode_download
-      OfflineDownload.State.None,
-      OfflineDownload.State.Failed,
-      OfflineDownload.State.Stopped,
-      -> Res.string.action_download_episode
-    },
-  )
-
-  val onClick: () -> Unit = when (state) {
-    OfflineDownload.State.Queued,
-    OfflineDownload.State.Downloading,
-    -> onStopClick
-
-    OfflineDownload.State.Completed -> onRemoveClick
-
-    OfflineDownload.State.None,
-    OfflineDownload.State.Failed,
-    OfflineDownload.State.Stopped,
-    -> onDownloadClick
-  }
-
-  IconButtonTooltip(text = label) {
-    IconButton(
-      onClick = onClick,
-      modifier = Modifier
-        .size(
-          IconButtonDefaults.extraSmallContainerSize(
-            IconButtonDefaults.IconButtonWidthOption.Uniform,
-          ),
-        ),
-      shape = IconButtonDefaults.extraSmallSquareShape,
-    ) {
-      val iconSize = IconButtonDefaults.extraSmallIconSize
-      when (state) {
-        OfflineDownload.State.Queued -> {
-          Box(
-            modifier = Modifier.size(iconSize),
-            contentAlignment = Alignment.Center,
-          ) {
-            CircularProgressIndicator(
-              strokeWidth = 2.dp,
-              modifier = Modifier.size(iconSize),
-            )
-          }
-        }
-        OfflineDownload.State.Downloading -> {
-          val downloadProgress = offlineDownload?.progress
-          Box(
-            modifier = Modifier.size(iconSize),
-            contentAlignment = Alignment.Center,
-          ) {
-            if (downloadProgress == null || downloadProgress.indeterminate) {
-              CircularProgressIndicator(
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(iconSize),
-              )
-            } else {
-              CircularProgressIndicator(
-                progress = { downloadProgress.percent },
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(iconSize),
-              )
-            }
-          }
-        }
-        OfflineDownload.State.Completed -> {
-          Icon(
-            CampfireIcons.Rounded.DownloadDone,
-            contentDescription = label,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(iconSize),
-          )
-        }
-        OfflineDownload.State.None,
-        OfflineDownload.State.Failed,
-        OfflineDownload.State.Stopped,
-        -> {
-          Icon(
-            CampfireIcons.Rounded.Download,
-            contentDescription = label,
-            modifier = Modifier.size(iconSize),
-          )
-        }
       }
     }
   }

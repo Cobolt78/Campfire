@@ -4,10 +4,12 @@
 package app.campfire.common.compose.widgets
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,32 +18,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.campfire.common.compose.extensions.thenIfNotNull
-import app.campfire.common.compose.extensions.thresholdReadoutFormat
-import app.campfire.common.compose.icons.CampfireIcons
-import app.campfire.common.compose.icons.rounded.Schedule
 import app.campfire.common.compose.theme.CampfireTheme
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.MediaType
 import app.campfire.core.model.preview.libraryItem
 import app.campfire.core.offline.OfflineStatus
+import campfire.common.compose.generated.resources.Res
+import campfire.common.compose.generated.resources.item_actions_label
 import com.slack.circuit.sharedelements.PreviewSharedElementTransitionLayout
 import com.slack.circuit.sharedelements.SharedElementTransitionScope
-import kotlin.time.Duration
+import org.jetbrains.compose.resources.stringResource
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -52,40 +54,47 @@ fun LibraryItemListItem(
   trailingContent: @Composable () -> Unit = {},
   mediaProgress: MediaProgress? = libraryItem.userMediaProgress,
   offlineStatus: OfflineStatus = OfflineStatus.None,
+  // How many of a podcast's episodes the user hasn't finished, badged on the cover when above 0
+  unfinishedEpisodes: Int = 0,
   sharedTransitionKey: String = libraryItem.id,
   sharedTransitionZIndex: Float = 0f,
   // Optional overrides used when the row should display something other than the parent
   // library item (e.g. a podcast episode within a playlist row).
   titleOverride: String? = null,
   subtitleOverride: String? = null,
-  durationOverride: Duration? = null,
+  // The facts shown on the bottom line, such as the item's length
+  meta: List<LibraryItemMeta> = listOf(libraryItem.defaultMeta),
   // An extra line under the subtitle, such as the series the item belongs to
   supportingText: String? = null,
+  // Whether an ebook's format is badged on its cover, for rows that don't say it among their facts
+  showEbookFormat: Boolean = true,
   interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+  // Whether a long press or a right click offers the item's actions, for rows that stand for the
+  // item itself rather than, say, a playlist's entry, which may be one of a podcast's episodes
+  offersActions: Boolean = false,
 ) = SharedElementTransitionScope {
   val animationScope = findAnimatedScope(SharedElementTransitionScope.AnimatedScope.Navigation)
   val shape = MaterialTheme.shapes.large
-  ElevatedCard(
-    onClick = onClick,
-    interactionSource = interactionSource,
-    colors = CardDefaults.elevatedCardColors(
-      containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-      contentColor = MaterialTheme.colorScheme.onSurface,
-    ),
-    shape = shape,
-    modifier = modifier
-      .thenIfNotNull(animationScope) { scope ->
-        sharedBounds(
-          sharedContentState = rememberSharedContentState(
-            LibraryItemSharedTransitionKey(
-              id = sharedTransitionKey,
-              type = LibraryItemSharedTransitionKey.ElementType.Bounds,
-            ),
+  val openActions = if (offersActions) rememberLibraryItemActionsOpener(libraryItem) else null
+  val actionsLabel = stringResource(Res.string.item_actions_label)
+  val colors = CardDefaults.elevatedCardColors(
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentColor = MaterialTheme.colorScheme.onSurface,
+  )
+  val cardModifier = modifier
+    .thenIfNotNull(animationScope) { scope ->
+      sharedBounds(
+        sharedContentState = rememberSharedContentState(
+          LibraryItemSharedTransitionKey(
+            id = sharedTransitionKey,
+            type = LibraryItemSharedTransitionKey.ElementType.Bounds,
           ),
-          animatedVisibilityScope = scope,
-        )
-      },
-  ) {
+        ),
+        animatedVisibilityScope = scope,
+      )
+    }
+    .onRightClick(openActions?.let { open -> { pointer -> open(pointer) } })
+  val content: @Composable ColumnScope.() -> Unit = {
     Row(
       modifier = Modifier
         .fillMaxWidth(),
@@ -119,17 +128,26 @@ fun LibraryItemListItem(
             .size(ThumbnailSize),
         )
 
-        OfflineStatusIndicator(
-          status = offlineStatus,
-          size = 20.dp,
-          modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(8.dp),
-        )
-
-        if (libraryItem.isEbookOnly) {
+        if (libraryItem.isEbookOnly && showEbookFormat) {
           EbookFormatBadge(
             format = libraryItem.media.ebookFormat.orEmpty(),
+            offlineStatus = offlineStatus,
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(8.dp),
+          )
+        } else if (unfinishedEpisodes > 0) {
+          UnfinishedEpisodesBadge(
+            count = unfinishedEpisodes,
+            offlineStatus = offlineStatus,
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(8.dp),
+          )
+        } else {
+          OfflineStatusIndicator(
+            status = offlineStatus,
+            size = 20.dp,
             modifier = Modifier
               .align(Alignment.TopEnd)
               .padding(8.dp),
@@ -214,26 +232,41 @@ fun LibraryItemListItem(
 
         Spacer(Modifier.size(4.dp))
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          Icon(
-            CampfireIcons.Rounded.Schedule,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Text(
-            text = (durationOverride ?: libraryItem.media.duration).thresholdReadoutFormat(),
-            style = MaterialTheme.typography.labelSmallEmphasized,
-          )
-        }
+        LibraryItemMetaRow(meta = meta)
       }
 
       trailingContent()
 
       Spacer(Modifier.size(8.dp))
     }
+  }
+
+  if (openActions != null) {
+    // The card's own click has no long press, so it's handled around a card without one
+    ElevatedCard(
+      colors = colors,
+      shape = shape,
+      modifier = cardModifier
+        .clip(shape)
+        .combinedClickable(
+          interactionSource = interactionSource,
+          indication = ripple(),
+          role = Role.Button,
+          onLongClickLabel = actionsLabel,
+          onLongClick = { openActions(null) },
+          onClick = onClick,
+        ),
+      content = content,
+    )
+  } else {
+    ElevatedCard(
+      onClick = onClick,
+      interactionSource = interactionSource,
+      colors = colors,
+      shape = shape,
+      modifier = cardModifier,
+      content = content,
+    )
   }
 }
 

@@ -14,7 +14,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +49,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,12 +74,15 @@ import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.offline.OfflineStatus
 import campfire.common.compose.generated.resources.Res
+import campfire.common.compose.generated.resources.item_actions_label
 import campfire.common.compose.generated.resources.placeholder_book
+import campfire.common.compose.generated.resources.unfinished_episodes
+import campfire.common.compose.generated.resources.unfinished_episodes_capped
 import campfire.common.compose.generated.resources.unknown_author_name
 import campfire.common.compose.generated.resources.unknown_library_title
 import com.slack.circuit.sharedelements.SharedElementTransitionScope
-import kotlin.random.Random
 import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
 private val CardMaxWidth = 400.dp
@@ -98,6 +102,8 @@ val LocalItemCardMarquee = compositionLocalOf { true }
 
 /**
  * @param subtitle Replaces the author line under the title; null keeps the author.
+ * @param unfinishedEpisodes How many of a podcast's episodes the user hasn't finished, badged on
+ * the cover when above 0.
  */
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -114,6 +120,7 @@ fun LibraryItemCard(
   subtitle: String? = null,
   marqueeEnabled: Boolean = LocalItemCardMarquee.current,
   offlineStatus: OfflineStatus = OfflineStatus.None,
+  unfinishedEpisodes: Int = 0,
   progress: MediaProgress? = item.userMediaProgress,
   shape: Shape = MaterialTheme.shapes.largeIncreased,
   colors: CardColors = CardDefaults.elevatedCardColors(
@@ -130,6 +137,10 @@ fun LibraryItemCard(
       SERIES_SEQUENCE_REGEX.find(name)?.groupValues?.getOrNull(1)?.let { "#$it" }
     }
 
+  // A card that handles its own taps offers the item's actions too. An episode's card leaves them
+  // out, as they'd act on the whole podcast.
+  val openActions = if (onClick != null && episode == null) rememberLibraryItemActionsOpener(item) else null
+
   ElevatedContentCard(
     modifier = modifier
       .thenIfNotNull(animationScope) { scope ->
@@ -142,10 +153,13 @@ fun LibraryItemCard(
           ),
           animatedVisibilityScope = scope,
         )
-      },
+      }
+      .onRightClick(openActions?.let { open -> { pointer -> open(pointer) } }),
     onClick = onClick,
     colors = colors,
     shape = shape,
+    onLongClick = openActions?.let { open -> { open(null) } },
+    onLongClickLabel = stringResource(Res.string.item_actions_label),
   ) {
     Box {
       Column {
@@ -174,6 +188,14 @@ fun LibraryItemCard(
               // Render the ebook format decoration
               EbookFormatDecorator(
                 format = item.media.ebookFormat.orEmpty(),
+                offlineStatus = offlineStatus,
+                isTransitioning = isTransitioning,
+              )
+            } else if (unfinishedEpisodes > 0) {
+              // Render the podcast's unfinished episode count
+              UnfinishedEpisodesDecorator(
+                count = unfinishedEpisodes,
+                offlineStatus = offlineStatus,
                 isTransitioning = isTransitioning,
               )
             } else {
@@ -235,6 +257,9 @@ private fun LibraryItemCardImage(
       imageUrl = item.media.coverImageUrl,
       contentDescription = item.media.metadata.title,
       placeholder = painterResource(Res.drawable.placeholder_book),
+      // The rendition the card is drawn at. A fixed CoverImageSize (256dp) asked a ~160dp grid cell
+      // for a larger bucket: up to 4x the pixels to download, decode and upload while scrolling
+      requestSize = Dp.Unspecified,
       shape = shape,
       imageBitmapListener = rememberThemeDispatcherListener(item.id),
       modifier = Modifier
@@ -431,6 +456,7 @@ private fun BoxScope.PodcastEpisodeDecorator(
 @Composable
 private fun BoxScope.EbookFormatDecorator(
   format: String,
+  offlineStatus: OfflineStatus,
   isTransitioning: Boolean,
 ) {
   AnimatedVisibility(
@@ -444,19 +470,23 @@ private fun BoxScope.EbookFormatDecorator(
         top = 8.dp,
       ),
   ) {
-    EbookFormatBadge(format = format)
+    EbookFormatBadge(
+      format = format,
+      offlineStatus = offlineStatus,
+    )
   }
 }
 
+/**
+ * An ebook's [format], led by its [offlineStatus] once it's downloaded or on its way.
+ */
 @Composable
 fun EbookFormatBadge(
   format: String,
   modifier: Modifier = Modifier,
+  offlineStatus: OfflineStatus = OfflineStatus.None,
 ) {
-  Text(
-    text = format.uppercase(),
-    style = MaterialTheme.typography.labelSmall,
-    color = Color.White,
+  Row(
     modifier = modifier
       .clip(CircleShape)
       .background(
@@ -466,8 +496,88 @@ fun EbookFormatBadge(
         horizontal = 8.dp,
         vertical = 4.dp,
       ),
-  )
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    if (offlineStatus != OfflineStatus.None) {
+      OfflineStatusIndicator(offlineStatus)
+    }
+
+    Text(
+      text = format.uppercase(),
+      style = MaterialTheme.typography.labelSmall,
+      color = Color.White,
+    )
+  }
 }
+
+@Composable
+private fun BoxScope.UnfinishedEpisodesDecorator(
+  count: Int,
+  offlineStatus: OfflineStatus,
+  isTransitioning: Boolean,
+) {
+  AnimatedVisibility(
+    visible = isTransitioning,
+    enter = fadeIn(),
+    exit = fadeOut(),
+    modifier = Modifier
+      .align(Alignment.TopEnd)
+      .padding(
+        end = 8.dp,
+        top = 8.dp,
+      ),
+  ) {
+    UnfinishedEpisodesBadge(
+      count = count,
+      offlineStatus = offlineStatus,
+    )
+  }
+}
+
+/**
+ * How many of a podcast's episodes the user hasn't finished, led by its [offlineStatus] once any
+ * are downloaded or on their way. Counts over 99 show as 99+.
+ */
+@Composable
+fun UnfinishedEpisodesBadge(
+  count: Int,
+  modifier: Modifier = Modifier,
+  offlineStatus: OfflineStatus = OfflineStatus.None,
+) {
+  Row(
+    modifier = modifier
+      .clip(CircleShape)
+      .background(
+        color = MaterialTheme.colorScheme.scrim.copy(0.68f),
+      )
+      .padding(
+        horizontal = 8.dp,
+        vertical = 4.dp,
+      ),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    if (offlineStatus != OfflineStatus.None) {
+      OfflineStatusIndicator(offlineStatus)
+    }
+
+    // Read out in full, as the capped number on its own doesn't say what it counts
+    val description = pluralStringResource(Res.plurals.unfinished_episodes, count, count)
+    Text(
+      text = if (count > MaxBadgedEpisodes) {
+        stringResource(Res.string.unfinished_episodes_capped, MaxBadgedEpisodes)
+      } else {
+        count.toString()
+      },
+      style = MaterialTheme.typography.labelSmall,
+      color = Color.White,
+      modifier = Modifier.semantics { contentDescription = description },
+    )
+  }
+}
+
+private const val MaxBadgedEpisodes = 99
 
 @Composable
 private fun LibraryItemCardInformation(
@@ -521,9 +631,7 @@ fun ItemCardInformation(
 ) = SharedElementTransitionScope {
   val animationScope = findAnimatedScope(SharedElementTransitionScope.AnimatedScope.Navigation)
 
-  val marqueeDelay = remember {
-    Random.nextInt(1_200, 2_000)
-  }
+  val marqueeDwell = rememberCardMarqueeDwellMillis()
 
   val marqueeVelocity = remember {
     LibraryItemMarqueeVelocityRange.random().dp
@@ -554,12 +662,7 @@ fun ItemCardInformation(
             )
           }
         }
-        .thenIf(marqueeEnabled) {
-          basicMarquee(
-            velocity = marqueeVelocity,
-            initialDelayMillis = marqueeDelay,
-          )
-        }
+        .cardMarquee(marqueeEnabled, marqueeVelocity, marqueeDwell)
         .padding(horizontal = 16.dp),
     )
     Text(
@@ -569,12 +672,7 @@ fun ItemCardInformation(
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier
-        .thenIf(marqueeEnabled) {
-          basicMarquee(
-            velocity = marqueeVelocity,
-            initialDelayMillis = marqueeDelay,
-          )
-        }
+        .cardMarquee(marqueeEnabled, marqueeVelocity, marqueeDwell)
         .padding(horizontal = 16.dp),
     )
   }

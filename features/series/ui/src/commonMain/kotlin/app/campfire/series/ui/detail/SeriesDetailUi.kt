@@ -34,7 +34,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import app.campfire.audioplayer.offline.OfflineDownload
 import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.rounded.Download
 import app.campfire.common.compose.permission.PermissionState
@@ -42,7 +41,6 @@ import app.campfire.common.compose.permission.rememberPostNotificationPermission
 import app.campfire.common.compose.widgets.IconButtonTooltip
 import app.campfire.series.ui.detail.composables.ConfirmDownloadSeriesDialog
 import campfire.features.series.ui.generated.resources.action_download_series
-import app.campfire.audioplayer.offline.asWidgetStatus
 import app.campfire.common.compose.CampfireWindowInsets
 import app.campfire.common.compose.extensions.plus
 import app.campfire.common.compose.widgets.CampfireTopAppBar
@@ -60,7 +58,9 @@ import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.SeriesId
 import app.campfire.core.model.SeriesSequence
+import app.campfire.core.model.isDatedSeries
 import app.campfire.core.offline.OfflineStatus
+import app.campfire.offline.statusOf
 import app.campfire.series.ui.detail.composables.ConfirmSeriesProgressDialog
 import app.campfire.series.ui.detail.composables.MissingSeriesBookCard
 import app.campfire.series.ui.detail.composables.SeriesProgressAction
@@ -81,22 +81,27 @@ fun SeriesDetail(
   state: SeriesDetailUiState,
   modifier: Modifier = Modifier,
 ) = SharedElementTransitionScope {
+  // Capture only what callbacks read: a lambda capturing the whole state is rebuilt on every state
+  // change, and every item it reaches then recomposes
+  val eventSink = state.eventSink
+  val offlineStates = state.offlineStates
+
   val scrollBehavior = adaptiveEnterAlwaysScrollBehavior()
   var confirmProgressAction by remember { mutableStateOf<SeriesProgressAction?>(null) }
   val seriesItems = state.seriesContentState.dataOrNull.orEmpty()
 
   val unlistenedDownloadable = remember(seriesItems, state.offlineStates) {
     seriesItems.filter { item ->
-      val dl = state.offlineStates[item.id]
-      val isDownloadedOrActive = dl?.state == OfflineDownload.State.Completed || dl?.isActive == true
+      val dl = state.offlineStates[item.id]?.audiobook
+      val isDownloadedOrActive = dl?.let { it.isAvailable || it.isInProgress } == true
       item.userMediaProgress?.isFinished != true && !isDownloadedOrActive
     }
   }
 
   val completedDownloadable = remember(seriesItems, state.offlineStates) {
     seriesItems.filter { item ->
-      val dl = state.offlineStates[item.id]
-      val isDownloadedOrActive = dl?.state == OfflineDownload.State.Completed || dl?.isActive == true
+      val dl = state.offlineStates[item.id]?.audiobook
+      val isDownloadedOrActive = dl?.let { it.isAvailable || it.isInProgress } == true
       item.userMediaProgress?.isFinished == true && !isDownloadedOrActive
     }
   }
@@ -121,7 +126,7 @@ fun SeriesDetail(
         contentPadding = WindowInsets.statusBars
           .asPaddingValues(),
         navigationIcon = {
-          NavigationBackButton(onClick = { state.eventSink(SeriesDetailUiEvent.Back) })
+          NavigationBackButton(onClick = { eventSink(SeriesDetailUiEvent.Back) })
         },
         actions = {
           if (state.canDownload && seriesItems.isNotEmpty()) {
@@ -174,9 +179,9 @@ fun SeriesDetail(
         seriesName = screen.seriesName,
         items = state.seriesContentState.data,
         missingSection = state.missingSection,
-        offlineStatus = { state.offlineStates[it].asWidgetStatus() },
-        onLibraryItemClick = { state.eventSink(SeriesDetailUiEvent.LibraryItemClick(it)) },
-        onMissingBookClick = { url -> state.eventSink(SeriesDetailUiEvent.MissingBookClick(url)) },
+        offlineStatus = { offlineStates.statusOf(it) },
+        onLibraryItemClick = { eventSink(SeriesDetailUiEvent.LibraryItemClick(it)) },
+        onMissingBookClick = { url -> eventSink(SeriesDetailUiEvent.MissingBookClick(url)) },
         contentPadding = paddingValues,
       )
     }
@@ -208,7 +213,7 @@ fun SeriesDetail(
       },
       onConfirm = {
         confirmProgressAction = null
-        state.eventSink(
+        eventSink(
           when (action) {
             SeriesProgressAction.MarkFinished -> SeriesDetailUiEvent.MarkSeriesFinished
             SeriesProgressAction.MarkNotFinished -> SeriesDetailUiEvent.MarkSeriesNotFinished
@@ -233,6 +238,10 @@ private fun LoadedState(
   contentPadding: PaddingValues = PaddingValues(),
   gridState: LazyGridState = rememberLazyGridState(),
 ) {
+  // Dated series read "#2026.10.10" rather than "Book 2026.10.10", for every book alike.
+  val bookNumbered = remember(items, seriesId) {
+    !isDatedSeries(items.mapNotNull { it.media.metadata.seriesSequence(seriesId) })
+  }
   LazyVerticalGrid(
     columns = GridCells.Fixed(2),
     state = gridState,
@@ -265,8 +274,10 @@ private fun LoadedState(
         item = item,
         // Same "Book 2 · 2014" line as the missing books, in place of the author.
         subtitle = seriesBookLabel(
-          position = resolvedPosition,
+          position = item.media.metadata.seriesSequence(seriesId)?.formattedSequence
+            ?: seqNumber,
           year = item.media.metadata.publishedYear,
+          bookNumbered = bookNumbered,
         ),
         seriesBadge = seriesBadge,
         sharedTransitionKey = item.id + seriesName,

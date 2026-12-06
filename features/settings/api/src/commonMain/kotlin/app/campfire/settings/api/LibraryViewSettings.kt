@@ -26,6 +26,13 @@ interface LibraryViewSettings {
   var librarySortDirection: SortDirection
   fun observeLibrarySortDirection(): StateFlow<SortDirection>
 
+  /** Podcast libraries sort by their own keys, so they keep a choice apart from book libraries. */
+  var podcastSortMode: ContentSortMode
+  fun observePodcastSortMode(): StateFlow<ContentSortMode>
+
+  var podcastSortDirection: SortDirection
+  fun observePodcastSortDirection(): StateFlow<SortDirection>
+
   var authorsSortMode: ContentSortMode
   fun observeAuthorsSortMode(): StateFlow<ContentSortMode>
 
@@ -73,4 +80,15 @@ interface LibraryViewSettings {
 
   var homeShelfOrder: List<String>
   fun observeHomeShelfOrder(): StateFlow<List<String>>
+
+  /**
+   * Whether deleting a book or podcast from the server starts with deleting its files chosen: the
+   * last choice confirmed, and its files until there is one.
+   */
+  var deleteItemFilesByDefault: Boolean
+  fun observeDeleteItemFilesByDefault(): StateFlow<Boolean>
+
+  /** [deleteItemFilesByDefault] for podcast episodes, which keep a choice of their own. */
+  var deleteEpisodeFilesByDefault: Boolean
+  fun observeDeleteEpisodeFilesByDefault(): StateFlow<Boolean>
 }

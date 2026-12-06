@@ -112,5 +112,6 @@ class SleepTimerSideSheetRenderTest {
     override val audioPlayerHolder: AudioPlayerHolder = FakeAudioPlayerHolder()
     override val sessionsRepository: SessionsRepository = FakeSessionsRepository()
     override val sleepSettings: SleepSettings = FakeSleepSettings()
+    override val audioPlayerHolder: AudioPlayerHolder = FakeAudioPlayerHolder()
   }
 }

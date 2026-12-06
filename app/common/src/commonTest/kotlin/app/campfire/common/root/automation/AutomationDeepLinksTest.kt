@@ -5,8 +5,10 @@ package app.campfire.common.root.automation
 
 import app.campfire.account.api.BackedUpAccount
 import app.campfire.audioplayer.PlaybackController
+import app.campfire.audioplayer.QueueOnStop
 import app.campfire.auth.api.AuthRepository
 import app.campfire.auth.api.model.ServerStatus
+import app.campfire.common.screens.DownloadsScreen
 import app.campfire.common.screens.HomeScreen
 import app.campfire.common.screens.SettingsScreen
 import app.campfire.common.screens.StatisticsScreen
@@ -14,6 +16,7 @@ import app.campfire.core.filter.ContentFilter
 import app.campfire.core.model.Library
 import app.campfire.core.model.LibraryId
 import app.campfire.core.model.LibraryItem
+import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.MediaType
 import app.campfire.core.model.NetworkSettings
 import app.campfire.core.model.PlayMethod
@@ -62,6 +65,7 @@ class AutomationDeepLinksTest {
     assertThat(AutomationScreens.resolve(DeepLink.Navigate("home"))).isEqualTo(HomeScreen)
     assertThat(AutomationScreens.resolve(DeepLink.Navigate("library"))).isEqualTo(LibraryScreen())
     assertThat(AutomationScreens.resolve(DeepLink.Navigate("statistics"))).isEqualTo(StatisticsScreen)
+    assertThat(AutomationScreens.resolve(DeepLink.Navigate("downloads"))).isEqualTo(DownloadsScreen)
     assertThat(AutomationScreens.resolve(DeepLink.Navigate("theme_picker"))).isEqualTo(ThemePickerScreen)
     assertThat(AutomationScreens.resolve(DeepLink.Navigate("library_item", "abc")))
       .isEqualTo(LibraryItemScreen("abc"))
@@ -184,11 +188,12 @@ class AutomationDeepLinksTest {
       chapterId: Int?,
       episodeId: PodcastEpisodeId?,
       methodOverride: PlayMethod?,
+      requeueCurrent: Boolean,
     ) {
       started += itemId
     }
 
-    override fun stopSession(itemId: String, clearQueue: Boolean, episodeId: PodcastEpisodeId?) {
+    override fun stopSession(itemId: String, queue: QueueOnStop, episodeId: PodcastEpisodeId?) {
       stopped += itemId
     }
   }
@@ -284,6 +289,11 @@ class AutomationDeepLinksTest {
       sortMode: ContentSortMode,
       sortDirection: SortDirection,
     ): Flow<Int?> = flowOf(null)
+    override fun observeUnfinishedEpisodes(
+      filter: ContentFilter?,
+      sortMode: ContentSortMode,
+      sortDirection: SortDirection,
+    ): Flow<Map<LibraryItemId, Int>> = flowOf(emptyMap())
     override suspend fun setCurrentLibrary(library: Library) {
       selected = library
     }

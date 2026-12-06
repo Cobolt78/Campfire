@@ -8,6 +8,7 @@ import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisodeId
 import app.campfire.user.api.MediaProgressKey
 import app.campfire.user.api.MediaProgressRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -71,12 +72,55 @@ class FakeMediaProgressRepository : MediaProgressRepository {
     invocations += Invocation.MarkNotFinished(libraryItemId, episodeId)
   }
 
+  var setFinishedAtResult: Result<Unit> = Result.success(Unit)
+
+  /** Holds a finish date's save until completed, where set. */
+  var setFinishedAtGate: CompletableDeferred<Unit>? = null
+
+  /** How many finish dates' saves have run to their end. */
+  var setFinishedAtCompletions = 0
+    private set
+
+  override suspend fun setFinishedAt(
+    libraryItemId: LibraryItemId,
+    finishedAt: Long,
+    episodeId: PodcastEpisodeId?,
+  ): Result<Unit> {
+    invocations += Invocation.SetFinishedAt(libraryItemId, finishedAt, episodeId)
+    setFinishedAtGate?.await()
+    setFinishedAtCompletions++
+    return setFinishedAtResult
+  }
+
+  var setStartedAtResult: Result<Unit> = Result.success(Unit)
+  override suspend fun setStartedAt(
+    libraryItemId: LibraryItemId,
+    startedAt: Long,
+    episodeId: PodcastEpisodeId?,
+  ): Result<Unit> {
+    invocations += Invocation.SetStartedAt(libraryItemId, startedAt, episodeId)
+    return setStartedAtResult
+  }
+
+  var restoreProgressResult: Result<Unit> = Result.success(Unit)
+  override suspend fun restoreProgress(
+    libraryItemId: LibraryItemId,
+    episodeId: PodcastEpisodeId?,
+  ): Result<Unit> {
+    invocations += Invocation.RestoreProgress(libraryItemId, episodeId)
+    return restoreProgressResult
+  }
+
   override suspend fun markAllFinished(keys: List<MediaProgressKey>) {
     invocations += Invocation.MarkAllFinished(keys)
   }
 
   override suspend fun markAllNotFinished(keys: List<MediaProgressKey>) {
     invocations += Invocation.MarkAllNotFinished(keys)
+  }
+
+  override suspend fun updateEbookProgress(libraryItemId: LibraryItemId, location: String, progress: Float) {
+    invocations += Invocation.UpdateEbookProgress(libraryItemId, location, progress)
   }
 
   sealed interface Invocation {
@@ -106,7 +150,26 @@ class FakeMediaProgressRepository : MediaProgressRepository {
       val libraryItemId: LibraryItemId,
       val episodeId: PodcastEpisodeId? = null,
     ) : Invocation
+    data class SetFinishedAt(
+      val libraryItemId: LibraryItemId,
+      val finishedAt: Long,
+      val episodeId: PodcastEpisodeId? = null,
+    ) : Invocation
+    data class SetStartedAt(
+      val libraryItemId: LibraryItemId,
+      val startedAt: Long,
+      val episodeId: PodcastEpisodeId? = null,
+    ) : Invocation
+    data class RestoreProgress(
+      val libraryItemId: LibraryItemId,
+      val episodeId: PodcastEpisodeId? = null,
+    ) : Invocation
     data class MarkAllFinished(val keys: List<MediaProgressKey>) : Invocation
     data class MarkAllNotFinished(val keys: List<MediaProgressKey>) : Invocation
+    data class UpdateEbookProgress(
+      val libraryItemId: LibraryItemId,
+      val location: String,
+      val progress: Float,
+    ) : Invocation
   }
 }

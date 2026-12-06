@@ -18,7 +18,6 @@ import app.campfire.analytics.events.ContentSelected
 import app.campfire.analytics.events.ContentType
 import app.campfire.audioplayer.battery.BatteryOptimization
 import app.campfire.audioplayer.battery.NoOpBatteryOptimization
-import app.campfire.audioplayer.offline.OfflineDownloadManager
 import app.campfire.bookinfo.api.BookInfoRegistry
 import app.campfire.bookinfo.api.UpcomingRelease
 import app.campfire.common.compose.lifecycle.RefreshOnForegroundStaleOut
@@ -54,6 +53,9 @@ import app.campfire.home.api.model.ShelfIds
 import app.campfire.libraries.api.LibraryItemRepository
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.api.screen.LibraryScreen
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.Downloads
+import app.campfire.offline.observeByItem
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressKey
 import app.campfire.user.api.MediaProgressRepository
@@ -88,7 +90,7 @@ class HomePresenter(
   private val navigator: Navigator,
   private val homeRepository: HomeRepository,
   private val mediaProgressRepository: MediaProgressRepository,
-  private val offlineDownloadManager: OfflineDownloadManager,
+  private val downloads: Downloads,
   private val libraryItemRepository: LibraryItemRepository,
   private val bookInfoRegistry: BookInfoRegistry,
   private val libraryViewSettings: LibraryViewSettings,
@@ -164,15 +166,15 @@ class HomePresenter(
     }.collectAsState(emptyList())
 
     val completedDownloadEntries by remember {
-      offlineDownloadManager.observeAll()
-        .map { downloads ->
-          downloads.filter { it.isCompleted }
+      downloads.observeAll()
+        .map { list ->
+          list.filter { it.content is DownloadContent.Audiobook && it.isAvailable }
         }
         .distinctUntilChanged()
-        .mapLatest { downloads ->
-          downloads.mapNotNull { dl ->
+        .mapLatest { list ->
+          list.mapNotNull { dl ->
             try {
-              val item = libraryItemRepository.getLibraryItem(dl.libraryItemId)
+              val item = libraryItemRepository.getLibraryItem(dl.content.itemId)
               dl to item
             } catch (e: CancellationException) {
               throw e
@@ -246,8 +248,8 @@ class HomePresenter(
               customOrder = downloadsCustomOrder,
               libraryItem = { (_, item) -> item },
               progress = { (_, item) -> findUserMediaProgress(item, userMediaProgress) },
-              downloadUpdateTimeMs = { (dl, _) -> dl.updateTimeMs },
-              downloadContentLength = { (dl, _) -> dl.contentLength },
+              downloadUpdateTimeMs = { (dl, _) -> dl.updatedAtMs },
+              downloadContentLength = { (dl, _) -> dl.totalBytes.takeIf { it > 0L } ?: dl.bytes },
             ).map { (_, item) -> item }
 
             withUpcoming.add(
@@ -285,22 +287,8 @@ class HomePresenter(
     }
 
     val offlineDownloads by remember {
-      combine(
-        snapshotFlow { shelfEntities.values }
-          .map { responses ->
-            responses
-              .mapNotNull { it.dataOrNull }
-              .flatten()
-              .filterIsInstance<LibraryItem>()
-          },
-        snapshotFlow { completedDownloads },
-      ) { fromShelves, fromDownloads ->
-        (fromShelves + fromDownloads).distinctBy { it.id }
-      }
-      .flatMapLatest { libraryItems ->
-        offlineDownloadManager.observeForItems(libraryItems)
-          .map { it.toPersistentMap() }
-      }
+      downloads.observeByItem()
+        .map { it.toPersistentMap() }
     }.collectAsState(persistentMapOf())
 
     return HomeUiState(

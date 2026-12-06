@@ -3,6 +3,7 @@
 
 package app.campfire.podcasts.ui.latest
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,17 +41,24 @@ import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.filled.MarkFinished
 import app.campfire.common.compose.icons.rounded.MarkFinished
 import app.campfire.common.compose.icons.rounded.PlaylistAdd
+import app.campfire.common.compose.permission.PermissionState
+import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
 import app.campfire.common.compose.widgets.ContentPagingScaffold
+import app.campfire.common.compose.widgets.EpisodeDownloadAction
 import app.campfire.common.compose.widgets.EpisodeListItem
 import app.campfire.common.compose.widgets.EpisodeListItemDefaults
 import app.campfire.common.compose.widgets.IconButtonTooltip
 import app.campfire.common.compose.widgets.ItemImage
+import app.campfire.common.compose.widgets.ServerDownloadsBanner
+import app.campfire.common.compose.widgets.dialog.ConfirmDownloadDialog
+import app.campfire.common.compose.widgets.dialog.DeleteEpisodeDialog
 import app.campfire.core.di.UserScope
 import app.campfire.core.extensions.asDate
 import app.campfire.core.extensions.capitalized
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.model.preview.mediaProgress
+import app.campfire.offline.Download
 import app.campfire.playlists.api.dialog.PlaylistDialogResult
 import app.campfire.podcasts.api.LatestEpisode
 import app.campfire.podcasts.api.screen.LatestEpisodesScreen
@@ -93,11 +101,58 @@ fun LatestEpisodesUi(
     )
   }
 
+  var pendingDeleteEpisode by remember { mutableStateOf<LatestEpisode?>(null) }
+  pendingDeleteEpisode?.let { request ->
+    DeleteEpisodeDialog(
+      episodeTitle = request.episode.title,
+      deleteFileByDefault = state.deleteFileByDefault,
+      onConfirm = { hardDelete ->
+        pendingDeleteEpisode = null
+        state.eventSink(LatestEpisodesUiEvent.DeleteEpisode(request, hardDelete))
+      },
+      onDismissRequest = { pendingDeleteEpisode = null },
+    )
+  }
+
+  var pendingDownloadEpisode by remember { mutableStateOf<LatestEpisode?>(null) }
+  var doNotShowDownloadConfirmationAgain by remember { mutableStateOf(false) }
+  val postNotificationPermissionState = rememberPostNotificationPermissionState { granted ->
+    val episode = pendingDownloadEpisode
+    if (granted && episode != null) {
+      state.eventSink(LatestEpisodesUiEvent.DownloadEpisode(episode, doNotShowDownloadConfirmationAgain))
+      pendingDownloadEpisode = null
+    }
+  }
+  pendingDownloadEpisode?.let { request ->
+    ConfirmDownloadDialog(
+      title = request.episode.title,
+      sizeInBytes = request.episode.sizeInBytes,
+      onConfirm = { doNotShowAgain ->
+        if (postNotificationPermissionState is PermissionState.Granted) {
+          state.eventSink(LatestEpisodesUiEvent.DownloadEpisode(request, doNotShowAgain))
+          pendingDownloadEpisode = null
+        } else {
+          doNotShowDownloadConfirmationAgain = doNotShowAgain
+          postNotificationPermissionState.launchPermissionRequest()
+        }
+      },
+      onDismissRequest = { pendingDownloadEpisode = null },
+    )
+  }
+
   Scaffold(
     topBar = { campfireAppBar(Modifier, appBarBehavior) },
     modifier = modifier.nestedScroll(appBarBehavior.nestedScrollConnection),
     contentWindowInsets = CampfireWindowInsets,
   ) { paddingValues ->
+    // Capture only what callbacks read: a lambda capturing the whole state is rebuilt on every state
+    // change, and every row it reaches then recomposes
+    val eventSink = state.eventSink
+    val mediaProgress = state.mediaProgress
+    val playingItem = state.playingItem
+    val queuedEpisodeIds = state.queuedEpisodeIds
+    val episodeDownloads = state.episodeDownloads
+    val showConfirmDownloadDialog = state.showConfirmDownloadDialog
     ContentPagingScaffold(
       lazyPagingItems = state.episodes,
       emptyMessage = stringResource(Res.string.latest_episodes_empty),
@@ -106,7 +161,7 @@ fun LatestEpisodesUi(
       LatestEpisodesList(
         items = state.episodes,
         onPlayClick = { episode ->
-          state.eventSink(
+          eventSink(
             LatestEpisodesUiEvent.PlayEpisode(
               libraryItemId = episode.episode.libraryItemId,
               episodeId = episode.episode.id,
@@ -114,7 +169,7 @@ fun LatestEpisodesUi(
           )
         },
         onRowClick = { episode ->
-          state.eventSink(
+          eventSink(
             LatestEpisodesUiEvent.OpenPodcast(episode),
           )
         },
@@ -122,18 +177,49 @@ fun LatestEpisodesUi(
           pendingPlaylistEpisode = episode
         },
         onMarkFinishedClick = { episode ->
-          state.eventSink(LatestEpisodesUiEvent.MarkFinished(episode))
+          eventSink(LatestEpisodesUiEvent.MarkFinished(episode))
         },
         onMarkNotFinishedClick = { episode ->
-          state.eventSink(LatestEpisodesUiEvent.MarkNotFinished(episode))
+          eventSink(LatestEpisodesUiEvent.MarkNotFinished(episode))
         },
+        onQueueChange = { episode, queued ->
+          eventSink(
+            if (queued) {
+              LatestEpisodesUiEvent.AddToQueue(episode)
+            } else {
+              LatestEpisodesUiEvent.RemoveFromQueue(episode)
+            },
+          )
+        },
+        onDeleteClick = if (state.canDeleteEpisodes) {
+          { episode -> pendingDeleteEpisode = episode }
+        } else {
+          null
+        },
+        onDownloadClick = { episode ->
+          if (showConfirmDownloadDialog) {
+            pendingDownloadEpisode = episode
+          } else {
+            eventSink(LatestEpisodesUiEvent.DownloadEpisode(episode))
+          }
+        },
+        onStopDownloadClick = { episode ->
+          eventSink(LatestEpisodesUiEvent.StopDownload(episode))
+        },
+        onRemoveDownloadClick = { episode ->
+          eventSink(LatestEpisodesUiEvent.RemoveDownload(episode))
+        },
+        isEpisodeQueued = { episode -> episode.id in queuedEpisodeIds },
+        downloadForEpisode = { episode -> episodeDownloads[episode.id] },
+        canDownload = state.canDownload,
         progressForEpisode = { episode ->
-          state.mediaProgress[MediaProgressKey(episode.libraryItemId, episode.id)]
+          mediaProgress[MediaProgressKey(episode.libraryItemId, episode.id)]
         },
         hasSessionForEpisode = { episode ->
-          state.currentSession?.libraryItem?.id == episode.libraryItemId &&
-            state.currentSession.episodeId == episode.id
+          playingItem?.matches(episode.libraryItemId, episode.id) == true
         },
+        serverDownloadCount = state.serverDownloadCount,
+        onServerDownloadsClick = { eventSink(LatestEpisodesUiEvent.ServerDownloadsClick) },
         contentPadding = paddingValues + PaddingValues(horizontal = 16.dp),
       )
     }
@@ -148,8 +234,19 @@ private fun LatestEpisodesList(
   onAddToPlaylistClick: (LatestEpisode) -> Unit,
   onMarkFinishedClick: (LatestEpisode) -> Unit,
   onMarkNotFinishedClick: (LatestEpisode) -> Unit,
+  onQueueChange: (LatestEpisode, queued: Boolean) -> Unit,
+  /** Asks to delete an episode from the server, or null if the account can't. */
+  onDeleteClick: ((LatestEpisode) -> Unit)?,
+  onDownloadClick: (LatestEpisode) -> Unit,
+  onStopDownloadClick: (LatestEpisode) -> Unit,
+  onRemoveDownloadClick: (LatestEpisode) -> Unit,
+  isEpisodeQueued: (PodcastEpisode) -> Boolean,
+  downloadForEpisode: (PodcastEpisode) -> Download?,
+  canDownload: Boolean,
   progressForEpisode: (PodcastEpisode) -> MediaProgress?,
   hasSessionForEpisode: (PodcastEpisode) -> Boolean,
+  serverDownloadCount: Int,
+  onServerDownloadsClick: () -> Unit,
   modifier: Modifier = Modifier,
   contentPadding: PaddingValues = PaddingValues(),
 ) {
@@ -160,6 +257,19 @@ private fun LatestEpisodesList(
     modifier = modifier.fillMaxSize(),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
+    // Always the first item, collapsed while nothing downloads: a list at its top stays anchored
+    // here and shows the banner as it appears, rather than keeping the first episode at the top
+    // with the banner just out of view above it
+    item(key = "server-downloads") {
+      AnimatedVisibility(visible = serverDownloadCount > 0) {
+        ServerDownloadsBanner(
+          count = serverDownloadCount,
+          onClick = onServerDownloadsClick,
+          modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+        )
+      }
+    }
+
     items(
       count = items.itemCount,
       key = items.itemKey { it.episode.id },
@@ -192,6 +302,9 @@ private fun LatestEpisodesList(
             episode = item.episode,
             mediaProgress = episodeProgress,
             isCurrentSession = isCurrentSession,
+            isQueued = isEpisodeQueued(item.episode),
+            onQueueChange = { queued -> onQueueChange(item, queued) },
+            onDelete = onDeleteClick?.let { onDelete -> { onDelete(item) } },
             onClick = { onRowClick(item) },
             onPlayClick = { onPlayClick(item) },
             modifier = Modifier.fillMaxWidth(),
@@ -220,6 +333,19 @@ private fun LatestEpisodesList(
               }
             },
             actions = {
+              // Without permission the action only remains to stop or remove a download that exists
+              val offlineDownload = downloadForEpisode(item.episode)
+              val hasActiveOrCompletedDownload = offlineDownload?.isInProgress == true ||
+                offlineDownload?.isAvailable == true
+              if (item.episode.audioTrack != null && (canDownload || hasActiveOrCompletedDownload)) {
+                EpisodeDownloadAction(
+                  offlineDownload = offlineDownload,
+                  onDownloadClick = { onDownloadClick(item) },
+                  onStopClick = { onStopDownloadClick(item) },
+                  onRemoveClick = { onRemoveDownloadClick(item) },
+                )
+              }
+
               val addToPlaylistLabel = stringResource(Res.string.action_add_episode_to_playlist)
               IconButtonTooltip(text = addToPlaylistLabel) {
                 IconButton(

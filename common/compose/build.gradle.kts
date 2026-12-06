@@ -13,6 +13,8 @@ kotlin {
         api(projects.core)
         api(projects.common.screens)
         api(projects.features.settings.api)
+        api(projects.data.network.api)
+        api(projects.infra.offline.api)
 
         api(libs.androidx.paging.compose)
         api(libs.circuit.foundation)
@@ -42,6 +44,7 @@ kotlin {
     commonTest {
       dependencies {
         implementation(libs.bundles.test.common)
+        implementation(libs.bundles.test.impl)
       }
     }
 

@@ -10,27 +10,45 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import app.campfire.audioplayer.offline.OfflineDownloadManager
+import app.campfire.analytics.Analytics
+import app.campfire.analytics.events.ActionEvent
+import app.campfire.analytics.events.Click
+import app.campfire.common.compose.layout.LocalSnackBarHost
 import app.campfire.core.coroutines.DispatcherProvider
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.coroutines.map
 import app.campfire.core.di.UserScope
 import app.campfire.core.logging.bark
 import app.campfire.core.model.LibraryItem
-import app.campfire.core.model.Media
 import app.campfire.core.model.MediaType
 import app.campfire.core.session.UserSession
 import app.campfire.core.session.requiredUser
+import app.campfire.libraries.api.ItemChangeNotAllowedException
 import app.campfire.libraries.api.LibraryItemRepository
+import app.campfire.libraries.api.RescanResult
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.ui.detail.book.BookPresenter
+import app.campfire.libraries.ui.detail.manage.QuickMatcher
+import app.campfire.libraries.ui.detail.manage.itemActions
 import app.campfire.libraries.ui.detail.podcast.PodcastPresenter
+import app.campfire.management.api.match.MatchProvider
+import app.campfire.management.api.screen.ItemEditorScreen
+import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.settings.api.ThemeSettings
 import app.campfire.ui.theming.api.SwatchSelector
 import app.campfire.ui.theming.api.ThemeManager
+import campfire.features.libraries.ui.generated.resources.Res
+import campfire.features.libraries.ui.generated.resources.item_delete_failed
+import campfire.features.libraries.ui.generated.resources.item_delete_not_allowed
+import campfire.features.libraries.ui.generated.resources.item_rescan_failed
+import campfire.features.libraries.ui.generated.resources.item_rescan_not_allowed
+import campfire.features.libraries.ui.generated.resources.item_rescan_nothing
+import campfire.features.libraries.ui.generated.resources.item_rescan_up_to_date
+import campfire.features.libraries.ui.generated.resources.item_rescan_updated
 import com.r0adkll.swatchbuckler.compose.Schema
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.foundation.NonPausablePresenter
+import com.slack.circuit.retained.collectAsRetainedState
 import com.slack.circuit.retained.rememberRetained
 import com.slack.circuit.runtime.Navigator
 import dev.zacsweers.metro.Inject
@@ -39,6 +57,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.getString
 
 @CircuitInject(LibraryItemScreen::class, UserScope::class)
 @Inject
@@ -47,12 +66,13 @@ class LibraryItemPresenter(
   private val navigator: Navigator,
   private val userSession: UserSession,
   private val repository: LibraryItemRepository,
+  private val quickMatcher: QuickMatcher,
   private val bookPresenter: BookPresenter,
   private val podcastPresenter: PodcastPresenter,
   private val themeManager: ThemeManager,
   private val themeSettings: ThemeSettings,
+  private val libraryViewSettings: LibraryViewSettings,
   private val dispatcherProvider: DispatcherProvider,
-  private val offlineDownloadManager: OfflineDownloadManager,
 ) : NonPausablePresenter<LibraryItemUiState> {
 
   @Suppress("UNCHECKED_CAST")
@@ -61,11 +81,13 @@ class LibraryItemPresenter(
   override fun present(): LibraryItemUiState {
     val scope = rememberCoroutineScope()
 
+    // Retained so that coming back to this screen composes the book or podcast presenter on its
+    // first frame, which their own retained state needs to be restored rather than dropped
     val libraryItemContentState by remember {
       repository.observeLibraryItem(screen.libraryItemId)
         .map { LoadState.Loaded(it) as LoadState<LibraryItem> }
         .catch { emit(LoadState.Error as LoadState<LibraryItem>) }
-    }.collectAsState(LoadState.Loading)
+    }.collectAsRetainedState(LoadState.Loading)
 
     val contentState = libraryItemContentState.map { libraryItem ->
       when (libraryItem.mediaType) {
@@ -96,15 +118,28 @@ class LibraryItemPresenter(
       } else themeManager.observeSwatchFor(screen.libraryItemId)
     }.collectAsState(null)
 
-    var errorMessage by rememberRetained { mutableStateOf<String?>(null) }
+    var quickMatchSource by rememberRetained { mutableStateOf<MatchProvider?>(null) }
+    // The app's own, so what a change did is told without passing it through the screen's state,
+    // and which outlasts this screen to offer undoing a quick match
+    val snackbarHost = LocalSnackBarHost.current
+
+    val deleteFilesByDefault by remember {
+      libraryViewSettings.observeDeleteItemFilesByDefault()
+    }.collectAsState()
+
+    val user = userSession.requiredUser
+    val libraryItem = libraryItemContentState.dataOrNull
+    val itemActions = remember(user, libraryItem) { libraryItem?.let { user.itemActions(it) }.orEmpty() }
 
     return LibraryItemUiState(
-      user = userSession.requiredUser,
-      libraryItem = libraryItemContentState.dataOrNull,
+      user = user,
+      libraryItem = libraryItem,
       theme = theme,
       swatch = swatch,
       contentState = contentState,
-      errorMessage = errorMessage,
+      itemActions = itemActions,
+      quickMatchSource = quickMatchSource?.name,
+      deleteFilesByDefault = deleteFilesByDefault,
     ) { event ->
       when (event) {
         LibraryItemUiEvent.OnBack -> navigator.pop()
@@ -119,28 +154,72 @@ class LibraryItemPresenter(
         }
 
         is LibraryItemUiEvent.DeleteItemClick -> {
-          val item = libraryItemContentState.dataOrNull ?: return@LibraryItemUiState
+          if (libraryItemContentState.dataOrNull == null) return@LibraryItemUiState
+          // The next delete starts from this one's choice
+          libraryViewSettings.deleteItemFilesByDefault = event.hardDelete
           scope.launch {
+            // The repository purges the item and its downloads
             repository.deleteLibraryItem(screen.libraryItemId, event.hardDelete)
-              .onSuccess {
-                runCatching {
-                  offlineDownloadManager.delete(item)
-                  (item.media as? Media.Podcast)?.episodes?.forEach { episode ->
-                    offlineDownloadManager.deleteEpisode(item, episode)
-                  }
-                }
-                  .onFailure { bark(throwable = it) { "Failed to clean up offline downloads after delete" } }
-                navigator.pop()
-              }
+              .onSuccess { navigator.pop() }
               .onFailure { error ->
                 bark(throwable = error) { "Failed to delete library item ${screen.libraryItemId}" }
-                errorMessage = error.message ?: "Couldn't delete podcast"
+                snackbarHost.showSnackbar(
+                  getString(
+                    if (error is ItemChangeNotAllowedException) {
+                      Res.string.item_delete_not_allowed
+                    } else {
+                      Res.string.item_delete_failed
+                    },
+                  ),
+                )
               }
           }
         }
 
-        LibraryItemUiEvent.ClearError -> {
-          errorMessage = null
+        is LibraryItemUiEvent.EditClick -> {
+          Analytics.send(ActionEvent("edit_item", Click, event.section.name.lowercase()))
+          navigator.goTo(ItemEditorScreen(screen.libraryItemId, event.section))
+        }
+
+        LibraryItemUiEvent.QuickMatchClick -> {
+          val item = libraryItemContentState.dataOrNull ?: return@LibraryItemUiState
+          scope.launch { quickMatchSource = quickMatcher.sourceFor(item) }
+        }
+
+        is LibraryItemUiEvent.QuickMatch -> {
+          val item = libraryItemContentState.dataOrNull ?: return@LibraryItemUiState
+          val source = quickMatchSource ?: return@LibraryItemUiState
+          quickMatchSource = null
+          quickMatcher.start(item, source, event.choice, snackbarHost)
+        }
+
+        LibraryItemUiEvent.DismissQuickMatch -> quickMatchSource = null
+
+        LibraryItemUiEvent.RescanClick -> {
+          scope.launch {
+            val told = repository.rescanLibraryItem(screen.libraryItemId).fold(
+              onSuccess = { result ->
+                getString(
+                  when (result) {
+                    RescanResult.Updated -> Res.string.item_rescan_updated
+                    RescanResult.UpToDate -> Res.string.item_rescan_up_to_date
+                    RescanResult.Nothing -> Res.string.item_rescan_nothing
+                  },
+                )
+              },
+              onFailure = { error ->
+                bark(throwable = error) { "Failed to rescan library item ${screen.libraryItemId}" }
+                getString(
+                  if (error is ItemChangeNotAllowedException) {
+                    Res.string.item_rescan_not_allowed
+                  } else {
+                    Res.string.item_rescan_failed
+                  },
+                )
+              },
+            )
+            snackbarHost.showSnackbar(told)
+          }
         }
 
         // If we don't handle the event then pass it through the content state

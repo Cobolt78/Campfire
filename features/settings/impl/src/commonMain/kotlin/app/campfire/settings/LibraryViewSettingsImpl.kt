@@ -49,6 +49,14 @@ class LibraryViewSettingsImpl(
   override var librarySortDirection: SortDirection by librarySortDirectionProperty
   override fun observeLibrarySortDirection(): StateFlow<SortDirection> = librarySortDirectionProperty.observe()
 
+  private val podcastSortModeProperty = enumSetting(KEY_PODCAST_SORT_MODE, ContentSortMode.PodcastSortMode)
+  override var podcastSortMode: ContentSortMode by podcastSortModeProperty
+  override fun observePodcastSortMode(): StateFlow<ContentSortMode> = podcastSortModeProperty.observe()
+
+  private val podcastSortDirectionProperty = enumSetting(KEY_PODCAST_SORT_DIRECTION, SortDirection)
+  override var podcastSortDirection: SortDirection by podcastSortDirectionProperty
+  override fun observePodcastSortDirection(): StateFlow<SortDirection> = podcastSortDirectionProperty.observe()
+
   private val authorsSortModeProperty = enumSetting(KEY_AUTHOR_SORT_MODE, ContentSortMode.AuthorSortMode)
   override var authorsSortMode: ContentSortMode by authorsSortModeProperty
   override fun observeAuthorsSortMode(): StateFlow<ContentSortMode> = authorsSortModeProperty.observe()
@@ -124,6 +132,14 @@ class LibraryViewSettingsImpl(
   )
   override var homeShelfOrder: List<String> by homeShelfOrderProperty
   override fun observeHomeShelfOrder(): StateFlow<List<String>> = homeShelfOrderProperty.observe()
+
+  private val deleteItemFilesProperty = booleanSetting(KEY_DELETE_ITEM_FILES, true)
+  override var deleteItemFilesByDefault: Boolean by deleteItemFilesProperty
+  override fun observeDeleteItemFilesByDefault(): StateFlow<Boolean> = deleteItemFilesProperty.observe()
+
+  private val deleteEpisodeFilesProperty = booleanSetting(KEY_DELETE_EPISODE_FILES, true)
+  override var deleteEpisodeFilesByDefault: Boolean by deleteEpisodeFilesProperty
+  override fun observeDeleteEpisodeFilesByDefault(): StateFlow<Boolean> = deleteEpisodeFilesProperty.observe()
 }
 
 private const val ORDER_DELIMITER = "\u001F"
@@ -132,6 +148,8 @@ internal const val KEY_LIBRARY_ITEM_DISPLAY_STATE = "pref_library_item_display_s
 internal const val KEY_LIBRARY_ITEM_MARQUEE = "pref_library_item_marquee"
 internal const val KEY_SORT_MODE = "pref_sort_mode"
 internal const val KEY_SORT_DIRECTION = "pref_sort_direction"
+internal const val KEY_PODCAST_SORT_MODE = "pref_podcast_sort_mode"
+internal const val KEY_PODCAST_SORT_DIRECTION = "pref_podcast_sort_direction"
 internal const val KEY_AUTHOR_SORT_MODE = "pref_authors_sort_mode"
 internal const val KEY_AUTHORS_SORT_DIRECTION = "pref_authors_sort_direction"
 internal const val KEY_SERIES_SORT_MODE = "pref_series_sort_mode"
@@ -148,12 +166,16 @@ internal const val KEY_DOWNLOADS_SORT_MODE = "pref_downloads_sort_mode"
 internal const val KEY_DOWNLOADS_SORT_ASCENDING = "pref_downloads_sort_ascending"
 internal const val KEY_DOWNLOADS_CUSTOM_ORDER = "pref_downloads_custom_order"
 internal const val KEY_HOME_SHELF_ORDER = "pref_home_shelf_order"
+internal const val KEY_DELETE_ITEM_FILES = "pref_delete_item_files"
+internal const val KEY_DELETE_EPISODE_FILES = "pref_delete_episode_files"
 
 /** The library view settings stored as strings, for copying into a new account's settings. */
 internal val LibraryViewStringKeys = listOf(
   KEY_LIBRARY_ITEM_DISPLAY_STATE,
   KEY_SORT_MODE,
   KEY_SORT_DIRECTION,
+  KEY_PODCAST_SORT_MODE,
+  KEY_PODCAST_SORT_DIRECTION,
   KEY_AUTHOR_SORT_MODE,
   KEY_AUTHORS_SORT_DIRECTION,
   KEY_SERIES_SORT_MODE,

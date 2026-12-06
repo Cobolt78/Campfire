@@ -43,7 +43,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import app.campfire.audioplayer.offline.asWidgetStatus
 import app.campfire.common.compose.CampfireWindowInsets
 import app.campfire.common.compose.OverlappedNavigationBarInsets
 import app.campfire.common.compose.extensions.plus
@@ -56,14 +55,13 @@ import app.campfire.common.compose.widgets.ItemCollectionSharedTransitionKey
 import app.campfire.common.compose.widgets.LoadingListState
 import app.campfire.common.compose.widgets.NavigationBackButton
 import app.campfire.common.compose.widgets.adaptiveEnterAlwaysScrollBehavior
-import app.campfire.audioplayer.offline.OfflineDownload
 import app.campfire.playlists.ui.detail.composables.ConfirmDownloadPlaylistDialog
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.di.UserScope
-import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.Playlist
 import app.campfire.core.offline.OfflineStatus
+import app.campfire.offline.statusOf
 import app.campfire.playlists.api.screen.PlaylistDetailScreen
 import app.campfire.playlists.ui.detail.composables.ConfirmPlaylistProgressDialog
 import app.campfire.playlists.ui.detail.composables.ConfirmSortPlaylistDialog
@@ -99,6 +97,13 @@ fun PlaylistDetail(
   state: PlaylistDetailUiState,
   modifier: Modifier = Modifier,
 ) = SharedElementTransitionScope {
+  // Capture only what callbacks read: a lambda capturing the whole state is rebuilt on every state
+  // change, and every item it reaches then recomposes
+  val eventSink = state.eventSink
+  val offlineStates = state.offlineStates
+  val progressStates = state.progressStates
+  val playingItem = state.playingItem
+
   val scope = rememberCoroutineScope()
   val scrollBehavior = adaptiveEnterAlwaysScrollBehavior()
 
@@ -108,7 +113,7 @@ fun PlaylistDetail(
       playlistName = state.name,
       onDismiss = { showDeleteConfirmation = false },
       onConfirm = {
-        state.eventSink(PlaylistDetailUiEvent.Delete)
+        eventSink(PlaylistDetailUiEvent.Delete)
         showDeleteConfirmation = false
       },
     )
@@ -124,7 +129,7 @@ fun PlaylistDetail(
       },
       onConfirm = {
         confirmProgressAction = null
-        state.eventSink(
+        eventSink(
           when (action) {
             PlaylistProgressAction.MarkFinished -> PlaylistDetailUiEvent.MarkAllFinished
             PlaylistProgressAction.MarkNotFinished -> PlaylistDetailUiEvent.MarkAllNotFinished
@@ -154,10 +159,9 @@ fun PlaylistDetail(
   val unlistenedDownloadable = remember(distinctPlaylistItems, state.offlineStates, state.progressStates) {
     distinctPlaylistItems.filter { item ->
       val isFinished = state.progressStates[item.progressKey]?.isFinished == true
-      val download = state.offlineStates[item.key] ?: state.offlineStates[item.libraryItemId]
-      val isDownloaded = download?.let {
-        it.state == OfflineDownload.State.Completed || it.isActive
-      } == true
+      val itemDownloads = state.offlineStates[item.libraryItemId]
+      val download = item.episodeId?.let { itemDownloads?.episodes?.get(it) } ?: itemDownloads?.audiobook
+      val isDownloaded = download?.let { it.isAvailable || it.isInProgress } == true
       !isFinished && !isDownloaded
     }
   }
@@ -165,10 +169,9 @@ fun PlaylistDetail(
   val completedDownloadable = remember(distinctPlaylistItems, state.offlineStates, state.progressStates) {
     distinctPlaylistItems.filter { item ->
       val isFinished = state.progressStates[item.progressKey]?.isFinished == true
-      val download = state.offlineStates[item.key] ?: state.offlineStates[item.libraryItemId]
-      val isDownloaded = download?.let {
-        it.state == OfflineDownload.State.Completed || it.isActive
-      } == true
+      val itemDownloads = state.offlineStates[item.libraryItemId]
+      val download = item.episodeId?.let { itemDownloads?.episodes?.get(it) } ?: itemDownloads?.audiobook
+      val isDownloaded = download?.let { it.isAvailable || it.isInProgress } == true
       isFinished && !isDownloaded
     }
   }
@@ -178,7 +181,7 @@ fun PlaylistDetail(
   val postNotificationPermissionState = rememberPostNotificationPermissionState { granted ->
     if (granted) {
       pendingDownloadItems?.let { items ->
-        state.eventSink(PlaylistDetailUiEvent.DownloadItems(items))
+        eventSink(PlaylistDetailUiEvent.DownloadItems(items))
       }
       pendingDownloadItems = null
       showConfirmDownloadDialog = false
@@ -191,7 +194,7 @@ fun PlaylistDetail(
       completedItems = completedDownloadable,
       onConfirm = { itemsToDownload ->
         if (postNotificationPermissionState is PermissionState.Granted) {
-          state.eventSink(PlaylistDetailUiEvent.DownloadItems(itemsToDownload))
+          eventSink(PlaylistDetailUiEvent.DownloadItems(itemsToDownload))
           showConfirmDownloadDialog = false
         } else {
           pendingDownloadItems = itemsToDownload
@@ -213,7 +216,7 @@ fun PlaylistDetail(
       PlaylistTopBar(
         name = state.name,
         scrollBehavior = scrollBehavior,
-        onBack = { state.eventSink(PlaylistDetailUiEvent.Back) },
+        onBack = { eventSink(PlaylistDetailUiEvent.Back) },
         actions = {
           if (state.playlistItems.size > 1) {
             PlaylistSortMenu(
@@ -236,7 +239,7 @@ fun PlaylistDetail(
     floatingActionButton = {
       PlaylistFloatingToolbar(
         onPlayAllClick = {
-          state.eventSink(PlaylistDetailUiEvent.PlayAll)
+          eventSink(PlaylistDetailUiEvent.PlayAll)
         },
         onEditClick = {
           val playlist = state.playlistState.dataOrNull ?: return@PlaylistFloatingToolbar
@@ -283,30 +286,24 @@ fun PlaylistDetail(
         description = state.description,
         items = state.playlistItems,
         onItemClick = { item ->
-          state.eventSink(PlaylistDetailUiEvent.ItemClick(item))
+          eventSink(PlaylistDetailUiEvent.ItemClick(item))
         },
         onPlayClick = { item ->
-          state.eventSink(PlaylistDetailUiEvent.PlayClick(item))
+          eventSink(PlaylistDetailUiEvent.PlayClick(item))
         },
         onRemove = { item ->
-          state.eventSink(PlaylistDetailUiEvent.RemoveItem(item))
+          eventSink(PlaylistDetailUiEvent.RemoveItem(item))
         },
         onReorderItem = { from, to ->
           state.reorderSink(from, to)
         },
         onReorderStopped = {
-          state.eventSink(PlaylistDetailUiEvent.ReorderStopped)
+          eventSink(PlaylistDetailUiEvent.ReorderStopped)
         },
-        offlineStateSelector = { item ->
-          val download = state.offlineStates[item.key] ?: state.offlineStates[item.libraryItemId]
-          download.asWidgetStatus()
-        },
-        mediaProgressSelector = { item -> state.progressStates[item.progressKey] },
+        offlineStateSelector = { item -> offlineStates.statusOf(item.libraryItemId, item.episodeId) },
+        mediaProgressSelector = { item -> progressStates[item.progressKey] },
         isPlayingSelector = { item ->
-          val session = state.currentSession
-          session != null &&
-            session.libraryItem.id == item.libraryItemId &&
-            session.episodeId == item.episodeId
+          playingItem?.matches(item.libraryItemId, item.episodeId) == true
         },
         contentPadding = paddingValues + PaddingValues(
           // 2 x 16dp (padding) + 56dp (toolbar)

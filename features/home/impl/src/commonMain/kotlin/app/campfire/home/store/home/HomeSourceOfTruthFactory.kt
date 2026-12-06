@@ -211,6 +211,7 @@ class HomeSourceOfTruthFactory(
           SeriesBookJoin(
             seriesId = s.id,
             libraryItemId = libraryItem.id,
+            position = null,
           ),
         )
       }
@@ -296,6 +297,7 @@ class HomeSourceOfTruthFactory(
           SeriesBookJoin(
             seriesId = series.id,
             libraryItemId = book.id,
+            position = index.toLong(),
           ),
         )
       }

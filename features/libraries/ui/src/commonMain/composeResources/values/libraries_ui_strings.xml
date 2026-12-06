@@ -22,7 +22,9 @@
   <string name="action_play">Play</string>
   <string name="action_direct_play">Direct play</string>
   <string name="action_stream">Stream</string>
-  <string name="action_ebook_not_supported">eBooks not supported</string>
+  <string name="action_read">Read</string>
+  <string name="action_read_ebook">Read the e-book</string>
+  <string name="action_resume_reading">Continue reading</string>
   <string name="action_show_less">Show less</string>
   <string name="action_show_more">Show more</string>
   <string name="action_add_to_playlist_long">Add to playlist</string>
@@ -41,12 +43,56 @@
 
   <string name="remaining_duration_format">%1$s left</string>
   <string name="remaining_duration_finished">Finished on %1$s</string>
+  <string name="remaining_duration_finished_undated">Finished</string>
+  <string name="listening_dates_edit_action">Edit listening dates</string>
+  <string name="listening_dates_title">Listening dates</string>
+  <string name="listening_dates_started">Started</string>
+  <string name="listening_dates_finished">Finished</string>
+  <string name="listening_dates_unknown">Unknown</string>
+  <string name="listening_dates_edit">Change date</string>
+  <string name="listening_dates_saved_to_account">Saved to your Audiobookshelf account</string>
+  <string name="listening_dates_finished_picker_title">Finished on</string>
+  <string name="listening_dates_finished_picker_earliest">Started %1$s, so earlier days can't be picked</string>
+  <string name="listening_dates_save_failed">Couldn't save the date. Check your connection and try again.</string>
+  <string name="listening_dates_started_recreates">Changing it recreates your progress</string>
+  <string name="listening_dates_started_pause">Pause this book to change it</string>
+  <string name="listening_dates_started_picker_title">Started on</string>
+  <string name="listening_dates_started_picker_latest">Finished %1$s, so later days can't be picked</string>
+  <string name="listening_dates_started_changed">Start date changed</string>
+  <string name="listening_dates_started_failed">Couldn't change the start date. Check your connection and try again.</string>
+  <string name="listening_dates_started_restored">Couldn't change the start date, so your progress was put back as it was.</string>
+  <string name="listening_dates_started_server_kept">Your server kept its own start date. Try again in a moment.</string>
+  <string name="listening_dates_not_restored">This book's progress couldn't be put back on your server</string>
+  <string name="listening_dates_not_restored_retry">Try again</string>
+  <string name="listening_dates_restored">Progress put back on your server</string>
+  <string name="recreate_progress_title">Change the start date?</string>
+  <string name="recreate_progress_message">Audiobookshelf only saves when you started a book as it first creates your progress, so Campfire creates your progress for this book again to change it.</string>
+  <string name="recreate_progress_kept">Your place, finished date and reading position stay as they are</string>
+  <string name="recreate_progress_other_devices">Don't play this book on another device while this happens.</string>
+  <string name="recreate_progress_confirm">Recreate progress</string>
+  <string name="recreate_progress_cancel">Cancel</string>
+  <string name="mark_finished_snackbar">Marked as finished</string>
+  <string name="mark_finished_snackbar_set_date">Set date</string>
+  <string name="last_read_time_ago">Last read %1$s</string>
+  <string name="last_read_just_now">Last read just now</string>
+  <string name="ebook_format_and_size">%1$s · %2$s</string>
+  <string name="book_details_title">Details</string>
+  <string name="book_details_language">Language</string>
+  <string name="book_details_isbn">ISBN</string>
+  <string name="book_details_publisher">Publisher</string>
+  <string name="book_details_published">Published</string>
+  <string name="series_book_position">Book %1$s</string>
   <string name="by_author_line">By</string>
   <string name="by_narrator_line">Narrated By</string>
 
   <plurals name="genres_title">
     <item quantity="one">Genre</item>
     <item quantity="other">Genres</item>
+  </plurals>
+
+  <plurals name="collapsed_read_chapters">
+    <item quantity="one">%1$d read chapter</item>
+    <item quantity="other">%1$d read chapters</item>
   </plurals>
 
   <plurals name="tags_title">
@@ -56,6 +102,7 @@
 
   <string name="header_episodes">Episodes</string>
   <string name="header_chapters">Chapters</string>
+  <string name="header_contents">Contents</string>
   <string name="header_audio_tracks">Audio Tracks</string>
   <string name="header_chapters_invalid_message">This item has chapters that do not align with its audio tracks. Its playback and metadata may not match expectations.</string>
 
@@ -65,6 +112,10 @@
   <plurals name="filter_bar_book_count">
     <item quantity="one">%1$d Book</item>
     <item quantity="other">%1$d Books</item>
+  </plurals>
+  <plurals name="filter_bar_show_count">
+    <item quantity="one">%1$d Show</item>
+    <item quantity="other">%1$d Shows</item>
   </plurals>
 
   <string name="filter_category_genre">Genre</string>
@@ -115,25 +166,75 @@
   <string name="action_retry_download">Retry download</string>
   <string name="action_delete_download">Delete download</string>
   <string name="action_add_podcast">Add a podcast</string>
-  <string name="action_download_episode">Download episode for offline</string>
   <string name="action_stop_episode_download">Stop episode download</string>
-  <string name="action_remove_episode_download">Remove offline episode</string>
-  <string name="action_episode_download_queued">Episode download queued</string>
-  <string name="action_episode_download_in_progress">Episode downloading</string>
 
   <string name="cd_more_actions">More actions</string>
-  <string name="menu_item_delete_podcast">Delete podcast</string>
-  <string name="dialog_delete_podcast_title">Delete this podcast?</string>
-  <string name="dialog_delete_podcast_message">This will permanently remove the podcast and all listening progress from your server. This cannot be undone.</string>
-  <string name="dialog_delete_podcast_hard_label">Also delete files from server</string>
-  <string name="dialog_delete_podcast_hard_description">Permanently removes the podcast folder and all audio files from disk. The library item is removed either way.</string>
-  <string name="dialog_delete_podcast_action_confirm">Delete</string>
-  <string name="dialog_delete_podcast_action_confirm_hard">Delete &amp; remove files</string>
-  <string name="dialog_delete_podcast_action_cancel">Cancel</string>
-  <string name="error_delete_podcast">Couldn't delete podcast. Try again.</string>
+  <string name="menu_item_edit_details">Edit details</string>
+  <string name="menu_item_rescan">Rescan files</string>
+  <string name="menu_item_delete_from_server">Delete from server…</string>
+  <string name="episode_deleting">Deleting…</string>
+  <string name="item_rescan_updated">Rescanned, and updated from its files</string>
+  <string name="item_rescan_up_to_date">Rescanned. It already matched its files.</string>
+  <string name="item_rescan_nothing">Your server couldn't find this to rescan it</string>
+  <string name="item_rescan_not_allowed">Your account isn't allowed to rescan this. Ask your server's admin.</string>
+  <string name="item_rescan_failed">Couldn't rescan this. Check your connection and try again.</string>
+  <string name="item_removed">Removed %1$s from your library</string>
+  <string name="item_deleted_files">Deleted %1$s and its files</string>
+  <string name="item_delete_not_allowed">Your account isn't allowed to delete this. Ask your server's admin.</string>
+  <string name="item_delete_failed">Couldn't delete this. Check your connection and try again.</string>
+  <string name="dialog_delete_item_title">Delete %1$s?</string>
+  <string name="dialog_delete_item_remove">Remove from library</string>
+  <string name="dialog_delete_item_remove_description">Its files stay on your server, so a library scan adds it back.</string>
+  <string name="dialog_delete_item_hard">Delete its files from the server</string>
+  <string name="dialog_delete_item_hard_description">Permanently deletes its folder or file from your server's disk. This can't be undone.</string>
+  <string name="dialog_delete_item_progress">Removes everyone's listening progress for it</string>
+  <string name="dialog_delete_item_lists">Removes it from collections and playlists</string>
+  <string name="dialog_delete_item_action_remove">Remove</string>
+  <string name="dialog_delete_item_action_hard">Delete files</string>
+  <string name="dialog_delete_item_action_hard_again">Press again to delete files</string>
+  <string name="menu_item_quick_match">Quick match</string>
+  <string name="menu_item_match">Match…</string>
+  <string name="menu_item_change_cover">Change cover…</string>
+  <string name="quick_action_resume">Resume</string>
+  <string name="quick_action_stop_download">Stop</string>
+  <string name="quick_action_remove_download">Remove</string>
+  <string name="quick_action_remove_download_long">Remove download</string>
+  <string name="quick_action_not_finished">Not finished</string>
+  <string name="quick_action_queue">Queue</string>
+  <string name="quick_action_queue_long">Add to queue</string>
+  <string name="quick_action_unqueue">Unqueue</string>
+  <string name="quick_action_unqueue_long">Remove from queue</string>
+  <string name="quick_action_collection">Collection</string>
+  <string name="item_byline">%1$s · %2$s</string>
+  <string name="item_added_to_playlist">Added to playlist</string>
+  <string name="item_added_to_playlist_open">Open</string>
+  <string name="dialog_quick_match_title">Quick match</string>
+  <string name="dialog_quick_match_message">Fills in what %1$s is missing from the first %2$s result, and gives it a cover if it has none.</string>
+  <string name="dialog_quick_match_replace_details">Replace details already set</string>
+  <string name="dialog_quick_match_replace_cover">Replace the cover</string>
+  <string name="dialog_quick_match_cover_no_undo">A replaced cover can't be undone</string>
+  <string name="dialog_quick_match_no_review">This can't be reviewed first. For that, use Edit details › Match.</string>
+  <string name="dialog_quick_match_confirm">Match</string>
+  <string name="dialog_quick_match_cancel">Cancel</string>
+  <string name="quick_match_working">Matching %1$s on %2$s…</string>
+  <plurals name="quick_match_changed">
+    <item quantity="one">Changed %1$d detail of %2$s from %3$s</item>
+    <item quantity="other">Changed %1$d details of %2$s from %3$s</item>
+  </plurals>
+  <plurals name="quick_match_changed_and_cover">
+    <item quantity="one">Changed %1$d detail and the cover of %2$s from %3$s</item>
+    <item quantity="other">Changed %1$d details and the cover of %2$s from %3$s</item>
+  </plurals>
+  <string name="quick_match_changed_cover">Changed the cover of %1$s from %2$s</string>
+  <string name="quick_match_updated">Matched %1$s with %2$s</string>
+  <string name="quick_match_nothing">%1$s had nothing new for %2$s</string>
+  <string name="quick_match_no_match">No match for %1$s on %2$s</string>
+  <string name="quick_match_not_allowed">Your account isn't allowed to change this. Ask your server's admin.</string>
+  <string name="quick_match_failed">Couldn't match %1$s. Check your connection and try again.</string>
+  <string name="quick_match_undo">Undo</string>
+  <string name="quick_match_undone">Put back the details of %1$s</string>
+  <string name="quick_match_undo_failed">Couldn't put the details back. Check your connection and try again.</string>
 
-  <string name="podcast_downloads_banner_one">%1$d episode downloading on server</string>
-  <string name="podcast_downloads_banner_other">%1$d episodes downloading on server</string>
 
   <string name="community_title">Ratings &amp; Reviews</string>
   <string name="community_rating_title">Community rating</string>

@@ -40,7 +40,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.campfire.audioplayer.offline.asWidgetStatus
 import app.campfire.common.compose.CampfireWindowInsets
 import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.rounded.ArrowDropDown
@@ -67,6 +66,7 @@ import app.campfire.core.offline.OfflineStatus
 import app.campfire.home.api.FeedResponse
 import app.campfire.home.ui.composables.ShelfListItem
 import app.campfire.home.ui.composables.shelfDisplayTitle
+import app.campfire.offline.statusOf
 import app.campfire.ui.appbar.CampfireAppBar
 import app.campfire.ui.navigation.bar.AttachScrollBehaviorToLocalNavigationBar
 import app.campfire.user.api.MediaProgressKey
@@ -90,7 +90,7 @@ fun HomeScreen(
   campfireAppbar: CampfireAppBar,
   appUpdateWidget: AppUpdateWidget = object : AppUpdateWidget {
     @Composable
-    override fun Content(modifier: Modifier) {}
+    override fun Content(onClick: () -> Unit, modifier: Modifier) {}
   },
   modifier: Modifier = Modifier,
 ) {
@@ -147,43 +147,48 @@ fun HomeScreen(
         is FeedResponse.Success -> if (state.homeFeed.data.isEmpty()) {
           EmptyState(randomEmptyMessage())
         } else {
+          // Capture only what each callback reads: a lambda capturing the whole state is rebuilt on
+          // every state change, and every shelf and card it reaches then recomposes
+          val offlineStates = state.offlineStates
+          val progressStates = state.progressStates
+          val eventSink = state.eventSink
           LoadedState(
             shelves = state.homeFeed.data,
             appUpdateWidget = appUpdateWidget,
             showBatteryWarning = state.showBatteryWarning,
             isReorderingShelves = state.isReorderingShelves,
-            onFixBatteryClick = { state.eventSink(HomeUiEvent.RequestIgnoreBatteryOptimizations) },
-            onDismissBatteryClick = { state.eventSink(HomeUiEvent.DismissBatteryWarning) },
-            offlineStatus = { libraryItemId ->
-              state.offlineStates[libraryItemId].asWidgetStatus()
+            onFixBatteryClick = { eventSink(HomeUiEvent.RequestIgnoreBatteryOptimizations) },
+            onDismissBatteryClick = { eventSink(HomeUiEvent.DismissBatteryWarning) },
+            offlineStatus = { libraryItemId, podcastEpisodeId ->
+              offlineStates.statusOf(libraryItemId, podcastEpisodeId)
             },
             progressStatus = { libraryItemId, podcastEpisodeId ->
-              state.progressStates[MediaProgressKey(libraryItemId, podcastEpisodeId)]
+              progressStates[MediaProgressKey(libraryItemId, podcastEpisodeId)]
             },
             contentPadding = paddingValues,
             modifier = Modifier.fillMaxSize(),
-            onViewAllUpcomingClick = { state.eventSink(HomeUiEvent.OpenUpcomingScreen) },
-            onHeaderClick = { shelfId -> state.eventSink(HomeUiEvent.OpenShelf(shelfId)) },
-            onHeaderLongClick = { state.eventSink(HomeUiEvent.ToggleReorderShelves) },
-            onMoveShelf = { shelfId, delta -> state.eventSink(HomeUiEvent.MoveShelf(shelfId, delta)) },
-            onResetShelfOrder = { state.eventSink(HomeUiEvent.ResetShelfOrder) },
-            onDoneReorderingShelves = { state.eventSink(HomeUiEvent.ToggleReorderShelves) },
-            onRefreshDiscoveriesClick = { state.eventSink(HomeUiEvent.RefreshDiscoveries) },
+            onViewAllUpcomingClick = { eventSink(HomeUiEvent.OpenUpcomingScreen) },
+            onHeaderClick = { shelfId -> eventSink(HomeUiEvent.OpenShelf(shelfId)) },
+            onHeaderLongClick = { eventSink(HomeUiEvent.ToggleReorderShelves) },
+            onMoveShelf = { shelfId, delta -> eventSink(HomeUiEvent.MoveShelf(shelfId, delta)) },
+            onResetShelfOrder = { eventSink(HomeUiEvent.ResetShelfOrder) },
+            onDoneReorderingShelves = { eventSink(HomeUiEvent.ToggleReorderShelves) },
+            onRefreshDiscoveriesClick = { eventSink(HomeUiEvent.RefreshDiscoveries) },
             isRefreshingDiscoveries = state.isRefreshingDiscoveries,
             onItemClick = { shelf, item ->
               when (item) {
-                is LibraryItem -> state.eventSink(
+                is LibraryItem -> eventSink(
                   HomeUiEvent.OpenLibraryItem(item, item.id + shelf.id),
                 )
 
-                is Author -> state.eventSink(HomeUiEvent.OpenAuthor(item))
-                is Series -> state.eventSink(HomeUiEvent.OpenSeries(item))
+                is Author -> eventSink(HomeUiEvent.OpenAuthor(item))
+                is Series -> eventSink(HomeUiEvent.OpenSeries(item))
 
                 is ShelfEntity.UpcomingBookShelfEntry -> item.providerUrl?.let { url ->
-                  state.eventSink(HomeUiEvent.OpenUpcomingBook(url))
+                  eventSink(HomeUiEvent.OpenUpcomingBook(url))
                 }
 
-                is ShelfEntity.EpisodeShelfEntry -> state.eventSink(
+                is ShelfEntity.EpisodeShelfEntry -> eventSink(
                   HomeUiEvent.OpenLibraryItemWithEpisode(
                     item = item.libraryItem,
                     episodeId = item.recentEpisode.id,
@@ -208,7 +213,7 @@ private fun LoadedState(
   isReorderingShelves: Boolean,
   onFixBatteryClick: () -> Unit,
   onDismissBatteryClick: () -> Unit,
-  offlineStatus: (LibraryItemId) -> OfflineStatus,
+  offlineStatus: (LibraryItemId, PodcastEpisodeId?) -> OfflineStatus,
   progressStatus: (LibraryItemId, PodcastEpisodeId?) -> MediaProgress?,
   onItemClick: (UiShelf<*>, Any) -> Unit,
   onViewAllUpcomingClick: () -> Unit,
@@ -332,6 +337,7 @@ private fun LoadedState(
         )
       }
 
+      // Keyed so a shelf keeps its own row (and scroll position) when shelves above it come or go
       items(
         items = shelves,
         key = { it.id },

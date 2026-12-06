@@ -18,9 +18,11 @@ import app.campfire.core.di.AppScope
 import app.campfire.core.model.NetworkSettings
 import app.campfire.core.model.User
 import app.campfire.core.model.UserId
+import app.campfire.core.model.isSameServerUrl
 import app.campfire.data.mapping.asDomainModel
 import app.campfire.network.ApiException
 import app.campfire.network.AuthAudioBookShelfApi
+import app.campfire.network.CloudflareAccessException
 import app.campfire.network.envelopes.LoginResponse
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
@@ -42,10 +44,11 @@ class DefaultAuthRepository(
   ): Result<ServerStatus> {
     return api.status(serverUrl, networkSettings?.extraHeaders)
       .map { it.asDomainModel() }
+      .recoverCatching { e -> throw if (e is CloudflareAccessException) AuthException.CloudflareAccess(e) else e }
   }
 
   override suspend fun checkServerAvailable(serverUrl: String): Result<Unit> {
-    val existing = serverRepository.getAllServers().firstOrNull { it.url.isSameServerAs(serverUrl) }
+    val existing = serverRepository.getAllServers().firstOrNull { isSameServerUrl(it.url, serverUrl) }
     return if (existing == null) {
       Result.success(Unit)
     } else {
@@ -61,7 +64,7 @@ class DefaultAuthRepository(
     userId: UserId?,
     networkSettings: NetworkSettings?,
   ): Result<Unit> {
-    val existingServer = serverRepository.getAllServers().firstOrNull { it.url.isSameServerAs(serverUrl) }
+    val existingServer = serverRepository.getAllServers().firstOrNull { isSameServerUrl(it.url, serverUrl) }
     val targetUserId = userId ?: existingServer?.takeIf { it.user.name.equals(username, ignoreCase = true) }?.user?.id
     if (targetUserId == null && existingServer != null) {
       return Result.failure(AuthException.ServerAlreadyAdded(existingServer.user.name))
@@ -188,11 +191,6 @@ class DefaultAuthRepository(
       activate = activate,
     )
     return user
-  }
-
-  // Server URLs are stored as typed or as the login probe resolved them
-  private fun String.isSameServerAs(other: String): Boolean {
-    return trim().trimEnd('/').equals(other.trim().trimEnd('/'), ignoreCase = true)
   }
 
   private fun Throwable.asAuthException(): AuthException = when {

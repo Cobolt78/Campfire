@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import app.campfire.analytics.Analytics
 import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.Click
-import app.campfire.audioplayer.offline.asWidgetStatus
 import app.campfire.collections.ui.detail.bottomsheet.showEditCollectionBottomSheet
 import app.campfire.collections.ui.detail.composables.CollectionDetailTopAppBar
 import app.campfire.collections.ui.detail.composables.EditingTopAppBar
@@ -70,6 +69,7 @@ import app.campfire.core.di.UserScope
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.offline.OfflineStatus
+import app.campfire.offline.statusOf
 import campfire.features.collections.ui.generated.resources.Res
 import campfire.features.collections.ui.generated.resources.action_delete_selected_items
 import campfire.features.collections.ui.generated.resources.action_edit_collection
@@ -92,6 +92,11 @@ fun CollectionDetail(
   state: CollectionDetailUiState,
   modifier: Modifier = Modifier,
 ) = SharedElementTransitionScope {
+  // Capture only what callbacks read: a lambda capturing the whole state is rebuilt on every state
+  // change, and every item it reaches then recomposes
+  val eventSink = state.eventSink
+  val offlineStates = state.offlineStates
+
   val scope = rememberCoroutineScope()
   val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
   val gridState = rememberLazyGridState()
@@ -99,10 +104,13 @@ fun CollectionDetail(
   var showDeleteConfirmation by remember { mutableStateOf(false) }
 
   var isItemEditing by remember { mutableStateOf(false) }
-  val selectedItems = remember { mutableStateListOf<LibraryItem>() }
+  // Held by id: the collection re-emits its items whenever one's progress changes (a playing book
+  // does every few seconds), and a selected item that no longer equals its replacement would
+  // lose its checkmark, then be added a second time on the next tap.
+  val selectedItemIds = remember { mutableStateListOf<LibraryItemId>() }
 
-  LaunchedEffect(isItemEditing, selectedItems.isEmpty()) {
-    if (isItemEditing && selectedItems.isEmpty()) {
+  LaunchedEffect(isItemEditing, selectedItemIds.isEmpty()) {
+    if (isItemEditing && selectedItemIds.isEmpty()) {
       isItemEditing = false
     }
   }
@@ -128,7 +136,7 @@ fun CollectionDetail(
           EditingTopAppBar(
             title = {
               Text(
-                text = "${selectedItems.size} item${if (selectedItems.size > 1) "s" else ""}",
+                text = "${selectedItemIds.size} item${if (selectedItemIds.size > 1) "s" else ""}",
               )
             },
             actions = {
@@ -136,9 +144,9 @@ fun CollectionDetail(
               IconButtonTooltip(text = deleteSelectedLabel) {
                 IconButton(
                   onClick = {
-                    state.eventSink(CollectionDetailUiEvent.DeleteItems(selectedItems.toList()))
+                    eventSink(CollectionDetailUiEvent.DeleteItems(selectedItemIds.toList()))
                     isItemEditing = false
-                    selectedItems.clear()
+                    selectedItemIds.clear()
                   },
                 ) {
                   Icon(
@@ -151,7 +159,7 @@ fun CollectionDetail(
             },
             onDismiss = {
               isItemEditing = false
-              selectedItems.clear()
+              selectedItemIds.clear()
             },
             scrollBehavior = scrollBehavior,
           )
@@ -160,7 +168,7 @@ fun CollectionDetail(
             canEdit = state.canEdit,
             name = state.collection?.name ?: screen.collectionName,
             scrollBehavior = scrollBehavior,
-            onBack = { state.eventSink(CollectionDetailUiEvent.Back) },
+            onBack = { eventSink(CollectionDetailUiEvent.Back) },
             onDelete = { showDeleteConfirmation = true },
           )
         }
@@ -219,24 +227,24 @@ fun CollectionDetail(
         collectionName = screen.collectionName,
         description = state.collection?.description,
         isEditing = isItemEditing,
-        selectedItems = selectedItems,
+        selectedItemIds = selectedItemIds,
         items = state.collectionContentState.data,
-        offlineStatus = { state.offlineStates[it].asWidgetStatus() },
+        offlineStatus = { offlineStates.statusOf(it) },
         onLibraryItemClick = { item ->
           if (isItemEditing) {
-            if (selectedItems.contains(item)) {
-              selectedItems.remove(item)
+            if (item.id in selectedItemIds) {
+              selectedItemIds.remove(item.id)
             } else {
-              selectedItems.add(item)
+              selectedItemIds.add(item.id)
             }
           } else {
-            state.eventSink(CollectionDetailUiEvent.LibraryItemClick(item))
+            eventSink(CollectionDetailUiEvent.LibraryItemClick(item))
           }
         },
         onLibraryItemLongClick = { item ->
           isItemEditing = true
-          selectedItems.clear()
-          selectedItems.add(item)
+          selectedItemIds.clear()
+          selectedItemIds.add(item.id)
         },
         contentPadding = paddingValues,
         gridState = gridState,
@@ -250,7 +258,7 @@ fun CollectionDetail(
       onDismiss = { showDeleteConfirmation = false },
       onConfirm = {
         showDeleteConfirmation = false
-        state.eventSink(CollectionDetailUiEvent.Delete)
+        eventSink(CollectionDetailUiEvent.Delete)
       },
     )
   }
@@ -262,7 +270,7 @@ private fun LoadedState(
   collectionName: String,
   description: String?,
   isEditing: Boolean,
-  selectedItems: List<LibraryItem>,
+  selectedItemIds: List<LibraryItemId>,
   items: List<LibraryItem>,
   offlineStatus: (LibraryItemId) -> OfflineStatus,
   onLibraryItemClick: (LibraryItem) -> Unit,
@@ -310,7 +318,7 @@ private fun LoadedState(
         sharedTransitionZIndex = (items.size - index) + 1f,
         offlineStatus = offlineStatus(item.id),
         isSelectable = isEditing,
-        selected = selectedItems.contains(item),
+        selected = item.id in selectedItemIds,
         modifier = Modifier
           .combinedClickable(
             onClickLabel = "View item",

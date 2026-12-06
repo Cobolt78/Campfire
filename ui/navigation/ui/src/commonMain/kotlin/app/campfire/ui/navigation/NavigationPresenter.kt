@@ -22,6 +22,7 @@ import app.campfire.common.compose.icons.rounded.Settings
 import app.campfire.common.compose.layout.NavigationType
 import app.campfire.common.compose.layout.navigationType
 import app.campfire.common.screens.CollectionsScreen
+import app.campfire.common.screens.DownloadsScreen
 import app.campfire.common.screens.SettingsScreen
 import app.campfire.common.screens.StatisticsScreen
 import app.campfire.core.di.UserScope
@@ -29,13 +30,16 @@ import app.campfire.core.extensions.next
 import app.campfire.core.model.MediaType
 import app.campfire.discover.api.screen.UpcomingScreen
 import app.campfire.libraries.api.LibraryRepository
-import app.campfire.podcasts.api.RemoteEpisodeDownloadTracker
+import app.campfire.network.reachability.WorkOffline
+import app.campfire.offline.Download
+import app.campfire.offline.Downloads
 import app.campfire.settings.api.LayoutSettings
 import app.campfire.settings.api.ThemeSettings
 import app.campfire.ui.navigation.drawer.DrawerUiEvent
 import app.campfire.ui.navigation.drawer.DrawerUiState
 import app.campfire.ui.navigation.rail.WideNavigationRailUiEvent
 import app.campfire.ui.navigation.rail.WideNavigationRailUiState
+import app.campfire.updates.AppUpdates
 import campfire.ui.navigation.ui.generated.resources.Res
 import campfire.ui.navigation.ui.generated.resources.nav_collections_content_description
 import campfire.ui.navigation.ui.generated.resources.nav_collections_label
@@ -54,6 +58,8 @@ import app.campfire.whatsnew.api.screen.ChangelogScreen
 import app.campfire.core.app.ApplicationInfo
 import dev.zacsweers.metro.ContributesTo
 import dev.zacsweers.metro.Inject
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.jetbrains.compose.resources.stringResource
 
 typealias NavigationPresenterFactory = () -> NavigationPresenter
@@ -66,11 +72,20 @@ interface NavigationComponent {
 @Inject
 class NavigationPresenter(
   private val libraryRepository: LibraryRepository,
-  private val remoteEpisodeDownloadTracker: RemoteEpisodeDownloadTracker,
   private val layoutSettings: LayoutSettings,
   private val themeSettings: ThemeSettings,
   private val applicationInfo: ApplicationInfo,
+  private val workOffline: WorkOffline,
+  private val appUpdates: AppUpdates,
+  private val downloads: Downloads,
 ) {
+
+  /** Whether an app update is waiting, which badges Settings wherever it's listed. */
+  @Composable
+  fun presentAppUpdateWaiting(): Boolean {
+    val update by remember { appUpdates.update }.collectAsState()
+    return update != null
+  }
 
   /**
    * The primary destinations shown in the bottom navigation bar and the compact navigation rail.
@@ -116,15 +131,23 @@ class NavigationPresenter(
       themeSettings.observeTheme()
     }.collectAsState()
 
+    val offline by remember {
+      workOffline.state
+    }.collectAsState()
+
     return DrawerUiState(
       themeMode = themeMode,
       appVersion = applicationInfo.versionName,
+      offline = offline,
+      canDetectWifi = workOffline.canDetectWifi,
       navigationItems = items,
     ) { event ->
       when (event) {
         DrawerUiEvent.CycleThemeMode -> {
           themeSettings.themeMode = themeMode.next()
         }
+        is DrawerUiEvent.GoOffline -> workOffline.goOffline(event.choice)
+        DrawerUiEvent.GoOnline -> workOffline.goOnline()
       }
     }
   }
@@ -134,14 +157,9 @@ class NavigationPresenter(
     val currentLibrary by remember {
       libraryRepository.observeCurrentLibrary()
     }.collectAsState(null)
-    val downloadQueueCount by remember {
-      remoteEpisodeDownloadTracker.state
-    }.collectAsState()
 
     return when (currentLibrary?.mediaType) {
-      MediaType.Podcast -> buildPodcastLibraryNavigationItems(
-        downloadQueueCount = downloadQueueCount.values.sumOf { it.size },
-      )
+      MediaType.Podcast -> buildPodcastLibraryNavigationItems()
       else -> buildBookLibraryNavigationItems()
     }
   }
@@ -151,6 +169,12 @@ class NavigationPresenter(
     val currentLibrary by remember {
       libraryRepository.observeCurrentLibrary()
     }.collectAsState(null)
+    val appUpdateWaiting = presentAppUpdateWaiting()
+    val downloadsSummary by remember {
+      downloads.observeAll()
+        .map { it.summary() }
+        .distinctUntilChanged()
+    }.collectAsState(DownloadsSummary())
 
     return buildList {
       if (currentLibrary?.mediaType != MediaType.Podcast) {
@@ -187,11 +211,13 @@ class NavigationPresenter(
 
       add(
         HomeNavigationItem(
-          screen = SettingsScreen(SettingsScreen.Page.Downloads),
+          screen = DownloadsScreen,
           label = stringResource(Res.string.nav_downloads_label),
           contentDescription = stringResource(Res.string.nav_downloads_content_description),
           iconImageVector = CampfireIcons.Rounded.CloudDownload,
           selectedImageVector = CampfireIcons.Filled.CloudDownload,
+          badgeCount = downloadsSummary.count,
+          inProgress = downloadsSummary.downloading,
         ),
       )
 
@@ -202,6 +228,7 @@ class NavigationPresenter(
           contentDescription = stringResource(Res.string.nav_settings_content_description),
           iconImageVector = CampfireIcons.Rounded.Settings,
           selectedImageVector = CampfireIcons.Filled.Settings,
+          badged = appUpdateWaiting,
         ),
       )
 
@@ -217,3 +244,16 @@ class NavigationPresenter(
     }
   }
 }
+
+/** What the Downloads destination shows of the downloads on this device. */
+internal data class DownloadsSummary(
+  /** Every download, as the Downloads screen lists them. */
+  val count: Int = 0,
+  /** Whether any download is fetching right now; one waiting in the queue doesn't count. */
+  val downloading: Boolean = false,
+)
+
+internal fun List<Download>.summary(): DownloadsSummary = DownloadsSummary(
+  count = size,
+  downloading = any { it.state == Download.State.Downloading },
+)

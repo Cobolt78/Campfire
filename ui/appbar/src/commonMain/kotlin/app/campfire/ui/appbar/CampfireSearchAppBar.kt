@@ -5,6 +5,13 @@ package app.campfire.ui.appbar
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,6 +57,7 @@ import app.campfire.common.compose.icons.rounded.ArrowBack
 import app.campfire.common.compose.icons.rounded.Close
 import app.campfire.common.compose.icons.rounded.Search
 import app.campfire.common.compose.widgets.IconButtonTooltip
+import app.campfire.common.compose.widgets.UpdateIndicator
 import app.campfire.search.api.ui.SearchComponent
 import app.campfire.ui.theming.api.widgets.ThemeIconContent
 import campfire.ui.appbar.generated.resources.Res
@@ -67,6 +75,7 @@ internal fun CampfireSearchAppBar(
   themeIconEnabled: Boolean,
   onNavigationClick: () -> Unit,
   modifier: Modifier = Modifier,
+  themeIconBadged: Boolean = false,
   actions: @Composable (RowScope.() -> Unit)? = null,
   scrollBehavior: SearchBarScrollBehavior? = null,
 ) {
@@ -74,12 +83,23 @@ internal fun CampfireSearchAppBar(
     searchComponent = searchComponent,
     navigationIcon = if (themeIconEnabled) {
       {
-        themeIconContent.Content(
-          onClick = onNavigationClick,
-          modifier = Modifier
-            .size(40.dp)
-            .padding(4.dp),
-        )
+        Box {
+          themeIconContent.Content(
+            onClick = onNavigationClick,
+            modifier = Modifier
+              .size(40.dp)
+              .padding(4.dp),
+          )
+          // Bottom corner, clear of the theme icon's connection dot up top
+          AnimatedVisibility(
+            visible = themeIconBadged,
+            enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+            exit = scaleOut() + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomEnd),
+          ) {
+            UpdateIndicator()
+          }
+        }
       }
     } else {
       null

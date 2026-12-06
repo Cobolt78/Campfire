@@ -30,15 +30,20 @@ fun Project.configureCompose() {
       metricsDestination.set(composeReports)
     }
 
-//    stabilityConfigurationFile.set(rootProject.file("compose-stability.conf"))
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose-stability.conf"))
   }
 
   // Workaround for:
   // Task 'generateDebugUnitTestLintModel' uses this output of task
   // 'generateResourceAccessorsForAndroidUnitTest' without declaring an explicit or
   // implicit dependency.
+  // Matched by name, not task, so resolving it doesn't create every task in the project; AGP
+  // 9.5's Compose Preview tasks fail to configure on variants without unit tests.
+  val resourceAccessorTasks = provider {
+    tasks.names.filter { it.startsWith("generateResourceAccessorsFor") }
+  }
   tasks.matching { it is AndroidLintAnalysisTask || it is LintModelWriterTask }.configureEach {
-    mustRunAfter(tasks.matching { it.name.startsWith("generateResourceAccessorsFor") })
+    mustRunAfter(resourceAccessorTasks)
   }
 }
 

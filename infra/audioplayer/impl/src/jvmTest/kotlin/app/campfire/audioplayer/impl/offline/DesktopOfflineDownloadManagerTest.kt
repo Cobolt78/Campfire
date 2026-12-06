@@ -3,10 +3,9 @@
 
 package app.campfire.audioplayer.impl.offline
 
-import app.campfire.audioplayer.offline.OfflineDownload.State
+import app.campfire.audioplayer.impl.offline.OfflineDownload.State
 import app.campfire.audioplayer.test.fixtures.session
 import app.campfire.audioplayer.test.fixtures.track
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.session.UserSession
 import assertk.assertThat
@@ -67,7 +66,11 @@ class DesktopOfflineDownloadManagerTest {
     } else {
       System.setProperty("java.util.prefs.userRoot", previousUserRoot)
     }
-    userRoot.deleteRecursively()
+    runCatching {
+      if (userRoot.isDirectory) {
+        userRoot.deleteRecursively()
+      }
+    }
   }
 
   @Test

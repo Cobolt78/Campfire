@@ -6,57 +6,57 @@ package app.campfire.ui.theming.ui.builder
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import app.campfire.common.compose.extensions.asHct
-import app.campfire.common.compose.theme.ColorPalette
+import app.campfire.common.screens.SettingsScreen
 import app.campfire.core.di.UserScope
 import app.campfire.ui.theming.api.AppTheme
 import app.campfire.ui.theming.api.AppThemeRepository
+import app.campfire.ui.theming.api.RoleOverrides
+import app.campfire.ui.theming.api.SwatchSelector
+import app.campfire.ui.theming.api.ThemeManager
 import app.campfire.ui.theming.api.screen.ThemeBuilderScreen
-import com.r0adkll.swatchbuckler.color.dynamiccolor.ColorSpec
-import com.r0adkll.swatchbuckler.color.dynamiccolor.ColorSpec.SpecVersion
-import com.r0adkll.swatchbuckler.color.dynamiccolor.ColorSpecs
-import com.r0adkll.swatchbuckler.color.dynamiccolor.DynamicScheme
+import app.campfire.ui.theming.ui.builder.color.CustomThemeColors
+import app.campfire.ui.theming.ui.builder.color.fixContrast
+import app.campfire.ui.theming.ui.builder.color.mirror
+import app.campfire.ui.theming.ui.builder.color.specVersion
+import app.campfire.ui.theming.ui.preview.PreviewContent
+import app.campfire.ui.theming.ui.preview.PreviewContentSource
+import app.campfire.ui.theming.ui.preview.PreviewLibrary
 import com.r0adkll.swatchbuckler.color.dynamiccolor.Variant
-import com.r0adkll.swatchbuckler.color.hct.Hct
-import com.r0adkll.swatchbuckler.color.palettes.TonalPalette
-import com.r0adkll.swatchbuckler.compose.util.asColorScheme
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.runtime.Navigator
 import com.slack.circuit.runtime.presenter.Presenter
 import dev.zacsweers.metro.Inject
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
-
-internal val ColorStyles = mapOf(
-  SpecVersion.SPEC_2025 to listOf(
-    Variant.EXPRESSIVE,
-    Variant.VIBRANT,
-    Variant.TONAL_SPOT,
-    Variant.NEUTRAL,
-  ),
-  SpecVersion.SPEC_2021 to listOf(
-    Variant.RAINBOW,
-    Variant.FRUIT_SALAD,
-    Variant.MONOCHROME,
-    Variant.FIDELITY,
-    Variant.CONTENT,
-  ),
-)
 
 internal const val NEW_THEME_ID = "new-theme-id"
 
 internal val AppTheme.Fixed.Custom.isNew: Boolean get() = id == NEW_THEME_ID
 
+private val DefaultColorStyle = Variant.EXPRESSIVE
+
+/** The Tent theme's primary color, so a new theme starts close to Campfire's default look. */
+private val DefaultSeedColor = Color(0xFF904B3C)
+
 @CircuitInject(ThemeBuilderScreen::class, UserScope::class)
 @Inject
 class ThemeBuilderPresenter(
   private val themeRepository: AppThemeRepository,
+  private val previewContentSource: PreviewContentSource,
+  private val themeManager: ThemeManager,
   private val screen: ThemeBuilderScreen,
   private val navigator: Navigator,
 ) : Presenter<ThemeBuilderUiState> {
@@ -67,20 +67,13 @@ class ThemeBuilderPresenter(
 
     val id by remember { mutableStateOf(screen.customThemeId ?: NEW_THEME_ID) }
     val name = rememberTextFieldState()
-    var icon by remember { mutableStateOf(AppTheme.Icon.Tent) }
+    var icon by remember { mutableStateOf(screen.icon ?: AppTheme.Icon.Tent) }
+    var colors by remember {
+      mutableStateOf(CustomThemeColors(screen.seedColor?.let(::Color) ?: DefaultSeedColor, DefaultColorStyle))
+    }
 
-    var seedColor by remember { mutableStateOf(Color.Red) }
-    var secondaryOverride by remember { mutableStateOf<Color?>(null) }
-    var tertiaryOverride by remember { mutableStateOf<Color?>(null) }
-    var errorOverride by remember { mutableStateOf<Color?>(null) }
-    var neutralOverride by remember { mutableStateOf<Color?>(null) }
-    var neutralVariantOverride by remember { mutableStateOf<Color?>(null) }
+    val customThemes by remember { themeRepository.observeCustomThemes() }.collectAsState(emptyList())
 
-    var colorSpec by remember { mutableStateOf(SpecVersion.SPEC_2021) }
-    var colorStyle by remember { mutableStateOf(Variant.EXPRESSIVE) }
-    var contrastLevel by remember { mutableStateOf(ContrastLevel.Normal) }
-
-    // Load the theme from the repository, if exists, and apply to entire view
     LaunchedEffect(Unit) {
       screen.customThemeId?.let { id ->
         themeRepository.getCustomTheme(id)
@@ -88,63 +81,79 @@ class ThemeBuilderPresenter(
             require(theme is AppTheme.Fixed.Custom)
             name.edit { replace(0, length, theme.name) }
             icon = theme.icon
-            seedColor = theme.seedColor
-            colorSpec = theme.colorSpec
-            colorStyle = theme.colorStyle
-            contrastLevel = ContrastLevel.from(theme.contrastLevel)
-            secondaryOverride = theme.secondaryColorOverride
-            tertiaryOverride = theme.tertiaryColorOverride
-            errorOverride = theme.errorColorOverride
-            neutralOverride = theme.neutralColorOverride
-            neutralVariantOverride = theme.neutralVariantColorOverride
+            colors = CustomThemeColors(
+              seedColor = theme.seedColor,
+              colorStyle = theme.colorStyle,
+              colorSpec = theme.colorSpec,
+              contrastLevel = theme.contrastLevel.toDouble(),
+              secondaryColor = theme.secondaryColorOverride,
+              tertiaryColor = theme.tertiaryColorOverride,
+              errorColor = theme.errorColorOverride,
+              neutralColor = theme.neutralColorOverride,
+              neutralVariantColor = theme.neutralVariantColorOverride,
+              roleOverrides = theme.roleOverrides,
+            )
           }
       }
     }
 
-    LaunchedEffect(colorSpec) {
-      if (colorSpec == SpecVersion.SPEC_2025 && colorStyle !in ColorStyles[SpecVersion.SPEC_2025]!!) {
-        colorStyle = Variant.EXPRESSIVE
-      }
+    val picks = colors.copy(roleOverrides = RoleOverrides.None)
+    val generatedPalette = remember(picks) { picks.toGeneratedPalette() }
+    val colorPalette = remember(generatedPalette, colors.roleOverrides) {
+      colors.roleOverrides.applyTo(generatedPalette)
+    }
+    val contrast = remember(colorPalette) { contrastStatuses(colorPalette) }
+    val palettes = remember(picks) { paletteRows(colors) }
+    val styles = remember(picks.copy(colorStyle = DefaultColorStyle, colorSpec = DefaultColorStyle.specVersion)) {
+      styleOptions(colors)
     }
 
-    val theme = buildTheme(
+    fun tune(change: RoleOverrides.() -> RoleOverrides) {
+      colors = colors.copy(roleOverrides = colors.roleOverrides.change())
+    }
+
+    val theme = AppTheme.Fixed.Custom(
       id = id,
       name = name.text.toString(),
       icon = icon,
-      seedColor = seedColor,
-      colorSpec = colorSpec,
-      colorStyle = colorStyle,
-      contrastLevel = contrastLevel,
-      secondaryColorOverride = secondaryOverride,
-      tertiaryColorOverride = tertiaryOverride,
-      errorColorOverride = errorOverride,
-      neutralColorOverride = neutralOverride,
-      neutralVariantColorOverride = neutralVariantOverride,
+      seedColor = colors.seedColor,
+      colorSpec = colors.colorSpec,
+      colorStyle = colors.colorStyle,
+      contrastLevel = colors.contrastLevel.toFloat(),
+      secondaryColorOverride = colors.secondaryColor,
+      tertiaryColorOverride = colors.tertiaryColor,
+      errorColorOverride = colors.errorColor,
+      neutralColorOverride = colors.neutralColor,
+      neutralVariantColorOverride = colors.neutralVariantColor,
+      colorPalette = colorPalette,
+      roleOverrides = colors.roleOverrides,
     )
+
+    val previewContent by remember { previewContentSource.observe() }.collectAsState(PreviewContent())
+    val coverColors by remember(previewContent.library) {
+      observeCoverColors(previewContent.library)
+    }.collectAsState(emptyList())
 
     return ThemeBuilderUiState(
       theme = theme,
+      generatedPalette = generatedPalette,
       name = name,
-      seedColor = seedColor,
-      secondaryColorOverride = secondaryOverride,
-      tertiaryColorOverride = tertiaryOverride,
-      errorColorOverride = errorOverride,
-      neutralColorOverride = neutralOverride,
-      neutralVariantColorOverride = neutralVariantOverride,
-      colorSpec = colorSpec,
-      colorStyle = colorStyle,
-      contrastLevel = contrastLevel,
+      styles = styles,
+      palettes = palettes,
+      contrast = contrast,
+      customThemeCount = customThemes.size,
+      previewContent = previewContent,
+      coverColors = coverColors,
     ) { event ->
       when (event) {
         ThemeBuilderUiEvent.Back -> navigator.pop()
 
-        ThemeBuilderUiEvent.Save -> {
-          val themeToSave = if (theme.id == NEW_THEME_ID) {
-            theme.copy(id = Uuid.random().toHexDashString())
-          } else {
-            theme
-          }
+        ThemeBuilderUiEvent.CoverThemingSettings -> {
+          navigator.goTo(SettingsScreen(SettingsScreen.Page.Appearance))
+        }
 
+        ThemeBuilderUiEvent.Save -> {
+          val themeToSave = if (theme.isNew) theme.copy(id = Uuid.random().toHexDashString()) else theme
           scope.launch {
             themeRepository.saveCustomTheme(themeToSave)
             navigator.pop()
@@ -160,207 +169,56 @@ class ThemeBuilderPresenter(
           }
         }
 
-        is ThemeBuilderUiEvent.SeedColorPicked -> {
-          seedColor = event.color
-          secondaryOverride = null
-          tertiaryOverride = null
-          errorOverride = null
-          neutralOverride = null
-          neutralVariantOverride = null
-        }
-
         is ThemeBuilderUiEvent.IconPicked -> icon = event.icon
-
-        is ThemeBuilderUiEvent.SecondaryColorPicked -> secondaryOverride = event.color
-        is ThemeBuilderUiEvent.TertiaryColorPicked -> tertiaryOverride = event.color
-        is ThemeBuilderUiEvent.ErrorColorPicked -> errorOverride = event.color
-        is ThemeBuilderUiEvent.NeutralColorPicked -> neutralOverride = event.color
-        is ThemeBuilderUiEvent.NeutralVariantColorPicked -> event.color
-
-        is ThemeBuilderUiEvent.ColorSpecClick -> colorSpec = event.spec
-        is ThemeBuilderUiEvent.ColorStyleClick -> colorStyle = event.style
-        is ThemeBuilderUiEvent.ContrastLevelClick -> contrastLevel = event.level
+        is ThemeBuilderUiEvent.ColorPicked -> colors = colors.withColor(event.key, event.color)
+        is ThemeBuilderUiEvent.ColorReset -> colors = colors.withColor(event.key, null)
+        is ThemeBuilderUiEvent.StyleClick -> {
+          colors = colors.copy(colorStyle = event.style, colorSpec = event.style.specVersion)
+        }
+        is ThemeBuilderUiEvent.ContrastLevelClick -> {
+          colors = colors.copy(contrastLevel = event.level.contrast.toDouble())
+        }
+        is ThemeBuilderUiEvent.RoleColorPicked -> tune { with(event.role, event.dark, event.color) }
+        is ThemeBuilderUiEvent.RolesReset -> tune { without(event.roles, event.dark) }
+        is ThemeBuilderUiEvent.FixContrast -> tune { fixContrast(event.check, event.dark, generatedPalette) }
+        is ThemeBuilderUiEvent.MirrorRoles -> tune {
+          mirror(event.roles, event.fromDark, generatedPalette, event.check)
+        }
       }
     }
   }
 
-  @Composable
-  fun buildTheme(
-    id: String,
-    name: String,
-    icon: AppTheme.Icon,
-    seedColor: Color,
-    colorSpec: SpecVersion,
-    colorStyle: Variant,
-    contrastLevel: ContrastLevel,
-    secondaryColorOverride: Color?,
-    tertiaryColorOverride: Color?,
-    errorColorOverride: Color?,
-    neutralColorOverride: Color?,
-    neutralVariantColorOverride: Color?,
-  ): AppTheme.Fixed.Custom {
-    val contrastLevelDbl = contrastLevel.contrast.toDouble()
-    val lightTheme = createScheme(
-      sourceColor = seedColor.asHct(),
-      secondaryColorOverride = secondaryColorOverride?.asHct(),
-      tertiaryColorOverride = tertiaryColorOverride?.asHct(),
-      errorColorOverride = errorColorOverride?.asHct(),
-      neutralColorOverride = neutralColorOverride?.asHct(),
-      neutralVariantColorOverride = neutralVariantColorOverride?.asHct(),
-      colorSpec = colorSpec,
-      colorStyle = colorStyle,
-      contrastLevelDbl = contrastLevelDbl,
-      isDark = false,
-    )
+  /**
+   * The color each book on the user's shelves takes from its cover, as its details page and the
+   * player do. Covers are read as their cards load, the preview's own included, so books join as
+   * their swatches arrive. Samples, and books whose covers haven't been read, are left out.
+   */
+  private fun observeCoverColors(library: PreviewLibrary): Flow<List<CoverColor>> {
+    val items = library.allItems.map { it.item }.distinctBy { it.id }.take(MAX_COVER_COLORS)
+    if (items.isEmpty()) return flowOf(emptyList())
 
-    val darkTheme = createScheme(
-      sourceColor = seedColor.asHct(),
-      secondaryColorOverride = secondaryColorOverride?.asHct(),
-      tertiaryColorOverride = tertiaryColorOverride?.asHct(),
-      errorColorOverride = errorColorOverride?.asHct(),
-      neutralColorOverride = neutralColorOverride?.asHct(),
-      neutralVariantColorOverride = neutralVariantColorOverride?.asHct(),
-      colorSpec = colorSpec,
-      colorStyle = colorStyle,
-      contrastLevelDbl = contrastLevelDbl,
-      isDark = true,
-    )
-
-    return AppTheme.Fixed.Custom(
-      id = id,
-      name = name,
-      icon = icon,
-      seedColor = seedColor,
-      colorSpec = colorSpec,
-      colorStyle = colorStyle,
-      contrastLevel = contrastLevel.contrast,
-      secondaryColorOverride = secondaryColorOverride,
-      tertiaryColorOverride = tertiaryColorOverride,
-      errorColorOverride = errorColorOverride,
-      neutralColorOverride = neutralColorOverride,
-      neutralVariantColorOverride = neutralVariantColorOverride,
-      colorPalette = ColorPalette(
-        lightColorScheme = lightTheme.asColorScheme(),
-        darkColorScheme = darkTheme.asColorScheme(),
-      ),
-    )
+    return combine(
+      items.map { item ->
+        themeManager.observeSwatchFor(item.id)
+          .map { swatch -> swatch?.let { CoverColor(item, SwatchSelector.Dominant.selector(it)) } }
+          .onStart { emit(null) }
+          .catch { emit(null) }
+      },
+    ) { colors -> colors.filterNotNull().distinctBy { it.color } }
   }
 }
 
-private fun createScheme(
-  sourceColor: Hct,
-  secondaryColorOverride: Hct?,
-  tertiaryColorOverride: Hct?,
-  errorColorOverride: Hct?,
-  neutralColorOverride: Hct?,
-  neutralVariantColorOverride: Hct?,
+/** As many as fit a row of swatches on a phone. */
+private const val MAX_COVER_COLORS = 8
 
-  colorSpec: SpecVersion,
-  colorStyle: Variant,
-  contrastLevelDbl: Double,
-  isDark: Boolean,
-): DynamicScheme {
-  return DynamicScheme(
-    sourceColorHct = sourceColor,
-    variant = colorStyle,
-    isDark = isDark,
-    contrastLevel = contrastLevelDbl,
-    platform = DynamicScheme.Platform.PHONE,
-    specVersion = colorSpec,
-    primaryPalette = ColorSpecs
-      .get(colorSpec)
-      .getPrimaryPalette(
-        variant = colorStyle,
-        sourceColorHct = sourceColor,
-        isDark = isDark,
-        platform = DynamicScheme.Platform.PHONE,
-        contrastLevel = contrastLevelDbl,
-      ),
-    secondaryPalette = ColorSpecs
-      .get(colorSpec)
-      .getOverrideOr(
-        overrideColor = secondaryColorOverride,
-        colorStyle = colorStyle,
-        isDark = isDark,
-        contrastLevel = contrastLevelDbl,
-      ) {
-        getSecondaryPalette(
-          variant = colorStyle,
-          sourceColorHct = sourceColor,
-          isDark = isDark,
-          platform = DynamicScheme.Platform.PHONE,
-          contrastLevel = contrastLevelDbl,
-        )
-      },
-    tertiaryPalette = ColorSpecs
-      .get(colorSpec)
-      .getOverrideOr(
-        overrideColor = tertiaryColorOverride,
-        colorStyle = colorStyle,
-        isDark = isDark,
-        contrastLevel = contrastLevelDbl,
-      ) {
-        getTertiaryPalette(
-          variant = colorStyle,
-          sourceColorHct = sourceColor,
-          isDark = isDark,
-          platform = DynamicScheme.Platform.PHONE,
-          contrastLevel = contrastLevelDbl,
-        )
-      },
-    neutralPalette = ColorSpecs
-      .get(colorSpec)
-      .getNeutralPalette(
-        variant = colorStyle,
-        sourceColorHct = neutralColorOverride ?: sourceColor,
-        isDark = isDark,
-        platform = DynamicScheme.Platform.PHONE,
-        contrastLevel = contrastLevelDbl,
-      ),
-    neutralVariantPalette = ColorSpecs
-      .get(colorSpec)
-      .getNeutralVariantPalette(
-        variant = colorStyle,
-        sourceColorHct = neutralVariantColorOverride ?: sourceColor,
-        isDark = isDark,
-        platform = DynamicScheme.Platform.PHONE,
-        contrastLevel = contrastLevelDbl,
-      ),
-    errorPalette = ColorSpecs
-      .get(colorSpec)
-      .getOverrideOr(
-        overrideColor = errorColorOverride,
-        colorStyle = colorStyle,
-        isDark = isDark,
-        contrastLevel = contrastLevelDbl,
-      ) {
-        getErrorPalette(
-          variant = colorStyle,
-          sourceColorHct = sourceColor,
-          isDark = isDark,
-          platform = DynamicScheme.Platform.PHONE,
-          contrastLevel = contrastLevelDbl,
-        )
-      },
-  )
-}
-
-fun ColorSpec.getOverrideOr(
-  overrideColor: Hct?,
-  colorStyle: Variant,
-  isDark: Boolean,
-  contrastLevel: Double,
-  block: ColorSpec.() -> TonalPalette,
-): TonalPalette {
-  return if (overrideColor != null) {
-    getPrimaryPalette(
-      variant = colorStyle,
-      sourceColorHct = overrideColor,
-      isDark = isDark,
-      platform = DynamicScheme.Platform.PHONE,
-      contrastLevel = contrastLevel,
-    )
-  } else {
-    block()
-  }
+/**
+ * Applies a pick for [key], or clears it when [color] is null. Backgrounds set both neutral
+ * palettes, since the 2025 spec only reads one and the 2021 spec splits surfaces across both.
+ */
+private fun CustomThemeColors.withColor(key: PaletteKey, color: Color?): CustomThemeColors = when (key) {
+  PaletteKey.Accent -> if (color != null) copy(seedColor = color) else this
+  PaletteKey.Supporting -> copy(secondaryColor = color)
+  PaletteKey.ThirdAccent -> copy(tertiaryColor = color)
+  PaletteKey.Backgrounds -> copy(neutralColor = color, neutralVariantColor = color)
+  PaletteKey.Errors -> copy(errorColor = color)
 }

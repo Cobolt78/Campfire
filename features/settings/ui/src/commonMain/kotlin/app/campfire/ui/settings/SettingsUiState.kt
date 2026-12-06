@@ -5,15 +5,15 @@ package app.campfire.ui.settings
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import app.campfire.audioplayer.model.AudioOutputDiagnostics
 import app.campfire.audioplayer.model.PlaybackTimer
-import app.campfire.audioplayer.offline.OfflineDownload
 import app.campfire.common.screens.SettingsScreen
 import app.campfire.core.app.ApplicationInfo
 import app.campfire.core.coroutines.LoadState
-import app.campfire.core.model.LibraryItem
-import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.model.Server
 import app.campfire.network.reachability.NetworkSnapshot
+import app.campfire.network.reachability.OfflineChoice
+import app.campfire.network.reachability.OfflineState
 import app.campfire.network.reachability.Reachability
 import app.campfire.settings.api.AndroidAutoCategory
 import app.campfire.settings.api.AndroidAutoCategoryConfig
@@ -26,6 +26,9 @@ import app.campfire.settings.api.RemoteControlAction
 import app.campfire.settings.api.StreamingMethod
 import app.campfire.settings.api.ThemeMode
 import app.campfire.ui.theming.api.AppTheme
+import app.campfire.updates.AppUpdateCheck
+import app.campfire.updates.source.AppUpdate
+import app.campfire.updates.source.AppUpdateSheet
 import com.slack.circuit.runtime.CircuitUiEvent
 import com.slack.circuit.runtime.CircuitUiState
 import kotlin.time.Duration
@@ -39,6 +42,12 @@ data class SettingsUiState(
   val isShakingAvailable: Boolean,
   val isAndroidAutoPaneVisible: Boolean,
   val applicationInfo: ApplicationInfo,
+  val offline: OfflineState,
+  /** Whether the Wi-Fi based ways to work offline apply on this device. */
+  val canDetectWifi: Boolean,
+  val workOfflineOnMobileData: Boolean,
+  /** What the app last learned about reaching the server, for the connection status card. */
+  val reachability: Reachability,
   val socketSyncEnabled: Boolean,
   /** Extra headers sent with every request to the server, e.g. for reverse-proxy auth. */
   val customHeaders: Map<String, String>,
@@ -52,6 +61,8 @@ data class SettingsUiState(
   val sleepSettings: SleepSettingsInfo,
   val androidAutoSettings: AndroidAutoSettingsInfo,
   val aboutSettings: AboutSettingsInfo,
+  /** Null where this build doesn't update itself, which hides the App updates pane. */
+  val appUpdates: AppUpdatesSettingsInfo?,
   val developerSettings: DeveloperSettingsInfo,
   val eventSink: (SettingsUiEvent) -> Unit,
 ) : CircuitUiState
@@ -95,25 +106,13 @@ data class DownloadsSettingsInfo(
   /** Only where downloads can wait for Wi-Fi (Android); desktop never reports mobile data. */
   val isWifiOnlyAvailable: Boolean,
   val downloadOnWifiOnly: Boolean,
-  val downloads: List<DownloadEntry>,
+  /** Only where audio can be downloaded at all, which iOS can't yet. */
+  val isAudioDownloadAvailable: Boolean,
+  val downloadEpisodesOnPlayOrQueue: Boolean,
+  val deleteFinishedEpisodes: Boolean,
+  /** Everything downloaded or downloading, which the Downloads screen lists. */
+  val downloadCount: Int,
 )
-
-@Immutable
-sealed interface DownloadEntry {
-  val libraryItem: LibraryItem
-  val download: OfflineDownload
-
-  data class Book(
-    override val libraryItem: LibraryItem,
-    override val download: OfflineDownload,
-  ) : DownloadEntry
-
-  data class Episode(
-    override val libraryItem: LibraryItem,
-    val episode: PodcastEpisode,
-    override val download: OfflineDownload,
-  ) : DownloadEntry
-}
 
 @Immutable
 data class PlaybackSettingsInfo(
@@ -122,7 +121,11 @@ data class PlaybackSettingsInfo(
   val backwardTime: Duration,
   val trackResetThreshold: Duration,
   val mp3IndexSeeking: Boolean,
+  val audioOffloadEnabled: Boolean,
+  /** Whether this platform's player can offload audio to the hardware; hides the setting otherwise. */
+  val audioOffloadAvailable: Boolean,
   val remoteNextPrevSkipsChapters: Boolean,
+  val requeueOnSwitch: Boolean,
   val syncEnabled: Boolean,
   val autoSyncEnabled: Boolean,
   val streamingMethod: StreamingMethod,
@@ -178,7 +181,21 @@ data class SleepSettingsInfo(
 data class AboutSettingsInfo(
   val crashReportingEnabled: Boolean,
   val analyticReportingEnabled: Boolean,
-  val showAppUpdateSignIn: Boolean,
+)
+
+/** The App updates pane, for builds that update themselves. */
+@Immutable
+data class AppUpdatesSettingsInfo(
+  /** The newest build waiting, with how far its install has got; null when up to date. */
+  val update: AppUpdate?,
+  val check: AppUpdateCheck,
+  /** This install's version name and code. */
+  val installedVersion: String,
+  val installedBuild: Long,
+  /** The release channel this build follows, where the update source has them. */
+  val channel: String?,
+  val sheet: AppUpdateSheet,
+  val showSheet: Boolean,
 )
 
 @Immutable
@@ -196,11 +213,12 @@ data class DeveloperSettingsInfo(
   val showWidgetPinningPrompt: Boolean,
   val analyticsDebugState: String,
   val mediaButtonPackages: Set<String>,
-  val fakeAppUpdateSignedIn: Boolean,
   val fakeAppUpdateAvailable: Boolean,
   val fakeAppUpdateFailDownload: Boolean,
   val adaptToUnreachableServer: Boolean,
   val networkDiagnostics: NetworkDiagnostics,
+  /** How the player is getting audio to the device, or null with no player or report. */
+  val audioOutput: AudioOutputDiagnostics?,
 )
 
 /** A read-only view of what the reachability layer currently believes, for field debugging. */
@@ -223,6 +241,7 @@ enum class SettingsPane {
   HeadsetControls,
   Sleep,
   AndroidAuto,
+  Updates,
   About,
   Developer,
   ;
@@ -236,6 +255,7 @@ enum class SettingsPane {
     HeadsetControls -> SettingsScreen.Page.HeadsetControls
     Sleep -> SettingsScreen.Page.Sleep
     AndroidAuto -> SettingsScreen.Page.AndroidAuto
+    Updates -> SettingsScreen.Page.Updates
     About -> SettingsScreen.Page.About
     Developer -> SettingsScreen.Page.Developer
   }
@@ -255,6 +275,9 @@ sealed interface SettingsUiEvent : CircuitUiEvent {
 
   // Appearance Pane Events
   sealed interface ConnectionSettingEvent : SettingsUiEvent {
+    data class GoOffline(val choice: OfflineChoice) : ConnectionSettingEvent
+    data object GoOnline : ConnectionSettingEvent
+    data class WorkOfflineOnMobileData(val enabled: Boolean) : ConnectionSettingEvent
     data class SocketSyncEnabled(val enabled: Boolean) : ConnectionSettingEvent
     data class HomeServerOnMobileData(val enabled: Boolean) : ConnectionSettingEvent
 
@@ -283,8 +306,9 @@ sealed interface SettingsUiEvent : CircuitUiEvent {
     data class ConfirmActions(val enabled: Boolean) : DownloadsSettingEvent
     data class WarnOnCellularDownload(val enabled: Boolean) : DownloadsSettingEvent
     data class DownloadOnWifiOnly(val enabled: Boolean) : DownloadsSettingEvent
-    data class DownloadClicked(val entry: DownloadEntry) : DownloadsSettingEvent
-    data class DeleteDownload(val entry: DownloadEntry) : DownloadsSettingEvent
+    data class DownloadEpisodesOnPlayOrQueue(val enabled: Boolean) : DownloadsSettingEvent
+    data class DeleteFinishedEpisodes(val enabled: Boolean) : DownloadsSettingEvent
+    data object ViewAllDownloads : DownloadsSettingEvent
   }
 
   // Playback Setting Events
@@ -294,7 +318,9 @@ sealed interface SettingsUiEvent : CircuitUiEvent {
     data class BackwardTime(val backwardTime: Duration) : PlaybackSettingEvent
     data class TrackResetThreshold(val trackResetThreshold: Duration) : PlaybackSettingEvent
     data class Mp3IndexSeeking(val mp3IndexSeeking: Boolean) : PlaybackSettingEvent
+    data class AudioOffload(val enabled: Boolean) : PlaybackSettingEvent
     data class RemoteNextPrevSkipsChapters(val remoteNextPrevSkipsChapters: Boolean) : PlaybackSettingEvent
+    data class RequeueOnSwitch(val enabled: Boolean) : PlaybackSettingEvent
     data class SyncEnabled(val enabled: Boolean) : PlaybackSettingEvent
     data class AutoSyncEnabled(val enabled: Boolean) : PlaybackSettingEvent
     data class StreamingMethodChanged(val method: StreamingMethod) : PlaybackSettingEvent
@@ -351,7 +377,12 @@ sealed interface SettingsUiEvent : CircuitUiEvent {
     data object ChangelogClick : AboutSettingEvent
     data class CrashReportingEnabled(val enabled: Boolean) : AboutSettingEvent
     data class AnalyticReportingEnabled(val enabled: Boolean) : AboutSettingEvent
-    data object AppUpdateSignInClick : AboutSettingEvent
+  }
+
+  sealed interface AppUpdatesSettingEvent : SettingsUiEvent {
+    data object CheckNow : AppUpdatesSettingEvent
+    data object OpenUpdateSheet : AppUpdatesSettingEvent
+    data object UpdateSheetDismissed : AppUpdatesSettingEvent
   }
 
   sealed interface DeveloperSettingEvent : SettingsUiEvent {
@@ -362,7 +393,6 @@ sealed interface SettingsUiEvent : CircuitUiEvent {
     data class HlsLargeItemThreshold(val threshold: Duration) : DeveloperSettingEvent
     data class AdaptToUnreachableServer(val enabled: Boolean) : DeveloperSettingEvent
     data class ShowWidgetPinningChange(val enabled: Boolean) : DeveloperSettingEvent
-    data class FakeAppUpdateSignedIn(val enabled: Boolean) : DeveloperSettingEvent
     data class FakeAppUpdateAvailable(val enabled: Boolean) : DeveloperSettingEvent
     data class FakeAppUpdateFailDownload(val enabled: Boolean) : DeveloperSettingEvent
     data object ResetAppUpdateDismissals : DeveloperSettingEvent

@@ -8,7 +8,6 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import androidx.core.net.toUri
 import app.campfire.account.api.UrlHydrator
 import app.campfire.core.di.ComponentHolder
 import app.campfire.core.image.CoverUrls
@@ -36,9 +35,10 @@ class CoverContentProvider : ContentProvider() {
     val ctx = context
       ?: throw FileNotFoundException("ContentProvider has no context")
 
-    resolvePermanentOfflineCover(uri)?.let { file ->
-      dbark { "Serving permanent offline cover for $uri" }
-      return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    // A downloaded item's kept cover works offline, and survives the OS clearing the cache
+    offlineCover(uri)?.let { path ->
+      dbark { "Kept cover for $uri found" }
+      return ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     // The app's image loader rewrites server cover URLs to request a sized rendition, and that rewritten
@@ -99,14 +99,12 @@ class CoverContentProvider : ContentProvider() {
     selectionArgs: Array<out String>?,
   ): Int = 0
 
-  private fun resolvePermanentOfflineCover(uri: Uri): File? {
-    val type = uri.pathSegments.getOrNull(0) ?: return null
-    if (type != PATH_ITEMS) return null
-    val id = uri.pathSegments.getOrNull(1) ?: return null
-    val offlineCoverStore = ComponentHolder.maybeComponent<CoverContentAppComponent>()?.offlineCoverStore
+  private fun offlineCover(uri: Uri): String? {
+    val offlineCovers = ComponentHolder.maybeComponent<CoverContentUserComponent>()?.offlineCovers
       ?: return null
-    val path = offlineCoverStore.offlineCoverUriFor(id)?.toUri()?.path ?: return null
-    return File(path).takeIf { it.isFile && it.length() > 0L }
+    if (uri.pathSegments.getOrNull(0) != PATH_ITEMS) return null
+    val id = uri.pathSegments.getOrNull(1) ?: return null
+    return runBlocking { offlineCovers.get(id) }?.path?.takeIf { File(it).isFile }
   }
 
   private fun resolveRemoteUrl(uri: Uri): String? {

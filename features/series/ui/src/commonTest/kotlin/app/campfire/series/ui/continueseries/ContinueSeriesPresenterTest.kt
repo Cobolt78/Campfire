@@ -4,13 +4,13 @@
 package app.campfire.series.ui.continueseries
 
 import app.campfire.analytics.test.FakeAnalytics
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
 import app.campfire.common.screens.ContinueSeriesScreen
 import app.campfire.common.test.mediaProgress
 import app.campfire.home.ui.libraryItem
 import app.campfire.home.ui.media
 import app.campfire.home.ui.mediaMetadata
 import app.campfire.home.ui.series
+import app.campfire.offline.test.FakeDownloads
 import app.campfire.series.test.FakeSeriesRepository
 import app.campfire.settings.test.TestLibraryViewSettings
 import app.campfire.user.test.FakeMediaProgressRepository
@@ -29,7 +29,7 @@ class ContinueSeriesPresenterTest {
   private val mediaProgressRepository = FakeMediaProgressRepository()
   private val libraryViewSettings = TestLibraryViewSettings()
   private val navigator = FakeNavigator(ContinueSeriesScreen)
-  private val offlineDownloadManager = FakeOfflineDownloadManager()
+  private val downloads = FakeDownloads()
   private val analytics = FakeAnalytics()
 
   private fun presenter() = ContinueSeriesPresenter(
@@ -37,7 +37,7 @@ class ContinueSeriesPresenterTest {
     mediaProgressRepository = mediaProgressRepository,
     libraryViewSettings = libraryViewSettings,
     navigator = navigator,
-    offlineDownloadManager = offlineDownloadManager,
+    downloads = downloads,
     analytics = analytics,
   )
 

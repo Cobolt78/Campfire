@@ -11,12 +11,14 @@ import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.Series
 import app.campfire.core.model.ShelfEntity
 import app.campfire.core.model.ShelfType
+import app.campfire.core.model.sortedBySeriesSequence
 import app.campfire.core.session.UserSession
 import app.campfire.core.session.requiredUserId
 import app.campfire.crashreporting.CrashReporter
 import app.campfire.data.mapping.asDomainModel
 import app.campfire.data.mapping.dao.LibraryItemDao
 import app.campfire.data.mapping.model.mapToEpisodeShelfRow
+import app.campfire.data.mapping.model.mapToLibraryItem
 import app.campfire.data.mapping.model.mapToLibraryItemWithProgress
 import app.campfire.data.mapping.model.mapToPodcastLibraryItem
 import app.campfire.home.api.model.ShelfId
@@ -56,12 +58,10 @@ class ShelfSourceOfTruthFactory(
   }
 
   private fun readLibraryItems(shelfId: ShelfId): Flow<List<LibraryItem>> {
+    // Items carry no progress: readers pair them with the progress repository, so saving the
+    // playing book's position doesn't re-read and re-hydrate every shelf
     return db.libraryItemsQueries
-      .selectForShelf(
-        userId = userSession.requiredUserId,
-        shelfId = shelfId,
-        mapper = ::mapToLibraryItemWithProgress,
-      )
+      .selectForShelf(shelfId, ::mapToLibraryItem)
       .asFlow()
       .mapToList(dispatcherProvider.databaseRead)
       .mapLatest { items -> items.map { libraryItemDao.hydrateItem(it) } }
@@ -113,7 +113,7 @@ class ShelfSourceOfTruthFactory(
         seriesWithBooks.entries.map { (s, books) ->
           val sortedBooks = books
             .map { it.asDomainModel(urlHydrator) }
-            .sortedBy { it.media.metadata.seriesSequence?.sequence }
+            .sortedBySeriesSequence(s.id)
 
           s.asDomainModel(sortedBooks)
         }.dropDuplicates(shelfId) { it.id }

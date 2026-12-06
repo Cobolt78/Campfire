@@ -74,7 +74,7 @@ internal fun MissingSeriesBookCard(
       title = entry.title,
       // Blank rather than null so the card keeps an empty line instead of "Unknown author".
       subtitle = seriesBookLabel(
-        position = entry.position,
+        position = entry.position?.let(::formatSeriesSequence),
         year = entry.releaseDate?.take(4),
       ).orEmpty(),
     )

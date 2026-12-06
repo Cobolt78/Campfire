@@ -42,6 +42,16 @@ class TestLibraryViewSettings(
     observeEnum<SortDirection>(::librarySortDirection)
       .stateIn(testScope, SharingStarted.Lazily, librarySortDirection)
 
+  override var podcastSortMode: ContentSortMode by enum()
+  override fun observePodcastSortMode(): StateFlow<ContentSortMode> =
+    observeEnum<ContentSortMode>(::podcastSortMode)
+      .stateIn(testScope, SharingStarted.Lazily, podcastSortMode)
+
+  override var podcastSortDirection: SortDirection by enum()
+  override fun observePodcastSortDirection(): StateFlow<SortDirection> =
+    observeEnum<SortDirection>(::podcastSortDirection)
+      .stateIn(testScope, SharingStarted.Lazily, podcastSortDirection)
+
   override var authorsSortMode: ContentSortMode by enum()
   override fun observeAuthorsSortMode(): StateFlow<ContentSortMode> =
     observeEnum<ContentSortMode>(::authorsSortMode)
@@ -147,6 +157,16 @@ class TestLibraryViewSettings(
         raw.takeIf { it.isNotEmpty() }?.split(ORDER_DELIMITER) ?: emptyList()
       }
       .stateIn(testScope, SharingStarted.Lazily, homeShelfOrder)
+
+  override var deleteItemFilesByDefault: Boolean by boolean()
+  override fun observeDeleteItemFilesByDefault(): StateFlow<Boolean> =
+    observeBoolean(::deleteItemFilesByDefault)
+      .stateIn(testScope, SharingStarted.Lazily, deleteItemFilesByDefault)
+
+  override var deleteEpisodeFilesByDefault: Boolean by boolean()
+  override fun observeDeleteEpisodeFilesByDefault(): StateFlow<Boolean> =
+    observeBoolean(::deleteEpisodeFilesByDefault)
+      .stateIn(testScope, SharingStarted.Lazily, deleteEpisodeFilesByDefault)
 
   companion object {
     private const val ORDER_DELIMITER = "\u001F"

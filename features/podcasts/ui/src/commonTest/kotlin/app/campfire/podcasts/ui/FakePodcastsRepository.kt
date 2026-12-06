@@ -4,8 +4,12 @@
 package app.campfire.podcasts.ui
 
 import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingSource
+import androidx.paging.PagingState
 import app.campfire.core.model.LibraryId
 import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.PodcastEpisodeId
 import app.campfire.core.model.User
 import app.campfire.libraries.api.LibraryFolder
 import app.campfire.podcasts.api.EpisodeDownloadsSnapshot
@@ -27,6 +31,7 @@ class FakePodcastsRepository(
     EpisodeDownloadsSnapshot(currentDownload = null, queue = emptyList()),
   ),
   var clearQueueResult: Result<Unit> = Result.success(Unit),
+  var deleteEpisodeResult: Result<Unit> = Result.success(Unit),
 ) : PodcastsRepository {
 
   data class SearchCall(val query: String, val country: String?)
@@ -35,6 +40,11 @@ class FakePodcastsRepository(
     val folder: LibraryFolder,
     val draft: PodcastDraft,
     val autoDownloadEpisodes: Boolean,
+  )
+  data class DeleteEpisodeCall(
+    val libraryItemId: LibraryItemId,
+    val episodeId: PodcastEpisodeId,
+    val hardDelete: Boolean,
   )
   data class QueueDownloadsCall(
     val libraryItemId: LibraryItemId,
@@ -47,9 +57,11 @@ class FakePodcastsRepository(
   val queueDownloadsCalls = mutableListOf<QueueDownloadsCall>()
   val fetchEpisodeDownloadsCalls = mutableListOf<LibraryId>()
   val clearQueueCalls = mutableListOf<LibraryItemId>()
+  val deleteEpisodeCalls = mutableListOf<DeleteEpisodeCall>()
 
+  /** An empty feed: the tests that open it act on episodes they make themselves. */
   override fun createLatestEpisodesPager(user: User): Pager<Int, LatestEpisode> {
-    throw NotImplementedError("not exercised in these tests")
+    return Pager(PagingConfig(pageSize = 10)) { EmptyLatestEpisodesSource() }
   }
 
   override suspend fun fetchPodcastFeedDetails(
@@ -77,6 +89,15 @@ class FakePodcastsRepository(
     return clearQueueResult
   }
 
+  override suspend fun deleteEpisode(
+    libraryItemId: LibraryItemId,
+    episodeId: PodcastEpisodeId,
+    hardDelete: Boolean,
+  ): Result<Unit> {
+    deleteEpisodeCalls += DeleteEpisodeCall(libraryItemId, episodeId, hardDelete)
+    return deleteEpisodeResult
+  }
+
   override suspend fun searchPodcasts(
     query: String,
     country: String?,
@@ -93,5 +114,13 @@ class FakePodcastsRepository(
   ): Result<LibraryItemId> {
     addCalls += AddCall(libraryId, folder, draft, autoDownloadEpisodes)
     return addResult
+  }
+}
+
+private class EmptyLatestEpisodesSource : PagingSource<Int, LatestEpisode>() {
+  override fun getRefreshKey(state: PagingState<Int, LatestEpisode>): Int? = null
+
+  override suspend fun load(params: LoadParams<Int>): LoadResult<Int, LatestEpisode> {
+    return LoadResult.Page(data = emptyList(), prevKey = null, nextKey = null)
   }
 }

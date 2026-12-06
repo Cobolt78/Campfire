@@ -17,8 +17,8 @@ import app.campfire.analytics.events.Click
 import app.campfire.analytics.events.ContentSelected
 import app.campfire.analytics.events.ContentType
 import app.campfire.audioplayer.PlaybackController
-import app.campfire.audioplayer.history.PlaybackHistoryRepository
-import app.campfire.audioplayer.offline.OfflineDownloadManager
+import app.campfire.audioplayer.history.PlaybackHistoryRecorder
+import app.campfire.audioplayer.history.recordFinished
 import app.campfire.bookinfo.api.BookInfoProviderSettings
 import app.campfire.bookinfo.api.BookInfoRegistry
 import app.campfire.bookinfo.api.SeriesEntry
@@ -30,9 +30,11 @@ import app.campfire.core.di.UserScope
 import app.campfire.core.di.qualifier.ForScope
 import app.campfire.core.logging.bark
 import app.campfire.core.model.LibraryItem
-import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.loggableId
 import app.campfire.libraries.api.screen.LibraryItemScreen
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.Downloads
+import app.campfire.offline.observeByItem
 import app.campfire.series.api.SeriesRepository
 import app.campfire.sessions.api.SessionsRepository
 import app.campfire.user.api.UserRepository
@@ -56,13 +58,13 @@ class SeriesDetailPresenter(
   private val screen: SeriesDetailScreen,
   private val navigator: Navigator,
   private val repository: SeriesRepository,
-  private val offlineDownloadManager: OfflineDownloadManager,
+  private val downloads: Downloads,
   private val bookInfoRegistry: BookInfoRegistry,
   private val bookInfoSettings: BookInfoProviderSettings,
   private val mediaProgressRepository: MediaProgressRepository,
+  private val playbackHistoryRecorder: PlaybackHistoryRecorder,
   private val sessionsRepository: SessionsRepository,
   private val playbackController: PlaybackController,
-  private val playbackHistoryRepository: PlaybackHistoryRepository,
   @ForScope(UserScope::class) private val userScopeHolder: CoroutineScopeHolder,
   private val analytics: Analytics,
   private val userRepository: UserRepository,
@@ -96,11 +98,7 @@ class SeriesDetailPresenter(
     }
 
     val offlineDownloads by remember {
-      snapshotFlow { seriesContentState.dataOrNull }
-        .filterNotNull()
-        .flatMapLatest { items ->
-          offlineDownloadManager.observeForItems(items)
-        }
+      downloads.observeByItem()
     }.collectAsState(emptyMap())
 
     // Checks the provider automatically — served from the registry's series
@@ -114,6 +112,10 @@ class SeriesDetailPresenter(
           if (!showMissing) return@flatMapLatest flowOf(null)
           snapshotFlow { seriesContentState.dataOrNull }
             .filterNotNull()
+            // Which books are missing depends only on which are owned. Each re-run shows the owned
+            // books alone until the provider answers, so re-running on every progress save (every
+            // few seconds while one of these books plays) made the section blink off and on.
+            .map { items -> items.map { it.copy(userMediaProgress = null) } }
             .distinctUntilChanged()
             .flatMapLatest { items ->
               bookInfoRegistry.observeSeriesEntries(screen.seriesName, items)
@@ -151,9 +153,8 @@ class SeriesDetailPresenter(
           if (isUpdatingProgress || unfinishedItems.isEmpty()) return@SeriesDetailUiState
           analytics.send(ActionEvent("mark_series_finished", Click))
           isUpdatingProgress = true
-          val itemIds = unfinishedItems.map { it.id }
           launchProgressUpdate(onComplete = { isUpdatingProgress = false }) {
-            markFinished(itemIds)
+            markFinished(unfinishedItems)
           }
         }
         SeriesDetailUiEvent.MarkSeriesNotFinished -> {
@@ -178,7 +179,7 @@ class SeriesDetailPresenter(
         is SeriesDetailUiEvent.DownloadSeries -> {
           if (!currentUser.canDownload || event.items.isEmpty()) return@SeriesDetailUiState
           analytics.send(ActionEvent("series", "download"))
-          offlineDownloadManager.downloadAll(event.items)
+          downloads.download(event.items.map { DownloadContent.Audiobook(it.id) })
         }
       }
     }
@@ -201,17 +202,17 @@ class SeriesDetailPresenter(
     }
   }
 
-  /** Matches marking a single book finished: playback stops and its session and history go. */
-  private suspend fun markFinished(itemIds: List<LibraryItemId>) {
+  /** Matches marking a single book finished: playback stops, its session goes, and it's recorded. */
+  private suspend fun markFinished(items: List<LibraryItem>) {
     val playingItemId = sessionsRepository.getCurrentSession()?.libraryItem?.id
-    if (playingItemId != null && playingItemId in itemIds) {
+    if (playingItemId != null && items.any { it.id == playingItemId }) {
       playbackController.stopSession(playingItemId)
     }
 
-    itemIds.forEach { itemId ->
-      sessionsRepository.markDeleted(itemId)
-      mediaProgressRepository.markFinished(itemId)
-      playbackHistoryRepository.clear(itemId)
+    items.forEach { item ->
+      sessionsRepository.markDeleted(item.id)
+      mediaProgressRepository.markFinished(item.id)
+      playbackHistoryRecorder.recordFinished(item.id, item.media.duration)
     }
   }
 }

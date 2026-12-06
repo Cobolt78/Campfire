@@ -4,11 +4,9 @@
 package app.campfire.playlists.ui.detail
 
 import app.campfire.analytics.test.FakeAnalytics
-import app.campfire.audioplayer.history.PlaybackAction
 import app.campfire.audioplayer.test.FakePlaybackController
 import app.campfire.audioplayer.test.PlaybackControllerSession
-import app.campfire.audioplayer.test.history.FakePlaybackHistoryRepository
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
+import app.campfire.audioplayer.test.history.FakePlaybackHistoryRecorder
 import app.campfire.common.test.mediaProgress
 import app.campfire.common.test.session
 import app.campfire.core.coroutines.CoroutineScopeHolder
@@ -17,6 +15,8 @@ import app.campfire.core.model.Playlist
 import app.campfire.home.ui.libraryItem
 import app.campfire.home.ui.media
 import app.campfire.home.ui.mediaMetadata
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.test.FakeDownloads
 import app.campfire.playlists.api.screen.PlaylistDetailScreen
 import app.campfire.playlists.ui.detail.composables.PlaylistSortOption
 import app.campfire.playlists.ui.list.FakePlaylistsRepository
@@ -35,11 +35,9 @@ import assertk.assertions.isEqualTo
 import com.slack.circuit.test.FakeNavigator
 import com.slack.circuit.test.test
 import kotlin.test.Test
-import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
-import kotlinx.datetime.LocalDateTime
 
 class PlaylistDetailPresenterTest {
 
@@ -48,8 +46,8 @@ class PlaylistDetailPresenterTest {
   private val mediaProgressRepository = FakeMediaProgressRepository()
   private val sessionsRepository = FakeSessionsRepository()
   private val playbackController = FakePlaybackController()
-  private val playbackHistoryRepository = FakePlaybackHistoryRepository()
-  private val downloadManager = FakeOfflineDownloadManager()
+  private val downloads = FakeDownloads()
+  private val playbackHistoryRecorder = FakePlaybackHistoryRecorder()
 
   private fun presenter(userScope: CoroutineScope) = PlaylistDetailPresenter(
     screen = screen,
@@ -59,11 +57,11 @@ class PlaylistDetailPresenterTest {
     playbackController = playbackController,
     sessionsRepository = sessionsRepository,
     sessionQueue = FakeSessionQueue(),
-    downloadManager = downloadManager,
+    downloads = downloads,
     userRepository = FakeUserRepository(),
     libraryViewSettings = TestLibraryViewSettings(),
     mediaProgressRepository = mediaProgressRepository,
-    playbackHistoryRepository = playbackHistoryRepository,
+    playbackHistoryRecorder = playbackHistoryRecorder,
     userScopeHolder = CoroutineScopeHolder { userScope },
   )
 
@@ -85,8 +83,6 @@ class PlaylistDetailPresenterTest {
       mediaProgress(playing.id, currentTime = 50f),
     )
     sessionsRepository.currentSessionFlow.value = session(libraryItem = playing)
-    playbackHistoryRepository.history[FakePlaybackHistoryRepository.HistoryKey(playing.id)] =
-      listOf(playAction(playing.id))
 
     presenter.test {
       val state = awaitItemMatching { it.playlistItems.size == 5 && it.progressStates.size == 2 }
@@ -106,11 +102,42 @@ class PlaylistDetailPresenterTest {
         .containsExactly(MarkAllFinished(finishing))
       assertThat(sessionsRepository.invocations.filterIsInstance<MarkDeleted>())
         .containsExactly(*finishing.map { MarkDeleted(it.libraryItemId, it.episodeId) }.toTypedArray())
+      // Once per book or episode, though the playlist may hold it more than once
+      assertThat(playbackHistoryRecorder.records.map { MediaProgressKey(it.libraryItemId, it.episodeId) })
+        .containsExactly(*finishing.toTypedArray())
+      assertThat(playbackHistoryRecorder.records.map { it.type }.distinct())
+        .containsExactly(PlaybackActionType.Finished)
       // The current session is one being finished, so playback stops
       assertThat(playbackController.session)
-        .isEqualTo(PlaybackControllerSession.Stopped(itemId = playing.id, clearQueue = false))
-      assertThat(playbackHistoryRepository.history.getValue(FakePlaybackHistoryRepository.HistoryKey(playing.id)))
-        .isEmpty()
+        .isEqualTo(PlaybackControllerSession.Stopped(itemId = playing.id))
+
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun downloadAll_downloadsEachBookAndEpisodeOnce() = runTest {
+    playlistsRepository.playlistItemsFlow.value = listOf(
+      item("book", index = 0),
+      item("podcast", index = 1, episodeId = "episode-1"),
+      item("podcast", index = 2, episodeId = "episode-2"),
+      item("podcast", index = 3, episodeId = "episode-1"),
+    )
+
+    presenter.test {
+      val state = awaitItemMatching { it.playlistItems.size == 4 && it.canDownload }
+
+      state.eventSink(PlaylistDetailUiEvent.DownloadAll())
+
+      assertThat(downloads.invocations).containsExactly(
+        FakeDownloads.Invocation.Download(
+          listOf(
+            DownloadContent.Audiobook("book"),
+            DownloadContent.Episode("podcast", "episode-1"),
+            DownloadContent.Episode("podcast", "episode-2"),
+          ),
+        ),
+      )
 
       cancelAndIgnoreRemainingEvents()
     }
@@ -122,7 +149,7 @@ class PlaylistDetailPresenterTest {
     sessionsRepository.currentSessionFlow.value = session(libraryItem = libraryItem(id = "elsewhere"))
 
     presenter.test {
-      val state = awaitItemMatching { it.playlistItems.size == 1 && it.currentSession != null }
+      val state = awaitItemMatching { it.playlistItems.size == 1 && it.playingItem != null }
 
       state.eventSink(PlaylistDetailUiEvent.MarkAllFinished)
       awaitItemMatching { it.isUpdatingProgress }
@@ -212,29 +239,21 @@ class PlaylistDetailPresenterTest {
       libraryItem(id = libraryItemId)
     },
   )
-
-  private fun playAction(libraryItemId: String) = PlaybackAction(
-    id = 1L,
-    libraryItemId = libraryItemId,
-    userId = "user",
-    type = PlaybackActionType.Play,
-    timestamp = LocalDateTime(2026, 1, 1, 0, 0),
-    fromPosition = Duration.ZERO,
-    toPosition = null,
-  )
-
   @Test
-  fun downloadItems_passesItemsToOfflineDownloadManager() = runTest {
+  fun downloadItems_passesItemsToDownloads() = runTest {
     val bookItem = item("book-1", index = 0)
     playlistsRepository.playlistItemsFlow.value = listOf(bookItem)
 
     presenter.test {
-      val state = awaitItemMatching { it.playlistItems.size == 1 }
+      val state = awaitItemMatching { it.playlistItems.size == 1 && it.canDownload }
 
       state.eventSink(PlaylistDetailUiEvent.DownloadItems(listOf(bookItem)))
 
-      assertThat(downloadManager.invocations.filterIsInstance<FakeOfflineDownloadManager.Invocation.Download>())
-        .containsExactly(FakeOfflineDownloadManager.Invocation.Download(bookItem.libraryItem))
+      assertThat(downloads.invocations).containsExactly(
+        FakeDownloads.Invocation.Download(
+          listOf(DownloadContent.Audiobook("book-1")),
+        ),
+      )
 
       cancelAndIgnoreRemainingEvents()
     }

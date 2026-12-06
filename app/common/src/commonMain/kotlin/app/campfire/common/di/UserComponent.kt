@@ -3,7 +3,9 @@
 
 package app.campfire.common.di
 
+import app.campfire.auth.api.ConnectLinkInbox
 import app.campfire.auth.api.screen.AnalyticConsentScreen
+import app.campfire.common.compose.widgets.LibraryItemActionsFactory
 import app.campfire.common.root.automation.UserAutomationDeepLinks
 import app.campfire.common.screens.BaseScreen
 import app.campfire.common.screens.HomeScreen
@@ -16,6 +18,7 @@ import app.campfire.core.di.UserScope
 import app.campfire.core.di.qualifier.ForScope
 import app.campfire.core.di.qualifier.RootScreen
 import app.campfire.core.session.UserSession
+import app.campfire.network.reachability.WorkOffline
 import app.campfire.sessions.api.SessionsRepository
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.settings.api.PrivacySettings
@@ -53,6 +56,15 @@ interface UserComponent {
 
   /** Debug-only automation deep links that need user-scoped dependencies */
   val automationDeepLinks: UserAutomationDeepLinks
+
+  /** Setup links waiting for the user to confirm them, whichever window shows them */
+  val connectLinkInbox: ConnectLinkInbox
+
+  /** Working offline, whose sessions ending on their own the root UI announces */
+  val workOffline: WorkOffline
+
+  /** What a library item's card offers on a long press, provided to every card from the root UI */
+  val libraryItemActionsFactory: LibraryItemActionsFactory
 
   @Provides @RootScreen
   fun provideRootScreen(

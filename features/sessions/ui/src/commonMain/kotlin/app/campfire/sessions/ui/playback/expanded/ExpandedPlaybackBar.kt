@@ -56,7 +56,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.campfire.audioplayer.PlaybackEngineUnavailableException
 import app.campfire.audioplayer.model.EqualizerState
 import app.campfire.audioplayer.ui.cast.CastButton
 import app.campfire.common.compose.LocalWindowSizeClass
@@ -95,6 +94,7 @@ import app.campfire.sessions.ui.playback.expanded.composables.ExpandedPlaybackTo
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackActionSize
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackActions
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackActionsFit
+import app.campfire.sessions.ui.playback.expanded.composables.PlaybackErrorText
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackQueueSwitcher
 import app.campfire.sessions.ui.playback.expanded.composables.PlaybackSeekBar
 import app.campfire.sessions.ui.playback.expanded.composables.PlayerCloseButton
@@ -104,8 +104,6 @@ import app.campfire.sessions.ui.playback.expanded.composables.rememberUseCompact
 import app.campfire.sessions.ui.player.HostedMiniPlayerAction
 import campfire.features.sessions.ui.generated.resources.Res
 import campfire.features.sessions.ui.generated.resources.misaligned_chapters_error_message
-import campfire.features.sessions.ui.generated.resources.playback_engine_unavailable_message
-import campfire.features.sessions.ui.generated.resources.playback_error_message
 import com.slack.circuit.overlay.ContentWithOverlays
 import com.slack.circuit.overlay.OverlayHost
 import com.slack.circuit.overlay.rememberOverlayHost
@@ -336,6 +334,8 @@ internal fun SharedTransitionScope.ExpandedPlaybackContent(
   /** Holds the current actions layout; see [rememberUseCompact]. */
   freezeActionsLayout: Boolean = false,
 ) {
+  // Stable across ticks, unlike playerState; callbacks capturing it keep their identity
+  val playerEvents = playerState.eventSink
   val actionsFit = remember { PlaybackActionsFit() }
   val useCompactActions = actionsFit.rememberUseCompact(
     threshold = compactActionsThreshold,
@@ -435,18 +435,8 @@ internal fun SharedTransitionScope.ExpandedPlaybackContent(
 
         if (playerState.error != null) {
           Spacer(Modifier.height(4.dp))
-          Text(
-            text = stringResource(
-              if (playerState.error is PlaybackEngineUnavailableException) {
-                Res.string.playback_engine_unavailable_message
-              } else {
-                Res.string.playback_error_message
-              },
-            ),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.error,
-            fontStyle = FontStyle.Italic,
+          PlaybackErrorText(
+            error = playerState.error,
             modifier = Modifier
               .align(Alignment.CenterHorizontally)
               .padding(horizontal = 64.dp),
@@ -489,7 +479,7 @@ internal fun SharedTransitionScope.ExpandedPlaybackContent(
         currentDuration = playerState.duration,
         playbackSpeed = playerState.speed,
         onSeek = { percent ->
-          playerState.eventSink(PlayerUiEvent.Seek.Percent(percent))
+          playerEvents(PlayerUiEvent.Seek.Percent(percent))
         },
         interactionSource = interactionSource,
         waveEnabled = playerState.wavySliderEnabled,
@@ -508,19 +498,19 @@ internal fun SharedTransitionScope.ExpandedPlaybackContent(
             state = playerState.state,
             isInteracting = isInteracting,
             onSkipPreviousClick = {
-              playerState.eventSink(PlayerUiEvent.PreviousClick)
+              playerEvents(PlayerUiEvent.PreviousClick)
             },
             onRewindClick = {
-              playerState.eventSink(PlayerUiEvent.RewindClick)
+              playerEvents(PlayerUiEvent.RewindClick)
             },
             onPlayPauseClick = {
-              playerState.eventSink(PlayerUiEvent.PlayPauseClick)
+              playerEvents(PlayerUiEvent.PlayPauseClick)
             },
             onForwardClick = {
-              playerState.eventSink(PlayerUiEvent.FastForwardClick)
+              playerEvents(PlayerUiEvent.FastForwardClick)
             },
             onSkipNextClick = {
-              playerState.eventSink(PlayerUiEvent.NextClick)
+              playerEvents(PlayerUiEvent.NextClick)
             },
             size = PlaybackActionSize.compact(),
             modifier = Modifier
@@ -532,19 +522,19 @@ internal fun SharedTransitionScope.ExpandedPlaybackContent(
             state = playerState.state,
             isInteracting = isInteracting,
             onSkipPreviousClick = {
-              playerState.eventSink(PlayerUiEvent.PreviousClick)
+              playerEvents(PlayerUiEvent.PreviousClick)
             },
             onRewindClick = {
-              playerState.eventSink(PlayerUiEvent.RewindClick)
+              playerEvents(PlayerUiEvent.RewindClick)
             },
             onPlayPauseClick = {
-              playerState.eventSink(PlayerUiEvent.PlayPauseClick)
+              playerEvents(PlayerUiEvent.PlayPauseClick)
             },
             onForwardClick = {
-              playerState.eventSink(PlayerUiEvent.FastForwardClick)
+              playerEvents(PlayerUiEvent.FastForwardClick)
             },
             onSkipNextClick = {
-              playerState.eventSink(PlayerUiEvent.NextClick)
+              playerEvents(PlayerUiEvent.NextClick)
             },
           )
         }

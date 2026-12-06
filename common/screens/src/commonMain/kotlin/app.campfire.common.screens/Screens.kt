@@ -60,6 +60,16 @@ sealed class LoginScreen : BaseScreen(name = "Login") {
   ) : LoginScreen()
 
   /**
+   * Add the server from a setup link the user confirmed. The link's Cloudflare Access service
+   * token waits in memory under [linkId] (`ConnectLinkInbox`), out of saved navigation state.
+   */
+  data class Connect(
+    val serverUrl: String,
+    val serverName: String,
+    val linkId: Long,
+  ) : LoginScreen()
+
+  /**
    * Re-authenticate an existing account who's tokens have expired
    */
   data class ReAuthentication(
@@ -97,9 +107,6 @@ data class SeriesScreen(
 data object ContinueSeriesScreen : BaseScreen(name = "ContinueSeries")
 
 @Parcelize
-data object DownloadsScreen : BaseScreen(name = "Downloads")
-
-@Parcelize
 data class SeriesDetailScreen(
   val seriesId: SeriesId,
   val seriesName: String,
@@ -135,6 +142,17 @@ data object StatisticsScreen : BaseScreen(name = "Statistics") {
 @Parcelize
 data object StorageScreen : BaseScreen(name = "Storage")
 
+/** Everything downloaded or downloading on this device, to open or remove. */
+@Parcelize
+data object DownloadsScreen : BaseScreen(name = "Downloads") {
+  override val presentation: Presentation
+    get() = Presentation.Fullscreen
+}
+
+/** The playback queue: what plays next, to reorder, play or remove, with or without playback. */
+@Parcelize
+data object QueueScreen : DetailScreen(name = "Queue")
+
 @Parcelize
 data object ConnectedProvidersScreen : BaseScreen(name = "ConnectedProviders") {
   override val presentation: Presentation
@@ -158,6 +176,7 @@ data class SettingsScreen(
     HeadsetControls,
     Sleep,
     AndroidAuto,
+    Updates,
     About,
     Developer,
   }
@@ -182,6 +201,30 @@ data class UrlScreen(val url: String) : BaseScreen(name = "UrlScreen")
 abstract class DetailScreen(name: String) : BaseScreen(name) {
   override val presentation: Presentation
     get() = Presentation.Fullscreen
+}
+
+/**
+ * Screens that extend this open in a window of their own above the app, full screen: an Activity
+ * on Android, a full-screen view controller on iOS. Platforms without such a window push them
+ * like any other screen.
+ */
+abstract class WindowScreen(name: String) : BaseScreen(name) {
+  override val presentation: Presentation
+    get() = Presentation(hideBottomNav = true, hidePlaybackBar = true)
+}
+
+/**
+ * Screens that extend this are somewhere to work on something, such as editing an item, and take
+ * the app's main area wherever they're opened from, a detail screen in the supporting pane
+ * included. On windows wide enough for that pane, it shows their [preview] beside them meanwhile.
+ */
+abstract class WorkspaceScreen(name: String) : BaseScreen(name) {
+  override val presentation: Presentation
+    get() = Presentation(hideBottomNav = true, hidePlaybackBar = true)
+
+  /** What the supporting pane shows while this is open, such as the item being edited */
+  open val preview: DetailScreen?
+    get() = null
 }
 
 /**

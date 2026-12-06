@@ -4,23 +4,42 @@
 package app.campfire.libraries.ui.detail.podcast.episode
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import app.campfire.analytics.Analytics
 import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.Click
 import app.campfire.audioplayer.AudioPlayer
 import app.campfire.audioplayer.AudioPlayerHolder
 import app.campfire.audioplayer.PlaybackController
+import app.campfire.audioplayer.history.PlaybackHistoryRecorder
 import app.campfire.audioplayer.history.PlaybackHistoryRepository
-import app.campfire.audioplayer.offline.OfflineDownloadManager
+import app.campfire.audioplayer.history.recordFinished
+import app.campfire.audioplayer.observeLivePosition
+import app.campfire.audioplayer.withLivePosition
+import app.campfire.common.compose.layout.LocalSnackBarHost
+import app.campfire.common.compose.message.showEpisodeDeleted
+import app.campfire.common.compose.message.showEpisodeNotDeleted
+import app.campfire.core.coroutines.CoroutineScopeHolder
+import app.campfire.core.di.UserScope
+import app.campfire.core.di.qualifier.ForScope
+import app.campfire.core.logging.bark
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.PodcastEpisode
+import app.campfire.libraries.api.ItemChangeNotAllowedException
 import app.campfire.libraries.ui.detail.SessionUiState
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.Downloads
+import app.campfire.offline.download
+import app.campfire.offline.observe
 import app.campfire.playlists.api.dialog.AddToPlaylistDialog
+import app.campfire.podcasts.api.PodcastsRepository
 import app.campfire.sessions.api.SessionQueue
 import app.campfire.sessions.api.SessionsRepository
 import app.campfire.sessions.api.observeContains
@@ -33,6 +52,8 @@ import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -61,39 +82,44 @@ class PodcastEpisodePresenter(
   private val sessionsRepository: SessionsRepository,
   private val sessionQueue: SessionQueue,
   private val mediaProgressRepository: MediaProgressRepository,
+  private val playbackHistoryRecorder: PlaybackHistoryRecorder,
   private val playbackHistoryRepository: PlaybackHistoryRepository,
   private val audioPlayerHolder: AudioPlayerHolder,
-  private val offlineDownloadManager: OfflineDownloadManager,
+  private val downloads: Downloads,
   private val userRepository: UserRepository,
   private val libraryViewSettings: LibraryViewSettings,
   private val addToPlaylistDialog: AddToPlaylistDialog,
+  private val podcastsRepository: PodcastsRepository,
+  @ForScope(UserScope::class) private val coroutineScopeHolder: CoroutineScopeHolder,
 ) : Presenter<PodcastEpisodeUiState> {
 
   @Composable
   override fun present(): PodcastEpisodeUiState {
     val scope = rememberCoroutineScope()
 
-    val currentSession by remember {
-      sessionsRepository.observeCurrentSession()
+    // Only which item is playing: the session itself changes with every saved position
+    val playingItem by remember {
+      sessionsRepository.observePlayingItem()
     }.collectAsState(null)
 
     val episodeSession by remember {
       derivedStateOf {
-        currentSession
-          ?.takeIf {
-            it.libraryItem.id == episode.libraryItemId &&
-              it.episodeId == episode.id
-          }
+        playingItem
+          ?.takeIf { it.matches(episode.libraryItemId, episode.id) }
           ?.let { SessionUiState.Current(it) }
           ?: SessionUiState.None
       }
     }
 
+    // The saved progress trails the player while this episode plays; see BookPresenter
     val progress by remember {
-      mediaProgressRepository.observeProgress(
-        libraryItemId = episode.libraryItemId,
-        episodeId = episode.id,
-      )
+      combine(
+        mediaProgressRepository.observeProgress(
+          libraryItemId = episode.libraryItemId,
+          episodeId = episode.id,
+        ),
+        audioPlayerHolder.observeLivePosition(),
+      ) { progress, live -> progress?.withLivePosition(live) }
     }.collectAsState(null)
 
     val isPlaying by remember {
@@ -131,8 +157,12 @@ class PodcastEpisodePresenter(
       sessionQueue.observeContains(episode.libraryItemId, episode.id)
     }.collectAsState(false)
 
-    val offlineDownload by remember(libraryItem, episode) {
-      offlineDownloadManager.observeForEpisode(libraryItem, episode)
+    val downloadContent = remember(libraryItem.id, episode.id) {
+      DownloadContent.Episode(libraryItem.id, episode.id)
+    }
+
+    val offlineDownload by remember(downloadContent) {
+      downloads.observe(downloadContent)
     }.collectAsState(null)
 
     val showConfirmDownloadDialog by remember {
@@ -150,6 +180,23 @@ class PodcastEpisodePresenter(
     // Live from the user row, which the socket updates when an admin changes permissions
     val currentUser by userRepository.userFlow.collectAsState()
 
+    val deleteFileByDefault by remember {
+      libraryViewSettings.observeDeleteEpisodeFilesByDefault()
+    }.collectAsState()
+
+    // The app's own snackbar, which outlasts this sheet to tell how a delete went
+    val snackbarHost = LocalSnackBarHost.current
+
+    var isDeleting by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<EpisodeDeleteError?>(null) }
+
+    // A delete runs on past the sheet, which can be swiped away before the server answers; a
+    // failure then has nowhere in the sheet to show, so it goes to the app's snackbar instead
+    val isShowing = remember { MutableStateFlow(true) }
+    DisposableEffect(isShowing) {
+      onDispose { isShowing.value = false }
+    }
+
     return PodcastEpisodeUiState(
       libraryItem = libraryItem,
       episode = episode,
@@ -157,14 +204,17 @@ class PodcastEpisodePresenter(
       playbackSpeed = playbackSpeed,
       isPlaying = isPlaying,
       isQueued = isQueued,
-      hasSession = currentSession != null,
       sessionState = episodeSession,
       offlineDownload = offlineDownload,
       canDownload = currentUser.canDownload,
+      canDelete = currentUser.canDeleteItems,
+      deleteFileByDefault = deleteFileByDefault,
       showConfirmDownloadDialog = showConfirmDownloadDialog,
       confirmActions = confirmActions,
       warnOnCellularDownload = warnOnCellularDownload,
       addToPlaylistDialog = addToPlaylistDialog,
+      isDeleting = isDeleting,
+      deleteError = deleteError,
     ) { event ->
       when (event) {
         PodcastEpisodeUiEvent.PlayClick -> {
@@ -181,8 +231,7 @@ class PodcastEpisodePresenter(
 
           // Only stop session if this episode is the current playing episode.
           if (
-            currentSession?.libraryItem?.id == episode.libraryItemId &&
-            currentSession?.episodeId == episode.id
+            playingItem?.matches(episode.libraryItemId, episode.id) == true
           ) {
             playbackController.stopSession(
               itemId = episode.libraryItemId,
@@ -193,7 +242,7 @@ class PodcastEpisodePresenter(
           scope.launch {
             sessionsRepository.markDeleted(episode.libraryItemId, episode.id)
             mediaProgressRepository.markFinished(episode.libraryItemId, episode.id)
-            playbackHistoryRepository.clear(episode.libraryItemId, episode.id)
+            playbackHistoryRecorder.recordFinished(episode.libraryItemId, episode.duration, episode.id)
           }
         }
 
@@ -237,8 +286,7 @@ class PodcastEpisodePresenter(
 
           // Only stop session if this episode is the current playing episode.
           if (
-            currentSession?.libraryItem?.id == episode.libraryItemId &&
-            currentSession?.episodeId == episode.id
+            playingItem?.matches(episode.libraryItemId, episode.id) == true
           ) {
             playbackController.stopSession(
               itemId = episode.libraryItemId,
@@ -271,17 +319,47 @@ class PodcastEpisodePresenter(
           if (!currentUser.canDownload) return@PodcastEpisodeUiState
           analytics.send(ActionEvent("download_episode", Click))
           libraryViewSettings.showConfirmDownload = !event.doNotShowAgain
-          offlineDownloadManager.downloadEpisode(libraryItem, episode)
+          downloads.download(downloadContent)
         }
 
         PodcastEpisodeUiEvent.RemoveDownloadClick -> {
           analytics.send(ActionEvent("delete_episode_download", Click))
-          offlineDownloadManager.deleteEpisode(libraryItem, episode)
+          downloads.delete(downloadContent)
         }
 
         PodcastEpisodeUiEvent.StopDownloadClick -> {
           analytics.send(ActionEvent("stop_episode_download", Click))
-          offlineDownloadManager.stopEpisode(libraryItem, episode)
+          downloads.stop(downloadContent)
+        }
+
+        is PodcastEpisodeUiEvent.DeleteClick -> {
+          if (!currentUser.canDeleteItems || isDeleting) return@PodcastEpisodeUiState
+          analytics.send(ActionEvent("delete_episode", Click, if (event.hardDelete) "hard" else "soft"))
+          // The next delete starts from this one's choice
+          libraryViewSettings.deleteEpisodeFilesByDefault = event.hardDelete
+          isDeleting = true
+          deleteError = null
+          // In the user's scope, so the delete finishes even if the sheet is swiped away first
+          coroutineScopeHolder.get().launch {
+            podcastsRepository.deleteEpisode(episode.libraryItemId, episode.id, event.hardDelete)
+              .onSuccess {
+                // The episode is gone, so its sheet goes too
+                isDeleting = false
+                navigator.finish(Unit)
+                snackbarHost.showEpisodeDeleted(episode.title, event.hardDelete)
+              }
+              .onFailure { error ->
+                bark(throwable = error) { "Failed to delete episode ${episode.id}" }
+                val notAllowed = error is ItemChangeNotAllowedException
+                isDeleting = false
+                if (isShowing.value) {
+                  // The sheet stays open to try again, saying why it didn't work
+                  deleteError = if (notAllowed) EpisodeDeleteError.NotAllowed else EpisodeDeleteError.Failed
+                } else {
+                  snackbarHost.showEpisodeNotDeleted(notAllowed)
+                }
+              }
+          }
         }
       }
     }

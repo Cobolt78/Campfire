@@ -3,15 +3,20 @@
 
 package app.campfire.libraries.ui.detail
 
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.withCompositionLocal
 import app.campfire.analytics.test.FakeAnalytics
 import app.campfire.audioplayer.test.FakeAudioPlayer
 import app.campfire.audioplayer.test.FakeAudioPlayerHolder
 import app.campfire.audioplayer.test.FakePlaybackController
+import app.campfire.audioplayer.test.history.FakePlaybackHistoryRecorder
 import app.campfire.audioplayer.test.history.FakePlaybackHistoryRepository
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
 import app.campfire.bookinfo.test.FakeBookInfoRegistry
+import app.campfire.common.compose.layout.LocalSnackBarHost
 import app.campfire.common.test.coroutines.TestDispatcherProvider
 import app.campfire.common.test.user
+import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.preview.libraryItem
 import app.campfire.core.session.UserSession
@@ -19,7 +24,12 @@ import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.test.FakeLibraryItemRepository
 import app.campfire.libraries.test.FakeLibraryItemValidator
 import app.campfire.libraries.ui.detail.book.BookPresenter
+import app.campfire.libraries.ui.detail.manage.FakeLibraryRepository
+import app.campfire.libraries.ui.detail.manage.FakeQuickMatchRepository
+import app.campfire.libraries.ui.detail.manage.quickMatcher
+import app.campfire.libraries.ui.detail.podcast.FakeEpisodeDeletingPodcastsRepository
 import app.campfire.libraries.ui.detail.podcast.PodcastPresenter
+import app.campfire.offline.test.FakeDownloads
 import app.campfire.playlists.api.dialog.AddToPlaylistDialog
 import app.campfire.podcasts.api.RemoteEpisodeDownload
 import app.campfire.podcasts.api.RemoteEpisodeDownloadTracker
@@ -32,7 +42,11 @@ import app.campfire.settings.test.TestThemeSettings
 import app.campfire.ui.theming.test.FakeThemeManager
 import app.campfire.user.test.FakeMediaProgressRepository
 import app.campfire.user.test.FakeUserRepository
+import com.slack.circuit.runtime.presenter.Presenter
 import com.slack.circuit.test.FakeNavigator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,10 +67,12 @@ abstract class BaseLibraryItemPresenterTest {
   internal val mediaProgressRepository = FakeMediaProgressRepository()
   internal val userRepository = FakeUserRepository()
   internal val playbackHistoryRepository = FakePlaybackHistoryRepository()
+  internal val playbackHistoryRecorder = FakePlaybackHistoryRecorder()
   internal val playbackController = FakePlaybackController()
   internal val audioPlayerHolder = FakeAudioPlayerHolder()
   internal val audioPlayer = FakeAudioPlayer()
-  internal val offlineDownloadManager = FakeOfflineDownloadManager()
+  internal val downloads = FakeDownloads()
+  internal val ebookContentsRepository = FakeEbookContentsRepository()
   internal val themeManager = FakeThemeManager()
   internal val themeSettings = TestThemeSettings()
   internal val libraryViewSettings = TestLibraryViewSettings()
@@ -75,43 +91,73 @@ abstract class BaseLibraryItemPresenterTest {
     playbackHistoryRepository = playbackHistoryRepository,
     playbackController = playbackController,
     audioPlayerHolder = audioPlayerHolder,
-    offlineDownloadManager = offlineDownloadManager,
+    downloads = downloads,
+    ebookContentsRepository = ebookContentsRepository,
     userRepository = userRepository,
     libraryViewSettings = libraryViewSettings,
     analytics = analytics,
     themeManager = themeManager,
     addToPlaylistDialog = AddToPlaylistDialog.NoOp,
     dispatcherProvider = dispatcherProvider,
+    listeningDatesEditor = { _, _, _, _ -> },
+    itemFinisher = ItemFinisher(
+      playbackController = playbackController,
+      sessionsRepository = sessionsRepository,
+      mediaProgressRepository = mediaProgressRepository,
+      playbackHistoryRecorder = playbackHistoryRecorder,
+    ),
   )
 
   internal val remoteEpisodeDownloadTracker: RemoteEpisodeDownloadTracker =
     EmptyRemoteEpisodeDownloadTracker
+
+  internal val podcastsRepository = FakeEpisodeDeletingPodcastsRepository()
+
+  // Work that runs on past the screen, in the user's scope
+  internal val userScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
   internal val podcastPresenter = PodcastPresenter(
     analytics = analytics,
     userRepository = userRepository,
     sessionsRepository = sessionsRepository,
     mediaProgressRepository = mediaProgressRepository,
-    playbackHistoryRepository = playbackHistoryRepository,
+    playbackHistoryRecorder = playbackHistoryRecorder,
     playbackController = playbackController,
-    offlineDownloadManager = offlineDownloadManager,
+    sessionQueue = sessionQueue,
+    downloads = downloads,
     libraryViewSettings = libraryViewSettings,
     addToPlaylistDialog = AddToPlaylistDialog.NoOp,
     remoteEpisodeDownloadTracker = remoteEpisodeDownloadTracker,
+    podcastsRepository = podcastsRepository,
+    coroutineScopeHolder = CoroutineScopeHolder { userScope },
   )
 
-  internal val presenter = LibraryItemPresenter(
+  /** The app's snackbar, where the presenter tells what an action did. */
+  internal val snackbarHost = SnackbarHostState()
+
+  internal val libraryRepository = FakeLibraryRepository()
+  internal val matchRepository = FakeQuickMatchRepository()
+
+  private val libraryItemPresenter = LibraryItemPresenter(
     userSession = UserSession.LoggedIn(user("user_id")),
     screen = screen,
     navigator = navigator,
     repository = libraryItemRepository,
+    quickMatcher = quickMatcher(libraryRepository, matchRepository, libraryItemRepository, userScope),
     bookPresenter = bookPresenter,
     podcastPresenter = podcastPresenter,
     themeManager = themeManager,
     themeSettings = themeSettings,
+    libraryViewSettings = libraryViewSettings,
     dispatcherProvider = dispatcherProvider,
-    offlineDownloadManager = offlineDownloadManager,
   )
+
+  internal val presenter: Presenter<LibraryItemUiState> = object : Presenter<LibraryItemUiState> {
+    @Composable
+    override fun present(): LibraryItemUiState = withCompositionLocal(LocalSnackBarHost provides snackbarHost) {
+      libraryItemPresenter.present()
+    }
+  }
 }
 
 internal fun emptyLibraryItem(

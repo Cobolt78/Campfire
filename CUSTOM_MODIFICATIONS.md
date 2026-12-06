@@ -3475,3 +3475,33 @@ Upgraded all 51 dynamic Android Auto speed vector icons (`0.50x`–`3.00x` in `0
 * `gradle.properties`
 * `CHANGELOG.md`
 * `CUSTOM_MODIFICATIONS.md`
+
+---
+
+## 112. Upstream v1.3.0 Integration & Unified Downloads Port (v1.3.0-custom)
+
+### Summary
+Merged upstream `r0adkll/Campfire` tag `1.3.0` into custom branch `v1.3.0-custom` and audited all Sections 1–111 custom features to ensure zero unintended regressions (`CHANGELOG.md` preserved):
+
+1. **Retention & Upstream Convergence**:
+   * Upstream `1.3.0` natively incorporated custom Podcast metadata defensive deserialization/mapping (`PodcastMetadata`, `PodcastMapping`, `PodcastSearchMapping`), the `Remove` rounded icon, and native `ReadyToInstall` / `Installing` states in `AppUpdateWidgetImpl`.
+   * Adapted `GitHubAppUpdateSource` to the new `1.3.0` `AppUpdateSource`/`AppUpdates` contract (`checkInterval`, `channel`, `sizeBytes`, `publishedAt`, `AppUpdateCheckException`) while keeping `GooglePlayAppUpdateSource` disabled and preserving `CampfireAppUpdateSheet`'s install button and close notice.
+   * Retained database migrations (`11.sqm` custom + `12.sqm` upstream), custom home shelves ordering (`HomeUi`/`HomePresenter`), Continue Series / Series detail offline & series-position enhancements, MediaItem countdown formatting, Sleep Timer extensions, and 51 tall bold condensed Android Auto speed drawables.
+
+2. **Approved Replacement — KMP `OfflineCovers`**:
+   * Adopted upstream `1.3.0` KMP `OfflineCovers` (`OfflineCoverInterceptor` + `CoverContentProvider`), retiring the custom `AndroidOfflineCoverStore` / `OfflineCoverStore` / `OfflineCoverSyncInitializer` / `NoOpOfflineCoverStore` classes while retaining `CoverSizingInterceptor`.
+
+3. **Approved Replacement — Unified `:features:downloads:ui` with Ported Audiobook Sort & Reorder**:
+   * Adopted upstream `1.3.0` unified `:features:downloads:ui` (`DownloadsScreen` / `DownloadList`) and retired the duplicate `features/libraries/ui/.../downloads/*` implementation.
+   * Ported custom Audiobook sorting (`DownloadsSort` + `sortDownloadedItems` + `LibraryViewSettings`) and `500ms` long-press drag-to-reorder (`rememberReorderableLazyGridState`, `ReorderableItem`, cross-section key guard, haptic & visual lift feedback, `"Hold and drag any book to reorder"` banner) into `:features:downloads:ui`.
+
+### Modified Files:
+* `gradle.properties` (upstream `1.3.0` / `1030099`)
+* `app/android/src/main/AndroidManifest.xml`, `app/android/src/main/java/app/campfire/android/MainActivity.kt`, `app/android/src/main/java/app/campfire/android/updates/GitHubAppUpdateSource.kt`
+* `features/downloads/ui/build.gradle.kts`, `features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/{DownloadsPresenter.kt,DownloadsUiState.kt,DownloadsUi.kt,composables/DownloadsSummaryHeader.kt}`, `features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/DownloadsPresenterTest.kt`
+* `features/home/ui/build.gradle.kts`, `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/{HomePresenter.kt,HomeUi.kt}`, `features/home/ui/src/commonTest/kotlin/app/campfire/home/ui/HomePresenterTest.kt`, `features/home/impl/src/commonMain/kotlin/app/campfire/home/store/home/HomeSourceOfTruthFactory.kt`
+* `features/series/impl/src/commonMain/kotlin/app/campfire/series/{StoreSeriesRepository.kt,store/SeriesSourceOfTruthFactory.kt}`, `features/series/ui/...`
+* `infra/audioplayer/impl/.../{AndroidOfflineDownloadManager.kt,MediaItemBuilderTest.kt,DesktopAudioPlayerTest.kt}`, `infra/updates/.../{AppUpdateSource.kt,AppUpdateWidget.kt,CampfireAppUpdateSheet.kt}`
+* `ui/navigation/ui/src/commonMain/kotlin/app/campfire/ui/navigation/drawer/CampfireDrawer.kt`
+* `CUSTOM_MODIFICATIONS.md`
+* `custom_changes.patch`

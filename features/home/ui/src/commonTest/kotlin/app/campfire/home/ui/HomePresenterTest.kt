@@ -7,8 +7,6 @@ import app.campfire.analytics.events.AnalyticEvent
 import app.campfire.analytics.test.FakeAnalytics
 import app.campfire.audioplayer.battery.BatteryOptimization
 import app.campfire.audioplayer.battery.NoOpBatteryOptimization
-import app.campfire.audioplayer.offline.OfflineDownload
-import app.campfire.audioplayer.test.offline.FakeOfflineDownloadManager
 import app.campfire.bookinfo.api.ProviderId
 import app.campfire.bookinfo.api.ProviderSeriesEntry
 import app.campfire.bookinfo.api.UpcomingRelease
@@ -24,10 +22,16 @@ import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.ShelfEntity
 import app.campfire.core.model.ShelfType
+import app.campfire.core.offline.OfflineStatus
 import app.campfire.home.api.FeedResponse
 import app.campfire.home.api.model.Shelf
 import app.campfire.home.api.model.ShelfIds
 import app.campfire.libraries.api.screen.LibraryItemScreen
+import app.campfire.offline.Download
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.ItemDownloads
+import app.campfire.offline.statusOf
+import app.campfire.offline.test.FakeDownloads
 import app.campfire.user.api.MediaProgressKey
 import app.campfire.user.test.FakeMediaProgressRepository
 import app.campfire.updates.source.AppUpdate
@@ -68,15 +72,12 @@ class HomePresenterTest {
 
   val navigator = FakeNavigator(HomeScreen)
   val analytics = FakeAnalytics()
-  val offlineDownloadManager = FakeOfflineDownloadManager()
+  val downloads = FakeDownloads()
   val mediaProgressRepository = FakeMediaProgressRepository()
   val libraryItemRepository = FakeLibraryItemRepository()
   val libraryViewSettings = TestLibraryViewSettings()
   val fakeAppUpdateSource = object : AppUpdateSource {
     override val isSupported: Boolean = true
-    override fun isSignedIn(): Boolean = true
-    override suspend fun signIn() {}
-    override suspend fun isUpdateAvailable(): Boolean = false
     override suspend fun getAvailableUpdate(): AppUpdate? = null
     override suspend fun installUpdate(): Flow<AppUpdateProgress> = emptyFlow()
   }
@@ -87,13 +88,14 @@ class HomePresenterTest {
     updateSource: AppUpdateSource = fakeAppUpdateSource,
     batteryOptimization: BatteryOptimization = NoOpBatteryOptimization(),
     foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
+    itemRepository: app.campfire.libraries.api.LibraryItemRepository = libraryItemRepository,
   ): HomePresenter {
     return HomePresenter(
       navigator = navigator,
       homeRepository = repository,
       mediaProgressRepository = mediaProgressRepository,
-      offlineDownloadManager = offlineDownloadManager,
-      libraryItemRepository = libraryItemRepository,
+      downloads = downloads,
+      libraryItemRepository = itemRepository,
       bookInfoRegistry = registry,
       libraryViewSettings = libraryViewSettings,
       analytics = analytics,
@@ -406,17 +408,18 @@ class HomePresenterTest {
   }
 
   @Test
-  fun present_OfflineDownloads_mapsToLoadedItems() = runTest {
+  fun present_OfflineDownloads_markItemsAndEpisodes() = runTest {
     val shelves = listOf(
       shelf("one", "Shelf 1", 5),
       shelf("two", "Shelf 2", 3),
     )
     val shelfOneEntities = List(2) { libraryItem(id = "one_$it") }
     val shelfTwoEntities = List(3) { libraryItem(id = "two_$it") }
-    val offlineDownloads =
-      List(2) { OfflineDownload(libraryItemId = "one_$it") }.associateBy { it.libraryItemId } +
-        List(3) { OfflineDownload(libraryItemId = "two_$it") }.associateBy { it.libraryItemId }
-    offlineDownloadManager.observeForItemsFlow.emit(offlineDownloads)
+    downloads.downloads.value = listOf(
+      Download(DownloadContent.Audiobook("one_0"), Download.State.Downloaded),
+      Download(DownloadContent.Ebook("two_1"), Download.State.Downloading, progress = 0.5f),
+      Download(DownloadContent.Episode("podcast", "episode"), Download.State.Downloaded),
+    )
     val repository = FakeHomeRepository(
       homeFeedFlowFactory = { flowOf(FeedResponse.Success(shelves)) },
       mediaProgressFlowFactory = { emptyFlow() },
@@ -434,15 +437,12 @@ class HomePresenterTest {
       // Pull Loading State
       awaitItem()
 
-      assertThat(awaitItem()).all {
-        offlineStates.all {
-          key("one_0").isNotNull()
-          key("one_1").isNotNull()
-          key("two_0").isNotNull()
-          key("two_1").isNotNull()
-          key("two_2").isNotNull()
-        }
-      }
+      val offlineStates = awaitItem().offlineStates
+      assertThat(offlineStates.statusOf("one_0")).isEqualTo(OfflineStatus.Available)
+      assertThat(offlineStates.statusOf("one_1")).isEqualTo(OfflineStatus.None)
+      assertThat(offlineStates.statusOf("two_1")).isEqualTo(OfflineStatus.Downloading(0.5f))
+      assertThat(offlineStates.statusOf("podcast", "episode")).isEqualTo(OfflineStatus.Available)
+      assertThat(offlineStates.statusOf("podcast", "other")).isEqualTo(OfflineStatus.None)
       cancelAndIgnoreRemainingEvents()
     }
   }
@@ -619,15 +619,21 @@ class HomePresenterTest {
     val multiItemRepo = object : app.campfire.libraries.api.LibraryItemRepository {
       override fun observeLibraryItem(itemId: LibraryItemId) = emptyFlow<app.campfire.core.model.LibraryItem>()
       override suspend fun getLibraryItem(itemId: LibraryItemId) = itemsById.getValue(itemId)
+      override suspend fun fetchLibraryItem(itemId: LibraryItemId) =
+        itemsById[itemId]?.let { Result.success(it) } ?: Result.failure(NoSuchElementException(itemId))
       override suspend fun deleteLibraryItem(itemId: LibraryItemId, hardDelete: Boolean) = Result.success(Unit)
+      override suspend fun rescanLibraryItem(itemId: LibraryItemId) =
+        Result.success(app.campfire.libraries.api.RescanResult.UpToDate)
+      override suspend fun updateBookDetails(
+        itemId: LibraryItemId,
+        update: app.campfire.libraries.api.BookDetailsUpdate,
+      ) = Result.success(true)
     }
 
-    offlineDownloadManager.observeAllFlow.emit(
-      listOf(
-        OfflineDownload(libraryItemId = itemC.id, state = OfflineDownload.State.Completed),
-        OfflineDownload(libraryItemId = itemA.id, state = OfflineDownload.State.Completed),
-        OfflineDownload(libraryItemId = itemB.id, state = OfflineDownload.State.Completed),
-      ),
+    downloads.downloads.value = listOf(
+      Download(DownloadContent.Audiobook(itemC.id), Download.State.Downloaded),
+      Download(DownloadContent.Audiobook(itemA.id), Download.State.Downloaded),
+      Download(DownloadContent.Audiobook(itemB.id), Download.State.Downloaded),
     )
 
     libraryViewSettings.downloadsSortMode = app.campfire.core.settings.DownloadsSort.Title.storageKey
@@ -638,17 +644,7 @@ class HomePresenterTest {
       mediaProgressFlowFactory = { emptyFlow() },
       shelfEntityFlowFactory = { _, _ -> emptyFlow() },
     )
-    val presenter = HomePresenter(
-      navigator = navigator,
-      homeRepository = repository,
-      mediaProgressRepository = mediaProgressRepository,
-      offlineDownloadManager = offlineDownloadManager,
-      libraryItemRepository = multiItemRepo,
-      bookInfoRegistry = FakeBookInfoRegistry(),
-      libraryViewSettings = libraryViewSettings,
-      analytics = analytics,
-      appUpdateSource = fakeAppUpdateSource,
-    )
+    val presenter = createPresenter(repository, itemRepository = multiItemRepo)
 
     presenter.test {
       var state = awaitItem()
@@ -751,7 +747,7 @@ typealias AssertHomeFeedResponse = Assert<FeedResponse<out PersistentList<UiShel
 private val Assert<HomeUiState>.homeFeed: AssertHomeFeedResponse
   get() = prop(HomeUiState::homeFeed)
 
-private val Assert<HomeUiState>.offlineStates: Assert<ImmutableMap<LibraryItemId, OfflineDownload>>
+private val Assert<HomeUiState>.offlineStates: Assert<ImmutableMap<LibraryItemId, ItemDownloads>>
   get() = prop(HomeUiState::offlineStates)
 
 private val Assert<HomeUiState>.progressStates: Assert<ImmutableMap<MediaProgressKey, MediaProgress>>

@@ -5,12 +5,19 @@ on:
     types: [ created ]
 
 jobs:
-  # Ships every release (rc and final) to Firebase App Distribution testers right away, without
-  # waiting on Google Play review. Same applicationId and key as the standard build, but with the
-  # App Distribution SDK so testers get in-app update prompts.
+  # Ships every release (rc and final) to Drop's `beta` Channel and Firebase App Distribution
+  # testers right away, without waiting on Google Play review. Same applicationId and key as the
+  # standard build, but with the Drop SDK so testers get in-app update prompts.
   android-beta:
     name: Build Android Beta Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The Drop upload authenticates with the workflow's OIDC token
+      id-token: write
+    env:
+      # Release events aren't PRs or default-branch pushes, so Drop needs the Channel named
+      DROP_CHANNEL: beta
 
     steps:
       - name: Setup swap
@@ -25,8 +32,9 @@ jobs:
 
       - name: Free up disk space
         run: |
-          sudo apt purge -yq $(dpkg -l | grep '^ii' | awk '{ print $2 }' | grep -P '(aspnetcore|cabal-|dotnet-|ghc-|libmono|mongodb-|mysql-|php)') \
-            firefox google-chrome-stable google-cloud-cli microsoft-edge-stable mono-devel mono-runtime-common monodoc-manual powershell ruby
+          dpkg -l | grep '^ii' | awk '{ print $2 }' \
+            | grep -P '(aspnetcore|cabal-|dotnet-|ghc-|libmono|mongodb-|mysql-|php)|^(firefox|google-chrome-stable|google-cloud-cli|microsoft-edge-stable|mono-devel|mono-runtime-common|monodoc-manual|powershell|ruby)(:|$)' \
+            | xargs -r sudo apt purge -yq
           sudo apt autoremove -yq
           sudo apt clean
           sudo rm -fr /opt/ghc /opt/hostedtoolcache /opt/az /opt/microsoft /opt/google /usr/lib/node_modules /usr/local/share/boost /usr/share/dotnet /usr/share/swift
@@ -84,11 +92,33 @@ jobs:
           echo " "
           cat app/android/release-notes.txt
 
+      # Drop takes the first line as the Build's headline and the rest as What's new, capped at
+      # 4,000 characters.
+      - name: Create Drop Release Notes
+        id: drop_notes
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          notes="$(printf 'Campfire %s\n%s' "${TAG#v}" "$(cat app/android/release-notes.txt)")"
+          {
+            echo "notes<<DROP_NOTES_EOF"
+            echo "${notes:0:4000}"
+            echo "DROP_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Firebase App Distribution
         run: |
           ./gradlew :app:android:appDistributionUploadBetaRelease \
             --serviceCredentialsFile="app/android/campfire-app-distribution-service-account.json" \
             --releaseNotesFile="app/android/release-notes.txt"
+
+      - name: Upload APK to Drop
+        uses: r0adkll/drop/action@v0
+        with:
+          server: https://drop.thescavengers.software
+          apk: app/android/build/outputs/apk/beta/release/android-beta-release.apk
+          open-in-app: campfireaudiobooks://drop/{build}
+          notes: ${{ steps.drop_notes.outputs.notes }}
 
       - name: Upload build outputs
         if: always()
@@ -114,8 +144,9 @@ jobs:
 
       - name: Free up disk space
         run: |
-          sudo apt purge -yq $(dpkg -l | grep '^ii' | awk '{ print $2 }' | grep -P '(aspnetcore|cabal-|dotnet-|ghc-|libmono|mongodb-|mysql-|php)') \
-            firefox google-chrome-stable google-cloud-cli microsoft-edge-stable mono-devel mono-runtime-common monodoc-manual powershell ruby
+          dpkg -l | grep '^ii' | awk '{ print $2 }' \
+            | grep -P '(aspnetcore|cabal-|dotnet-|ghc-|libmono|mongodb-|mysql-|php)|^(firefox|google-chrome-stable|google-cloud-cli|microsoft-edge-stable|mono-devel|mono-runtime-common|monodoc-manual|powershell|ruby)(:|$)' \
+            | xargs -r sudo apt purge -yq
           sudo apt autoremove -yq
           sudo apt clean
           sudo rm -fr /opt/ghc /opt/hostedtoolcache /opt/az /opt/microsoft /opt/google /usr/lib/node_modules /usr/local/share/boost /usr/share/dotnet /usr/share/swift
@@ -208,8 +239,9 @@ jobs:
 
       - name: Free up disk space
         run: |
-          sudo apt purge -yq $(dpkg -l | grep '^ii' | awk '{ print $2 }' | grep -P '(aspnetcore|cabal-|dotnet-|ghc-|libmono|mongodb-|mysql-|php)') \
-            firefox google-chrome-stable google-cloud-cli microsoft-edge-stable mono-devel mono-runtime-common monodoc-manual powershell ruby
+          dpkg -l | grep '^ii' | awk '{ print $2 }' \
+            | grep -P '(aspnetcore|cabal-|dotnet-|ghc-|libmono|mongodb-|mysql-|php)|^(firefox|google-chrome-stable|google-cloud-cli|microsoft-edge-stable|mono-devel|mono-runtime-common|monodoc-manual|powershell|ruby)(:|$)' \
+            | xargs -r sudo apt purge -yq
           sudo apt autoremove -yq
           sudo apt clean
           sudo rm -fr /opt/ghc /opt/hostedtoolcache /opt/az /opt/microsoft /opt/google /usr/lib/node_modules /usr/local/share/boost /usr/share/dotnet /usr/share/swift
@@ -272,7 +304,7 @@ jobs:
   # Uploads the AAB built above to Google Play. Separate from the build so a failed upload can
   # be re-run without rebuilding, and so the Play credentials never enter the build job. No-ops
   # until PLAY_SERVICE_ACCOUNT_JSON exists. Pre-releases (rc tags) go to open testing; final
-  # releases start a 20% staged production rollout — widen it with the Play Rollout workflow.
+  # releases go to production for 100% of users.
   android-play-upload:
     name: Upload AAB to Google Play
     needs: [ android-play ]
@@ -296,7 +328,7 @@ jobs:
       - uses: ruby/setup-ruby@v1
         if: steps.creds.outputs.present == 'true'
         with:
-          ruby-version: '3.4.11'
+          ruby-version: '4.0.10'
           bundler-cache: true
 
       - uses: actions/download-artifact@v8
@@ -369,7 +401,7 @@ jobs:
       # creates it first (that release is what triggers this workflow).
       - name: Package Desktop Site
         if: steps.creds.outputs.present == 'true'
-        uses: hydraulic-software/conveyor/actions/build@v22.3
+        uses: hydraulic-software/conveyor/actions/build@v22.4
         with:
           command: make site
           signing_key: ${{ secrets.CONVEYOR_SIGNING_KEY }}

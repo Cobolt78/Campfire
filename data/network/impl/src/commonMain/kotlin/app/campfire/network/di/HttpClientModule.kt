@@ -9,18 +9,23 @@ import app.campfire.core.app.ApplicationInfo
 import app.campfire.core.di.AppScope
 import app.campfire.core.logging.LogPriority
 import app.campfire.core.logging.bark
+import app.campfire.core.model.UserId
 import app.campfire.core.session.user
 import app.campfire.core.session.userId
 import app.campfire.network.RefreshResponse
 import app.campfire.network.asBearerTokens
 import app.campfire.network.cleanServerUrl
 import app.campfire.network.envelopes.LoginRequest
+import app.campfire.network.plugins.RedirectHeaderGuard
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import app.campfire.network.plugins.suspendingDefaultHeaders
 import app.campfire.network.reachability.ReachabilityGate
+import app.campfire.network.reachability.WorkOffline
+import app.campfire.network.reachability.probeServer
 import app.campfire.network.reachability.serverReachabilityPlugin
+import app.campfire.network.reachability.workOfflinePlugin
 import com.livewire.plugin.network.ktor.LivewireNetworkPlugin
 import dev.zacsweers.metro.ContributesTo
 import dev.zacsweers.metro.Provides
@@ -44,9 +49,12 @@ import io.ktor.client.request.url
 import io.ktor.client.statement.request
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.URLParserException
+import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.json.Json
 
 private const val AUDIO_PLAYER_CONNECT_TIMEOUT_MILLIS = 8_000L
@@ -90,6 +98,8 @@ interface HttpClientModule {
       }
 
       install(HttpCache)
+
+      install(RedirectHeaderGuard)
 
       install(Logging) {
         // Ktor logs the full request URL (user's private server host included) at INFO,
@@ -161,8 +171,9 @@ interface HttpClientModule {
   @Provides
   fun provideDownloadHttpClient(
     applicationInfo: ApplicationInfo,
+    workOffline: WorkOffline,
   ): HttpClient = HttpClient {
-    configureDownloadHttpClient(applicationInfo)
+    configureDownloadHttpClient(applicationInfo, workOffline)
   }
 
   @UserClient
@@ -186,8 +197,15 @@ interface HttpClientModule {
     userSessionManager: UserSessionManager,
     accountManager: AccountManager,
     bearerAuthProvider: BearerAuthProvider,
+    workOffline: WorkOffline,
   ): HttpClient = HttpClient {
-    configureAudioPlayerClient(applicationInfo, userSessionManager, accountManager, bearerAuthProvider)
+    configureAudioPlayerClient(
+      applicationInfo,
+      userSessionManager,
+      accountManager,
+      bearerAuthProvider,
+      workOffline,
+    )
   }
 }
 
@@ -195,13 +213,20 @@ interface HttpClientModule {
  * Builds the [DownloadClient]: deliberately not derived from the base client, whose `HttpCache`
  * (and, in debug builds, Livewire inspection) reads whole responses into memory. There's no
  * request timeout, since a download legitimately takes minutes; the socket timeout instead
- * abandons a transfer that stops receiving data.
+ * abandons a transfer that stops receiving data. Nothing goes out while the user is working offline.
  */
-internal fun HttpClientConfig<*>.configureDownloadHttpClient(applicationInfo: ApplicationInfo) {
+internal fun HttpClientConfig<*>.configureDownloadHttpClient(
+  applicationInfo: ApplicationInfo,
+  workOffline: WorkOffline,
+) {
+  install(workOfflinePlugin(workOffline))
+
   install(HttpTimeout) {
     connectTimeoutMillis = 15_000
     socketTimeoutMillis = 60_000
   }
+
+  install(RedirectHeaderGuard)
 
   defaultRequest {
     header(HttpHeaders.UserAgent, applicationInfo.userAgent)
@@ -224,7 +249,7 @@ internal fun HttpClientConfig<*>.configureUserHttpClient(
     pingIntervalMillis = 20_000
   }
 
-  installUserAuth(bearerAuthProvider)
+  installUserAuth(bearerAuthProvider, userSessionManager)
   installUserExtraHeaders(userSessionManager, accountManager)
 }
 
@@ -234,13 +259,17 @@ internal fun HttpClientConfig<*>.configureUserHttpClient(
  * timeout so long streams aren't cut off. Its short connect and socket timeouts let a dead
  * connection fail over to the player's retry and cache handling quickly. `ContentNegotiation`
  * is installed because a 401 here runs the shared bearer provider's refresh on this client.
+ * Nothing goes out while the user is working offline.
  */
 internal fun HttpClientConfig<*>.configureAudioPlayerClient(
   applicationInfo: ApplicationInfo,
   userSessionManager: UserSessionManager,
   accountManager: AccountManager,
   bearerAuthProvider: BearerAuthProvider,
+  workOffline: WorkOffline,
 ) {
+  install(workOfflinePlugin(workOffline))
+
   install(HttpTimeout) {
     connectTimeoutMillis = AUDIO_PLAYER_CONNECT_TIMEOUT_MILLIS
     socketTimeoutMillis = AUDIO_PLAYER_SOCKET_TIMEOUT_MILLIS
@@ -255,26 +284,29 @@ internal fun HttpClientConfig<*>.configureAudioPlayerClient(
     )
   }
 
+  install(RedirectHeaderGuard)
+
   defaultRequest {
     header(HttpHeaders.UserAgent, applicationInfo.userAgent)
   }
 
-  installUserAuth(bearerAuthProvider)
+  installUserAuth(bearerAuthProvider, userSessionManager)
   installUserExtraHeaders(userSessionManager, accountManager)
 }
 
 /**
- * Applies the current session user's extra headers (e.g. reverse proxy auth) to every request.
- * Requests can outlive the session that issued them (logout, account switch), so a request made
- * without a logged-in user goes out without extra headers rather than failing the pipeline.
+ * Applies the current session user's extra headers (e.g. reverse proxy auth) to requests for their
+ * server. Requests can outlive the session that issued them (logout, account switch), so a request
+ * made without a logged-in user goes out without extra headers rather than failing the pipeline.
  */
 internal fun HttpClientConfig<*>.installUserExtraHeaders(
   userSessionManager: UserSessionManager,
   accountManager: AccountManager,
 ) {
   suspendingDefaultHeaders {
-    val userId = userSessionManager.current.userId ?: return@suspendingDefaultHeaders
-    accountManager.getExtraHeaders(userId)?.forEach { (name, value) ->
+    val user = userSessionManager.current.user ?: return@suspendingDefaultHeaders
+    if (!url.isOnServer(user.serverUrl)) return@suspendingDefaultHeaders
+    accountManager.getExtraHeaders(user.id)?.forEach { (name, value) ->
       header(name, value)
     }
   }
@@ -283,11 +315,44 @@ internal fun HttpClientConfig<*>.installUserExtraHeaders(
 /**
  * Installs bearer auth backed by [provider]. Every client authenticating as the session user must
  * install the same [userBearerAuthProvider] instance so they share its cached token and refresh.
+ *
+ * Only a 401 from the user's own server re-authorizes: Ktor retries a re-authorized request with
+ * the token attached, so a 401 from any other host would otherwise receive it.
  */
-internal fun HttpClientConfig<*>.installUserAuth(provider: BearerAuthProvider) {
+internal fun HttpClientConfig<*>.installUserAuth(
+  provider: BearerAuthProvider,
+  userSessionManager: UserSessionManager,
+) {
   install(Auth) {
     providers += provider
+    reAuthorizeOnResponse { response ->
+      response.status == HttpStatusCode.Unauthorized &&
+        userSessionManager.isUserServerUrl(response.request.url)
+    }
   }
+}
+
+/**
+ * Whether [url] points at the session user's server. User credentials (the bearer token and the
+ * account's extra headers) only ever go there: the user client also loads images from other
+ * hosts, like book info provider covers and podcast feed artwork.
+ */
+internal fun UserSessionManager.isUserServerUrl(url: Url): Boolean {
+  val serverUrl = current.user?.serverUrl ?: return false
+  return url.isOnServer(serverUrl)
+}
+
+/**
+ * Compares host and port only, so the socket's `ws(s)://` requests match an `http(s)://` server
+ * URL. A server URL that doesn't parse matches nothing.
+ */
+internal fun Url.isOnServer(serverUrl: String): Boolean {
+  val server = try {
+    Url(cleanServerUrl(serverUrl))
+  } catch (e: URLParserException) {
+    return false
+  }
+  return host.equals(server.host, ignoreCase = true) && port == server.port
 }
 
 /**
@@ -300,88 +365,133 @@ internal fun HttpClientConfig<*>.installUserAuth(provider: BearerAuthProvider) {
 internal fun userBearerAuthProvider(
   userSessionManager: UserSessionManager,
   accountManager: AccountManager,
-): BearerAuthProvider = BearerAuthProvider(
-  loadTokens = {
-    userSessionManager.current.userId?.let { userId ->
-      accountManager.getToken(userId)?.asBearerTokens()
-    }
-  },
-  refreshTokens = refreshTokens@{
-    // Pin the user for the whole refresh: the session can end or switch while the refresh
-    // request is in flight, and the rotated token belongs to the user it was issued for.
-    val user = userSessionManager.current.user ?: return@refreshTokens null
-    val tokens = accountManager.getToken(user.id)
+): BearerAuthProvider {
+  val cachedFor = CachedTokenOwner()
+  lateinit var provider: BearerAuthProvider
+  provider = BearerAuthProvider(
+    // Ktor sends the token with every request by default; only the user's server may receive it.
+    sendWithoutRequestCallback = { request ->
+      // The provider caches the bearer pair for as long as it lives, across sessions. This runs
+      // ahead of every request, so drop the cached pair here once it belongs to someone else, or
+      // the next account's requests would go out with the previous account's token.
+      if (cachedFor.changedTo(userSessionManager.current.userId)) provider.clearToken()
+      userSessionManager.isUserServerUrl(request.url.build())
+    },
+    loadTokens = {
+      userSessionManager.current.userId?.let { userId ->
+        accountManager.getToken(userId)?.asBearerTokens()
+      }
+    },
+    refreshTokens = refreshTokens@{
+      // Pin the user for the whole refresh: the session can end or switch while the refresh
+      // request is in flight, and the rotated token belongs to the user it was issued for.
+      val user = userSessionManager.current.user ?: return@refreshTokens null
+      val tokens = accountManager.getToken(user.id)
 
-    // Clients sharing this provider keep their own record of which requests predate a
-    // refresh, so one can see a 401 for a token another has already rotated. Retry with the
-    // stored token instead of spending its refresh token on a second rotation.
-    val sentAccessToken = response.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")
-    if (tokens != null && sentAccessToken != null && sentAccessToken != tokens.accessToken) {
-      return@refreshTokens tokens.asBearerTokens()
-    }
-
-    var refreshedTokens: app.campfire.account.api.AbsToken? = null
-
-    // 1. Attempt standard /auth/refresh with the existing refresh token
-    val refreshToken = tokens?.refreshToken
-    if (refreshToken != null) {
-      val newTokenResponse = client.post {
-        url("${cleanServerUrl(user.serverUrl)}/auth/refresh")
-        header(HttpHeaders.RefreshToken, refreshToken)
-        markAsRefreshTokenRequest()
+      // Clients sharing this provider keep their own record of which requests predate a
+      // refresh, so one can see a 401 for a token another has already rotated. Retry with the
+      // stored token instead of spending its refresh token on a second rotation.
+      val sentAccessToken = response.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")
+      if (tokens != null && sentAccessToken != null && sentAccessToken != tokens.accessToken) {
+        return@refreshTokens tokens.asBearerTokens()
       }
 
-      if (newTokenResponse.status.isSuccess()) {
-        try {
-          refreshedTokens = newTokenResponse.body<RefreshResponse>().asAbsToken()
-        } catch (e: Exception) {
-          bark("KtorClient", LogPriority.WARN, throwable = e) { "Something went wrong trying to parse refresh token response" }
-        }
-      } else {
-        bark("KtorClient", LogPriority.WARN) { "[${newTokenResponse.status}] Standard token refresh failed" }
-      }
-    }
-
-    if (refreshedTokens != null) {
-      accountManager.updateToken(user.id, refreshedTokens)
-      return@refreshTokens refreshedTokens.asBearerTokens()
-    }
-
-    // 2. Silent Background Auto-Healing: re-authenticate seamlessly with hardware-stored credentials
-    val creds = accountManager.getCredentials(user.id)
-    if (creds != null) {
-      bark("KtorClient", LogPriority.INFO) { "Refresh token expired or failed; attempting silent background auto-healing for '${user.name}'…" }
-      try {
-        val extraHeaders = accountManager.getExtraHeaders(user.id)
-        val loginResponse = client.post {
-          url("${cleanServerUrl(user.serverUrl)}/login")
-          header(HttpHeaders.ReturnTokens, "true")
-          extraHeaders?.forEach { (k, v) -> header(k, v) }
-          contentType(ContentType.Application.Json)
-          setBody(LoginRequest(username = creds.username, password = creds.password))
+      // 1. Standard /auth/refresh with existing refresh token
+      if (tokens?.refreshToken != null) {
+        val newTokenResponse = client.post {
+          url("${cleanServerUrl(user.serverUrl)}/auth/refresh")
+          header(HttpHeaders.RefreshToken, tokens.refreshToken)
           markAsRefreshTokenRequest()
+          // A refresh only runs because the server just answered 401, and that answer hasn't reached
+          // the reachability gate yet (it wraps this plugin), so a stale belief would skip this.
+          probeServer()
         }
 
-        if (loginResponse.status.isSuccess()) {
-          val healedToken = loginResponse.body<RefreshResponse>().asAbsToken()
-          if (healedToken != null) {
-            accountManager.updateToken(user.id, healedToken)
-            bark("KtorClient", LogPriority.INFO) { "Silent background auto-healing succeeded for '${user.name}'!" }
-            return@refreshTokens healedToken.asBearerTokens()
+        if (newTokenResponse.status.isSuccess()) {
+          try {
+            val newToken = newTokenResponse.body<RefreshResponse>().asAbsToken()
+            if (newToken != null) {
+              accountManager.updateToken(user.id, newToken)
+              // The pair is stored for the user it was issued to. If the session moved to another
+              // account meanwhile, don't hand it to the provider to cache for that account.
+              return@refreshTokens newToken.asBearerTokens().takeIf { userSessionManager.current.userId == user.id }
+            }
+          } catch (e: Exception) {
+            bark("KtorClient", LogPriority.WARN, throwable = e) {
+              "Something went wrong trying to parse refresh token response"
+            }
           }
         } else {
-          bark("KtorClient", LogPriority.WARN) { "Auto-healing login returned ${loginResponse.status}" }
+          bark("KtorClient", LogPriority.WARN) { "[${newTokenResponse.status}] Refresh token request failed" }
         }
-      } catch (e: Exception) {
-        bark("KtorClient", LogPriority.ERROR, throwable = e) { "Error during silent background auto-healing" }
       }
-    }
 
-    // 3. Both token refresh and auto-healing failed (e.g. password changed on server or no credentials)
-    bark("KtorClient", LogPriority.ERROR) { "Both token refresh and silent auto-healing failed; requiring re-authentication." }
-    accountManager.removeCredentials(user.id)
-    accountManager.invalidateAccount(user)
-    null
-  },
-  realm = null,
-)
+      // 2. Terminal fallback: Silent Background Auto-Healing using hardware-stored credentials
+      val creds = accountManager.getCredentials(user.id)
+      if (creds != null) {
+        bark("KtorClient", LogPriority.INFO) {
+          "Refresh token expired or failed; attempting silent background auto-healing for '${user.name}'…"
+        }
+        try {
+          val extraHeaders = accountManager.getExtraHeaders(user.id)
+          val loginResponse = client.post {
+            url("${cleanServerUrl(user.serverUrl)}/login")
+            header(HttpHeaders.ReturnTokens, "true")
+            extraHeaders?.forEach { (k, v) -> header(k, v) }
+            contentType(ContentType.Application.Json)
+            setBody(LoginRequest(username = creds.username, password = creds.password))
+            markAsRefreshTokenRequest()
+            probeServer()
+          }
+
+          if (loginResponse.status.isSuccess()) {
+            val healedToken = loginResponse.body<RefreshResponse>().asAbsToken()
+            if (healedToken != null) {
+              accountManager.updateToken(user.id, healedToken)
+              bark("KtorClient", LogPriority.INFO) { "Silent background auto-healing succeeded for '${user.name}'!" }
+              return@refreshTokens healedToken.asBearerTokens().takeIf { userSessionManager.current.userId == user.id }
+            }
+          } else {
+            bark("KtorClient", LogPriority.WARN) { "Auto-healing login returned ${loginResponse.status}" }
+            if (
+              loginResponse.status == HttpStatusCode.Unauthorized ||
+              loginResponse.status == HttpStatusCode.Forbidden
+            ) {
+              accountManager.removeCredentials(user.id)
+              accountManager.invalidateAccount(user)
+              return@refreshTokens null
+            }
+          }
+        } catch (e: Exception) {
+          bark("KtorClient", LogPriority.ERROR, throwable = e) { "Error during silent background auto-healing" }
+          // Do not invalidate account on transient IO/timeout errors
+          return@refreshTokens null
+        }
+      }
+
+      // 3. Only invalidate when refresh/re-auth definitively rejected (or no credentials exist and server rejected)
+      bark("KtorClient", LogPriority.ERROR) { "Token refresh failed; requiring re-authentication." }
+      accountManager.invalidateAccount(user)
+      null
+    },
+    realm = null,
+    // The server rotates the single-use refresh token as soon as it handles the request. If the
+    // request that triggered the refresh is cancelled after that (its screen closed), abandoning
+    // the refresh would lose the new pair and leave a spent refresh token stored.
+    nonCancellableRefresh = true,
+  )
+  return provider
+}
+
+/** Which user the bearer provider's cached token was loaded for. */
+private class CachedTokenOwner {
+  @Volatile
+  private var userId: UserId? = null
+
+  /** Records [current] as the owner, returning whether that is a change. */
+  fun changedTo(current: UserId?): Boolean {
+    if (current == userId) return false
+    userId = current
+    return true
+  }
+}

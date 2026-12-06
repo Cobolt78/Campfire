@@ -11,6 +11,7 @@ import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.Media
 import app.campfire.core.model.MediaType
 import assertk.assertThat
+import assertk.assertions.contains
 import assertk.assertions.hasSize
 import assertk.assertions.isCloseTo
 import assertk.assertions.isEqualTo
@@ -216,7 +217,8 @@ class MediaItemBuilderTest {
 
     val m = result.first().metadata!!
     assertThat(m.id).isEqualTo(0)
-    assertThat(m.title.orEmpty()).startsWith("My Track")
+    assertThat(m.title.orEmpty()).contains("played")
+    assertThat(m.subtitle).isEqualTo("My Track")
     assertThat(m.artist).isEqualTo("Author A")
     assertThat(m.description).isEqualTo("Desc")
     assertThat(m.albumTitle).isEqualTo("Book X")
@@ -247,12 +249,14 @@ class MediaItemBuilderTest {
     assertThat(result[0].id).isEqualTo("media-1_0")
     assertThat(result[0].uri).isEqualTo("/track0.m4b")
     assertThat(result[0].clipping).isNull()
-    assertThat(result[0].metadata!!.title.orEmpty()).startsWith("Ch 1")
+    assertThat(result[0].metadata!!.title.orEmpty()).contains("played")
+    assertThat(result[0].metadata!!.subtitle).isEqualTo("Ch 1")
     // Second item
     assertThat(result[1].id).isEqualTo("media-1_1")
     assertThat(result[1].uri).isEqualTo("/track1.m4b")
     assertThat(result[1].clipping).isNull()
-    assertThat(result[1].metadata!!.title.orEmpty()).startsWith("Ch 2")
+    assertThat(result[1].metadata!!.title.orEmpty()).contains("played")
+    assertThat(result[1].metadata!!.subtitle).isEqualTo("Ch 2")
   }
 
   @Test
@@ -266,10 +270,10 @@ class MediaItemBuilderTest {
 
     val m = result.first().metadata!!
     assertThat(m.id).isEqualTo(5)
-    assertThat(m.title.orEmpty()).startsWith("Opening")
+    assertThat(m.title.orEmpty()).contains("played")
     assertThat(m.artist).isEqualTo("Jane")
     assertThat(m.description).isEqualTo("Desc")
-    assertThat(m.subtitle).isEqualTo("Sub")
+    assertThat(m.subtitle).isEqualTo("Opening")
     assertThat(m.albumTitle).isEqualTo("Title")
     assertThat(m.durationMs).isEqualTo(120.seconds.inWholeMilliseconds)
   }
@@ -313,10 +317,10 @@ class MediaItemBuilderTest {
 
     val m = MediaItemBuilder.build(item).single().metadata!!
 
-    assertThat(m.title.orEmpty()).startsWith("Tagged")
+    assertThat(m.title.orEmpty()).contains("played")
     assertThat(m.albumTitle).isEqualTo("Book Title")
     assertThat(m.artist).isEqualTo("Author")
-    assertThat(m.subtitle).isEqualTo("Sub")
+    assertThat(m.subtitle).isEqualTo("Tagged")
     assertThat(m.durationMs).isEqualTo(500.seconds.inWholeMilliseconds)
     assertThat(m.libraryItemId).isEqualTo("item-1")
   }
@@ -363,13 +367,13 @@ class MediaItemBuilderTest {
     assertThat(result).hasSize(3)
     // Chapters on track 0
     assertThat(result[0].uri).isEqualTo("/track0.m4b")
-    assertThat(result[0].metadata!!.title.orEmpty()).startsWith("Ch 1")
+    assertThat(result[0].metadata!!.subtitle).isEqualTo("Ch 1")
     assertThat(result[0].clipping).isNotNull()
     assertThat(result[1].uri).isEqualTo("/track0.m4b")
-    assertThat(result[1].metadata!!.title.orEmpty()).startsWith("Ch 2")
+    assertThat(result[1].metadata!!.subtitle).isEqualTo("Ch 2")
     // Chapter on track 1
     assertThat(result[2].uri).isEqualTo("/track1.m4b")
-    assertThat(result[2].metadata!!.title.orEmpty()).startsWith("Ch 3")
+    assertThat(result[2].metadata!!.subtitle).isEqualTo("Ch 3")
   }
 
   @Test
@@ -388,7 +392,7 @@ class MediaItemBuilderTest {
     // Track 0 gets chapter 0 clipped, Track 1 falls back to track-only
     assertThat(result).hasSize(2)
     assertThat(result[0].clipping).isNotNull()
-    assertThat(result[0].metadata!!.title.orEmpty()).startsWith("Chapter 0")
+    assertThat(result[0].metadata!!.subtitle).isEqualTo("Chapter 0")
     assertThat(result[1].clipping).isNull()
     assertThat(result[1].id).isEqualTo("media-1_1")
   }
@@ -538,10 +542,10 @@ class MediaItemBuilderTest {
     val result = MediaItemBuilder.createMediaMetadata(ch, med, libraryItemId = "item-7")
 
     assertThat(result.id).isEqualTo(3)
-    assertThat(result.title.orEmpty()).startsWith("The Beginning")
+    assertThat(result.title.orEmpty()).contains("played")
     assertThat(result.artist).isEqualTo("Author")
     assertThat(result.description).isEqualTo("Desc")
-    assertThat(result.subtitle).isEqualTo("Sub")
+    assertThat(result.subtitle).isEqualTo("The Beginning")
     assertThat(result.albumTitle).isEqualTo("Title")
     assertThat(result.artworkUri).isEqualTo("/cover.png")
     assertThat(result.durationMs).isEqualTo(60.seconds.inWholeMilliseconds)
@@ -578,10 +582,10 @@ class MediaItemBuilderTest {
     val result = MediaItemBuilder.createMediaMetadata(tr, med, libraryItemId = "item-9")
 
     assertThat(result.id).isEqualTo(2)
-    assertThat(result.title.orEmpty()).startsWith("Track Title")
+    assertThat(result.title.orEmpty()).contains("played")
     assertThat(result.artist).isEqualTo("Writer")
     assertThat(result.description).isEqualTo("Info")
-    assertThat(result.subtitle).isEqualTo("Vol 1")
+    assertThat(result.subtitle).isEqualTo("Track Title")
     assertThat(result.albumTitle).isEqualTo("Saga")
     assertThat(result.artworkUri).isEqualTo("/art.jpg")
     assertThat(result.durationMs).isEqualTo(120.seconds.inWholeMilliseconds)
@@ -595,7 +599,7 @@ class MediaItemBuilderTest {
 
     val result = MediaItemBuilder.createMediaMetadata(tr, med, libraryItemId = "item-1")
 
-    assertThat(result.title.orEmpty()).startsWith("Tagged Title")
+    assertThat(result.subtitle).isEqualTo("Tagged Title")
   }
 
   @Test
@@ -605,7 +609,7 @@ class MediaItemBuilderTest {
 
     val result = MediaItemBuilder.createMediaMetadata(tr, med, libraryItemId = "item-1")
 
-    assertThat(result.title.orEmpty()).startsWith("Fallback Title")
+    assertThat(result.subtitle).isEqualTo("Fallback Title")
   }
 
   @Test

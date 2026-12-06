@@ -5,29 +5,23 @@ package app.campfire.updates
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import app.campfire.updates.source.AppUpdate
 
 /**
- * A small, dismissable widget that surfaces app update state on builds that support
- * in-app updates (see [app.campfire.updates.source.AppUpdateSource.isSupported]).
+ * A small, dismissable card that surfaces app update state on builds that support in-app
+ * updates (see [AppUpdates.isSupported]).
  *
- * - If the user is not signed-in to receive updates, a compact sign-in prompt is shown
- *   that can be permanently dismissed.
- * - If the user is signed-in and an update is available, a compact "update available"
- *   card is shown that opens a bottom sheet with the full release details, download
- *   action, and download progress. Dismissing it hides the card for that release
- *   until a different one becomes available.
+ * - If an update is waiting, the card shows its version and headline with an Update action that
+ *   opens the [AppUpdates.installSheet]. Tapping the card itself calls [onClick], to open the App
+ *   updates settings. Dismissing it hides the card for that release until a different one is
+ *   waiting.
+ * - An update already downloading or ready to install stays on screen until installed.
  * - Otherwise, nothing is rendered.
  */
 interface AppUpdateWidget {
 
   @Composable
-  fun Content(modifier: Modifier)
-
-  @Composable
-  fun UpdateCard(
-    update: AppUpdate,
+  fun Content(
+    onClick: () -> Unit = {},
     modifier: Modifier = Modifier,
-    onDismiss: (() -> Unit)? = null,
-  ) {}
+  )
 }

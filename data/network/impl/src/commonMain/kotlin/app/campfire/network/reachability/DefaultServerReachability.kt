@@ -36,7 +36,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  * can't be reached (a handful of cheap attempts an hour), without having to tell them apart.
  *
  * Some networks can't reach a local server at all; [routeVerdict] decides those, and nothing is
- * attempted on them ([Reachability.OutOfRange]).
+ * attempted on them ([Reachability.OutOfRange]). Nothing is attempted at all while the user is
+ * working offline ([Reachability.Offline]).
  */
 @SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class, binding = binding<ServerReachability>())
@@ -46,6 +47,7 @@ class DefaultServerReachability(
   private val connectivity: Connectivity,
   private val networkMonitor: NetworkMonitor,
   private val mobileDataSettings: MobileDataSettings,
+  private val workOffline: WorkOffline,
   private val devSettings: DevSettings,
   private val localNetworkPermission: LocalNetworkPermissionController,
   private val fatherTime: FatherTime,
@@ -69,8 +71,9 @@ class DefaultServerReachability(
       networkMonitor.snapshot,
       mobileDataSettings.observeHomeServerOnMobileData(),
       localNetworkPermission.observePermissionMissing(),
-    ) { snapshot, homeServerOnMobileData, blocked ->
-      routeVerdict(
+      workOffline.state,
+    ) { snapshot, homeServerOnMobileData, blocked, offline ->
+      !offline.isOffline && routeVerdict(
         locality = locality,
         network = snapshot,
         isSupported = networkMonitor.isSupported,
@@ -111,13 +114,17 @@ class DefaultServerReachability(
     wbark { "Server unreachable ($failures in a row); next attempt in ${retryDelay(failures)}" }
   }
 
-  override fun shouldFailFast(origin: String): Boolean {
+  override fun shouldFailFast(origin: String, probe: Boolean): Boolean {
+    if (workOffline.isOffline()) {
+      markOffline(origin)
+      return true
+    }
     return when (verdict(origin)) {
       RouteVerdict.Skip -> {
         markOutOfRange(origin)
         true
       }
-      RouteVerdict.Allow -> devSettings.adaptToUnreachableServer && failFastWhileUnreachable(origin)
+      RouteVerdict.Allow -> !probe && devSettings.adaptToUnreachableServer && failFastWhileUnreachable(origin)
     }
   }
 
@@ -144,6 +151,18 @@ class DefaultServerReachability(
   }
 
   /**
+   * Working offline overrides whatever was learned about the server; turning it off leaves the
+   * next request free to learn afresh, since [failFastWhileUnreachable] only holds back after a
+   * real failure.
+   */
+  private fun markOffline(origin: String) {
+    val current = belief.value
+    if (current.origin == origin && current.status == Reachability.Offline) return
+    publish(Belief(origin = origin, status = Reachability.Offline))
+    ibark { "Working offline; skipping requests" }
+  }
+
+  /**
    * Whether a request to [origin] should fail without touching the network because the server
    * was unreachable on this connection. False when it wasn't, the device changed connections since,
    * or the next retry is due — in which case exactly one caller claims it and the rest keep
@@ -167,7 +186,21 @@ class DefaultServerReachability(
       if (now - current.checkedAtMs < retryDelay(current.failures).inWholeMilliseconds) return true
 
       // Retry due: claim it by restarting the window so concurrent callers keep failing fast
-      if (belief.compareAndSet(current, current.copy(checkedAtMs = now))) return false
+      if (belief.compareAndSet(current, current.copy(checkedAtMs = now, probing = true))) return false
+    }
+  }
+
+  override fun inconclusive(origin: String) {
+    while (true) {
+      val current = belief.value
+      if (current.status != Reachability.Unreachable || current.origin != origin || !current.probing) return
+
+      // Hand the probe back: the window it restarted was for an attempt that learned nothing
+      val due = fatherTime.nowInEpochMillis() - retryDelay(current.failures).inWholeMilliseconds
+      if (belief.compareAndSet(current, current.copy(checkedAtMs = due, probing = false))) {
+        ibark { "Probe ended without an answer; the next request retries" }
+        return
+      }
     }
   }
 
@@ -192,6 +225,8 @@ class DefaultServerReachability(
     val checkedAtMs: Long = 0L,
     val network: Any? = null,
     val failures: Int = 0,
+    /** A request has claimed this window's one real attempt and hasn't reported back yet. */
+    val probing: Boolean = false,
   )
 
   companion object {

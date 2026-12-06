@@ -26,9 +26,17 @@ object CoverUrls {
   /** True when [url] points at a server-resized cover or author image endpoint. */
   fun isServerImageUrl(url: String): Boolean = SERVER_IMAGE_PATH.containsMatchIn(url)
 
-  /** Extracts the library item ID from a server item cover URL (`/api/items/{id}/cover`), or null. */
-  fun extractItemId(url: String): String? =
-    ITEM_COVER_PATH.find(url)?.groupValues?.getOrNull(1)
+  /** The library item id of an item cover [url], or null when it isn't one. */
+  fun itemId(url: String): String? = ITEM_COVER_PATH.find(url)?.groupValues?.getOrNull(1)
+
+  /** Legacy alias for [itemId]. */
+  fun extractItemId(url: String): String? = itemId(url)
+
+  /** The `ts` (the item's last update, in epoch millis) that versions a cover [url], or null without one. */
+  fun timestamp(url: String): Long? = queryParams(url)
+    .firstOrNull { it.substringBefore('=') == "ts" }
+    ?.substringAfter('=')
+    ?.toLongOrNull()
 
   /** Rounds [widthPx] up to the nearest [WIDTH_BUCKETS] entry (capped at the largest); null when unknown. */
   fun bucketWidth(widthPx: Int?): Int {
@@ -50,11 +58,25 @@ object CoverUrls {
     return "$base${separator}width=$width$fragment"
   }
 
-  private fun hasSizeParam(url: String): Boolean {
+  /**
+   * Returns [url] asking for the image as the server keeps it rather than a resized copy, or [url]
+   * unchanged when it is not a server image URL.
+   */
+  fun original(url: String): String {
+    if (!isServerImageUrl(url)) return url
+    val fragmentIndex = url.indexOf('#')
+    val base = if (fragmentIndex >= 0) url.substring(0, fragmentIndex) else url
+    val fragment = if (fragmentIndex >= 0) url.substring(fragmentIndex) else ""
+    val params = queryParams(base).filter { it.isNotEmpty() && it.substringBefore('=') !in SIZE_PARAMS }
+    return "${base.substringBefore('?')}?${(params + "raw=1").joinToString("&")}$fragment"
+  }
+
+  private fun hasSizeParam(url: String): Boolean = queryParams(url).any { it.substringBefore('=') in SIZE_PARAMS }
+
+  private fun queryParams(url: String): List<String> {
     val queryStart = url.indexOf('?')
-    if (queryStart < 0) return false
-    val query = url.substring(queryStart + 1).substringBefore('#')
-    return query.split('&').any { it.substringBefore('=') in SIZE_PARAMS }
+    if (queryStart < 0) return emptyList()
+    return url.substring(queryStart + 1).substringBefore('#').split('&')
   }
 
   /**

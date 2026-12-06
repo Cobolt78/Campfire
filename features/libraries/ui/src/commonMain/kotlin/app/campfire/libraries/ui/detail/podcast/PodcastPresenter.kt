@@ -16,15 +16,23 @@ import app.campfire.analytics.Analytics
 import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.Click
 import app.campfire.audioplayer.PlaybackController
-import app.campfire.audioplayer.history.PlaybackHistoryRepository
-import app.campfire.audioplayer.offline.OfflineDownload
-import app.campfire.audioplayer.offline.OfflineDownloadManager
+import app.campfire.audioplayer.history.PlaybackHistoryRecorder
+import app.campfire.audioplayer.history.recordFinished
+import app.campfire.common.compose.layout.LocalSnackBarHost
+import app.campfire.common.compose.message.showAddedToQueue
+import app.campfire.common.compose.message.showEpisodeDeleted
+import app.campfire.common.compose.message.showEpisodeNotDeleted
+import app.campfire.common.compose.message.showRemovedFromQueue
+import app.campfire.core.coroutines.CoroutineScopeHolder
+import app.campfire.core.di.UserScope
+import app.campfire.core.di.qualifier.ForScope
+import app.campfire.core.logging.bark
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.Media
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisodeId
-import app.campfire.core.model.Session
 import app.campfire.core.model.User
+import app.campfire.libraries.api.ItemChangeNotAllowedException
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.ui.detail.AbstractLibraryItemPresenter
 import app.campfire.libraries.ui.detail.ContentUiState
@@ -41,10 +49,17 @@ import app.campfire.libraries.ui.detail.composables.slots.SplitAttributionSlot
 import app.campfire.libraries.ui.detail.composables.slots.SummarySlot
 import app.campfire.libraries.ui.detail.composables.slots.TitleSlot
 import app.campfire.libraries.ui.detail.podcast.episode.showPodcastEpisodeBottomSheet
+import app.campfire.offline.Download
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.Downloads
+import app.campfire.offline.download
 import app.campfire.playlists.api.dialog.AddToPlaylistDialog
+import app.campfire.podcasts.api.PodcastsRepository
 import app.campfire.podcasts.api.RemoteEpisodeDownloadTracker
 import app.campfire.podcasts.api.screen.FindEpisodesScreen
 import app.campfire.podcasts.api.screen.PodcastDownloadQueueScreen
+import app.campfire.sessions.api.PlayingItem
+import app.campfire.sessions.api.SessionQueue
 import app.campfire.sessions.api.SessionsRepository
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressKey
@@ -57,6 +72,7 @@ import com.slack.circuit.overlay.LocalOverlayHost
 import com.slack.circuit.retained.rememberRetained
 import com.slack.circuit.runtime.Navigator
 import dev.zacsweers.metro.Inject
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -66,12 +82,15 @@ class PodcastPresenter(
   private val userRepository: UserRepository,
   private val sessionsRepository: SessionsRepository,
   private val mediaProgressRepository: MediaProgressRepository,
-  private val playbackHistoryRepository: PlaybackHistoryRepository,
+  private val playbackHistoryRecorder: PlaybackHistoryRecorder,
   private val playbackController: PlaybackController,
-  private val offlineDownloadManager: OfflineDownloadManager,
+  private val sessionQueue: SessionQueue,
+  private val downloads: Downloads,
   private val libraryViewSettings: LibraryViewSettings,
   private val addToPlaylistDialog: AddToPlaylistDialog,
   private val remoteEpisodeDownloadTracker: RemoteEpisodeDownloadTracker,
+  private val podcastsRepository: PodcastsRepository,
+  @ForScope(UserScope::class) private val coroutineScopeHolder: CoroutineScopeHolder,
 ) : AbstractLibraryItemPresenter {
 
   @Composable
@@ -85,15 +104,21 @@ class PodcastPresenter(
 
     val currentUser by userRepository.userFlow.collectAsState()
 
-    val currentSession by remember {
-      sessionsRepository.observeCurrentSession()
+    // Only which item is playing: the session itself changes with every saved position, and
+    // each change would rebuild every episode's slot
+    val playingItem by remember {
+      sessionsRepository.observePlayingItem()
     }.collectAsState(null)
 
-    val mediaProgress by remember {
+    // Only this podcast's progress, so a book playing elsewhere doesn't rebuild every episode slot
+    // each time it saves its position
+    val mediaProgress by remember(libraryItem.id) {
       mediaProgressRepository.observeAllProgress()
-        .map {
-          it.associateBy { progress -> MediaProgressKey(progress) }
+        .map { all ->
+          all.filter { it.libraryItemId == libraryItem.id }
+            .associateBy { progress -> MediaProgressKey(progress) }
         }
+        .distinctUntilChanged()
     }.collectAsState(emptyMap())
 
     val podcastEpisodes = remember(libraryItem) {
@@ -101,7 +126,12 @@ class PodcastPresenter(
     }
 
     val episodeDownloads by remember(libraryItem, podcastEpisodes) {
-      offlineDownloadManager.observeForEpisodes(libraryItem, podcastEpisodes)
+      downloads.observe(podcastEpisodes.map { DownloadContent.Episode(libraryItem.id, it.id) }.toSet())
+        .map { all ->
+          all.values.mapNotNull { download ->
+            (download.content as? DownloadContent.Episode)?.let { it.episodeId to download }
+          }.toMap()
+        }
     }.collectAsState(emptyMap())
 
     val remoteDownloadCount by remember(libraryItem.id) {
@@ -112,14 +142,32 @@ class PodcastPresenter(
       libraryViewSettings.observeShowConfirmDownload()
     }.collectAsState()
 
+    val deleteEpisodeFileByDefault by remember {
+      libraryViewSettings.observeDeleteEpisodeFilesByDefault()
+    }.collectAsState()
+
+    // Only this podcast's queued episodes, so queueing another item doesn't rebuild every slot
+    val queuedEpisodeIds by remember(libraryItem.id) {
+      sessionQueue.observeAll()
+        .map { entries ->
+          entries.filter { it.libraryItemId == libraryItem.id }.mapNotNullTo(HashSet()) { it.episodeId }
+        }
+        .distinctUntilChanged()
+    }.collectAsState(emptySet())
+
+    // The app's own snackbar, so queueing tells what it did without passing it through the state
+    val snackbarHost = LocalSnackBarHost.current
+
     val slots = buildSlots(
       user = currentUser,
       libraryItem = libraryItem,
-      currentSession = currentSession,
+      playingItem = playingItem,
       mediaProgress = mediaProgress,
+      queuedEpisodeIds = queuedEpisodeIds,
       episodeDownloads = episodeDownloads,
       remoteDownloadCount = remoteDownloadCount,
       showConfirmDownloadDialog = showConfirmDownloadDialog,
+      deleteEpisodeFileByDefault = deleteEpisodeFileByDefault,
       addToPlaylistDialog = addToPlaylistDialog,
       sharedTransitionKey = screen.sharedTransitionKey,
     )
@@ -165,8 +213,7 @@ class PodcastPresenter(
 
             // Only stop playback if this episode is the one currently playing.
             if (
-              currentSession?.libraryItem?.id == episode.libraryItemId &&
-              currentSession?.episodeId == episode.id
+              playingItem?.matches(episode.libraryItemId, episode.id) == true
             ) {
               playbackController.stopSession(
                 itemId = episode.libraryItemId,
@@ -177,7 +224,7 @@ class PodcastPresenter(
             scope.launch {
               sessionsRepository.markDeleted(episode.libraryItemId, episode.id)
               mediaProgressRepository.markFinished(episode.libraryItemId, episode.id)
-              playbackHistoryRepository.clear(episode.libraryItemId, episode.id)
+              playbackHistoryRecorder.recordFinished(episode.libraryItemId, episode.duration, episode.id)
             }
           }
 
@@ -189,12 +236,34 @@ class PodcastPresenter(
             }
           }
 
+          is LibraryItemUiEvent.AddEpisodeToQueue -> {
+            analytics.send(ActionEvent("add_episode_to_queue", Click))
+            val episode = event.episode
+            scope.launch {
+              sessionQueue.add(libraryItem.id, episode.id)
+              if (snackbarHost.showAddedToQueue()) {
+                sessionQueue.remove(libraryItem.id, episode.id)
+              }
+            }
+          }
+
+          is LibraryItemUiEvent.RemoveEpisodeFromQueue -> {
+            analytics.send(ActionEvent("remove_episode_from_queue", Click))
+            val episode = event.episode
+            scope.launch {
+              val index = sessionQueue.remove(libraryItem.id, episode.id) ?: return@launch
+              if (snackbarHost.showRemovedFromQueue()) {
+                sessionQueue.insert(libraryItem.id, episode.id, index)
+              }
+            }
+          }
+
           LibraryItemUiEvent.FindEpisodes -> {
             analytics.send(ActionEvent("find_episodes", Click))
             navigator.goTo(FindEpisodesScreen(libraryItem.id))
           }
 
-          LibraryItemUiEvent.OpenDownloads -> {
+          LibraryItemUiEvent.OpenServerDownloadQueue -> {
             analytics.send(ActionEvent("podcast_open_downloads", Click))
             navigator.goTo(PodcastDownloadQueueScreen)
           }
@@ -203,17 +272,34 @@ class PodcastPresenter(
             if (!currentUser.canDownload) return@ContentUiState
             analytics.send(ActionEvent("download_episode", Click))
             libraryViewSettings.showConfirmDownload = !event.doNotShowAgain
-            offlineDownloadManager.downloadEpisode(libraryItem, event.episode)
+            downloads.download(DownloadContent.Episode(libraryItem.id, event.episode.id))
           }
 
           is LibraryItemUiEvent.RemoveEpisodeDownloadClick -> {
             analytics.send(ActionEvent("delete_episode_download", Click))
-            offlineDownloadManager.deleteEpisode(libraryItem, event.episode)
+            downloads.delete(DownloadContent.Episode(libraryItem.id, event.episode.id))
+          }
+
+          is LibraryItemUiEvent.DeleteEpisode -> {
+            if (!currentUser.canDeleteItems) return@ContentUiState
+            analytics.send(ActionEvent("delete_episode", Click, if (event.hardDelete) "hard" else "soft"))
+            // The next delete starts from this one's choice
+            libraryViewSettings.deleteEpisodeFilesByDefault = event.hardDelete
+            val episode = event.episode
+            // Runs on past this screen, should it be left before the server answers
+            coroutineScopeHolder.get().launch {
+              podcastsRepository.deleteEpisode(libraryItem.id, episode.id, event.hardDelete)
+                .onSuccess { snackbarHost.showEpisodeDeleted(episode.title, event.hardDelete) }
+                .onFailure { error ->
+                  bark(throwable = error) { "Failed to delete episode ${episode.id}" }
+                  snackbarHost.showEpisodeNotDeleted(notAllowed = error is ItemChangeNotAllowedException)
+                }
+            }
           }
 
           is LibraryItemUiEvent.StopEpisodeDownloadClick -> {
             analytics.send(ActionEvent("stop_episode_download", Click))
-            offlineDownloadManager.stopEpisode(libraryItem, event.episode)
+            downloads.stop(DownloadContent.Episode(libraryItem.id, event.episode.id))
           }
 
           else -> Unit
@@ -227,11 +313,13 @@ class PodcastPresenter(
 private fun buildSlots(
   user: User,
   libraryItem: LibraryItem,
-  currentSession: Session?,
+  playingItem: PlayingItem?,
   mediaProgress: Map<MediaProgressKey, MediaProgress>,
-  episodeDownloads: Map<PodcastEpisodeId, OfflineDownload>,
+  queuedEpisodeIds: Set<PodcastEpisodeId>,
+  episodeDownloads: Map<PodcastEpisodeId, Download>,
   remoteDownloadCount: Int,
   showConfirmDownloadDialog: Boolean,
+  deleteEpisodeFileByDefault: Boolean,
   addToPlaylistDialog: AddToPlaylistDialog,
   sharedTransitionKey: String,
 ): List<ContentSlot> = buildList {
@@ -292,19 +380,23 @@ private fun buildSlots(
         user.type == User.Type.Root,
     )
 
-    this += podcastMedia.episodes.map { episode ->
+    this += podcastMedia.episodes.mapIndexed { index, episode ->
       val progress = mediaProgress[MediaProgressKey(episode.libraryItemId, episode.id)]
       EpisodeSlot(
         libraryItem = libraryItem,
         media = podcastMedia,
         episode = episode,
         progress = progress,
-        isCurrentSession = currentSession?.libraryItem?.id == episode.libraryItemId &&
-          currentSession.episodeId == episode.id,
+        isCurrentSession = playingItem?.matches(episode.libraryItemId, episode.id) == true,
+        isQueued = episode.id in queuedEpisodeIds,
         offlineDownload = episodeDownloads[episode.id],
         canDownload = user.canDownload,
+        canDelete = user.canDeleteItems,
+        deleteFileByDefault = deleteEpisodeFileByDefault,
         showConfirmDownloadDialog = showConfirmDownloadDialog,
         addToPlaylistDialog = addToPlaylistDialog,
+        isFirst = index == 0,
+        isLast = index == podcastMedia.episodes.lastIndex,
       )
     }
   }

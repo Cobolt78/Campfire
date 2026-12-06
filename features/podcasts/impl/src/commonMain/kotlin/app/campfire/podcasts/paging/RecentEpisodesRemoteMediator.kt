@@ -21,7 +21,6 @@ import app.campfire.data.mapping.asPodcastMediaDbModel
 import app.campfire.network.AudioBookShelfApi
 import app.campfire.podcasts.api.LatestEpisode
 import app.cash.sqldelight.async.coroutines.awaitAsOne
-import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
@@ -47,9 +46,11 @@ class RecentEpisodesRemoteMediator(
 
   override val tag: String = "RecentEpisodesRemoteMediator"
 
-  override suspend fun initialize(): InitializeAction {
-    return InitializeAction.LAUNCH_INITIAL_REFRESH
-  }
+  /**
+   * Always check the server for newer episodes when the feed opens. The cached pages still show
+   * straight away, and the refresh replaces them once it lands.
+   */
+  override suspend fun initialize(): InitializeAction = InitializeAction.LAUNCH_INITIAL_REFRESH
 
   override suspend fun load(
     loadType: LoadType,

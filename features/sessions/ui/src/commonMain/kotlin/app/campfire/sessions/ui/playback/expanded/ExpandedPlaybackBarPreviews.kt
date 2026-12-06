@@ -15,6 +15,7 @@ import androidx.window.core.layout.WindowSizeClass
 import app.campfire.audioplayer.AudioDevice
 import app.campfire.audioplayer.AudioPlayer
 import app.campfire.audioplayer.PlaybackEngineUnavailableException
+import app.campfire.audioplayer.PlaybackFailedException
 import app.campfire.audioplayer.cast.CastController
 import app.campfire.audioplayer.cast.CastDevice
 import app.campfire.audioplayer.cast.CastState
@@ -238,6 +239,22 @@ private fun ExpandedPlaybackBarPlaybackErrorPreview() = ExpandedPlaybackBarPrevi
       copy(
         state = AudioPlayer.State.Paused,
         error = IllegalStateException("Source error"),
+      )
+    },
+  ),
+)
+
+@Preview(name = "Playback network error", widthDp = PhoneWidth, heightDp = PhoneHeight)
+@Composable
+private fun ExpandedPlaybackBarNetworkErrorPreview() = ExpandedPlaybackBarPreview(
+  previewState(
+    player = {
+      copy(
+        state = AudioPlayer.State.Paused,
+        error = PlaybackFailedException(
+          kind = PlaybackFailedException.Kind.Network,
+          code = "IO_NETWORK_CONNECTION_FAILED",
+        ),
       )
     },
   ),
@@ -678,6 +695,8 @@ internal fun installPreviewComponents() {
 internal class PreviewPlaybackSettings : PlaybackSettings {
   override var enableMp3IndexSeeking = false
   override fun observeMp3IndexSeeking(): StateFlow<Boolean> = MutableStateFlow(enableMp3IndexSeeking)
+  override var audioOffloadEnabled = true
+  override fun observeAudioOffloadEnabled(): StateFlow<Boolean> = MutableStateFlow(audioOffloadEnabled)
   override var forwardTimeMs = 30_000L
   override var backwardTimeMs = 10_000L
   override fun observeForwardTimeMs(): StateFlow<Long> = MutableStateFlow(forwardTimeMs)
@@ -716,6 +735,8 @@ internal class PreviewPlaybackSettings : PlaybackSettings {
     MutableStateFlow(remoteSkipChimeEnabled)
   override var remoteNextPrevSkipsChapters = true
   override fun observeRemoteNextPrevSkipsChapters(): StateFlow<Boolean> = MutableStateFlow(remoteNextPrevSkipsChapters)
+  override var requeueOnSwitch = true
+  override fun observeRequeueOnSwitch(): StateFlow<Boolean> = MutableStateFlow(requeueOnSwitch)
   override var syncEnabled = true
   override fun observeSyncEnabled(): StateFlow<Boolean> = MutableStateFlow(syncEnabled)
   override var autoSyncEnabled = false

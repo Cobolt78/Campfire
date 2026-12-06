@@ -12,10 +12,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.window.core.layout.WindowSizeClass
@@ -33,6 +35,8 @@ import app.campfire.libraries.ui.detail.LibraryItem
 import app.campfire.libraries.ui.detail.LibraryItemUiEvent
 import app.campfire.libraries.ui.detail.LibraryItemUiState
 import app.campfire.libraries.ui.detail.composables.slots.ContentSlot
+import app.campfire.libraries.ui.detail.manage.ItemAction
+import app.campfire.libraries.ui.detail.manage.QuickMatchChoice
 import com.slack.circuit.sharedelements.PreviewSharedElementTransitionLayout
 import com.slack.circuit.test.TestEventSink
 import kotlin.test.Test
@@ -187,6 +191,111 @@ class LibraryItemUiTest {
     onNodeWithContentDescription("Add to collection").performClick()
     onNodeWithTag("add_to_collection_dialog").assertExists()
   }
+
+  @Test
+  fun anAccountThatCanManageItems_rescansFromTheMenu() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(ItemAction.entries)) }
+
+    onNodeWithTag("item_actions_button").performClick()
+    onNodeWithTag("item_action_rescan").performClick()
+
+    events.assertEvent(LibraryItemUiEvent.RescanClick)
+  }
+
+  @Test
+  fun anAccountThatCanManageItems_quickMatchesFromTheMenu() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(ItemAction.entries)) }
+
+    onNodeWithTag("item_actions_button").performClick()
+    onNodeWithTag("item_action_quick_match").performClick()
+
+    events.assertEvent(LibraryItemUiEvent.QuickMatchClick)
+  }
+
+  @Test
+  fun aQuickMatch_asksWhatItMayReplace() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(ItemAction.entries).copy(quickMatchSource = "Audible.com")) }
+
+    onNodeWithText("from the first Audible.com result", substring = true).assertExists()
+    onNodeWithTag("quick_match_replace_details").performClick()
+    onNodeWithText("A replaced cover can't be undone").assertDoesNotExist()
+    onNodeWithTag("quick_match_replace_cover").performClick()
+    onNodeWithText("A replaced cover can't be undone").assertExists()
+    onNodeWithTag("quick_match_confirm").performClick()
+
+    events.assertEvent(LibraryItemUiEvent.QuickMatch(QuickMatchChoice(replaceDetails = true, replaceCover = true)))
+  }
+
+  @Test
+  fun aQuickMatch_canBeBackedOutOf() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(ItemAction.entries).copy(quickMatchSource = "Audible.com")) }
+
+    onNodeWithText("Cancel").performClick()
+
+    events.assertEvent(LibraryItemUiEvent.DismissQuickMatch)
+  }
+
+  @Test
+  fun deletingFiles_isTheFirstDefaultAndTakesASecondPress() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(ItemAction.entries)) }
+
+    onNodeWithTag("item_actions_button").performClick()
+    onNodeWithTag("item_action_delete").performClick()
+    onNodeWithTag("delete_confirm").assertTextEquals("Delete files").performClick()
+
+    // The first press only asks again
+    events.assertNoEvents()
+    onNodeWithTag("delete_confirm").assertTextEquals("Press again to delete files").performClick()
+
+    events.assertEvent(LibraryItemUiEvent.DeleteItemClick(hardDelete = true))
+  }
+
+  @Test
+  fun removingFromTheLibrary_whenLastChosen_startsChosenAndTakesOnePress() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(ItemAction.entries, deleteFilesByDefault = false)) }
+
+    onNodeWithTag("item_actions_button").performClick()
+    onNodeWithTag("item_action_delete").performClick()
+    onNodeWithTag("delete_confirm").assertTextEquals("Remove").performClick()
+
+    events.assertEvent(LibraryItemUiEvent.DeleteItemClick(hardDelete = false))
+  }
+
+  @Test
+  fun removingFromTheLibrary_canBeChosenOverTheDefault() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(ItemAction.entries)) }
+
+    onNodeWithTag("item_actions_button").performClick()
+    onNodeWithTag("item_action_delete").performClick()
+    onNodeWithTag("delete_option_remove").performClick()
+    onNodeWithTag("delete_confirm").assertTextEquals("Remove").performClick()
+
+    events.assertEvent(LibraryItemUiEvent.DeleteItemClick(hardDelete = false))
+  }
+
+  @Test
+  fun noItemActions_meansNoMenu() = runComposeUiTest {
+    setContent { TestLibraryItem(loadedState(itemActions = emptyList())) }
+
+    onNodeWithTag("item_actions_button").assertDoesNotExist()
+  }
+
+  private fun loadedState(
+    itemActions: List<ItemAction>,
+    deleteFilesByDefault: Boolean = true,
+  ) = LibraryItemUiState(
+    user = user,
+    libraryItem = libraryItem(),
+    itemActions = itemActions,
+    deleteFilesByDefault = deleteFilesByDefault,
+    contentState = LoadState.Loaded(
+      data = ContentUiState(
+        slots = listOf(TestContentSlot("slot")),
+        eventSink = events::invoke,
+      ),
+    ),
+    eventSink = events::invoke,
+  )
 
   @Composable
   private fun TestLibraryItem(

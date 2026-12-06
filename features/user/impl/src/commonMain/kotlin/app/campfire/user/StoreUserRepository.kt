@@ -59,9 +59,9 @@ class StoreUserRepository(
   }
 
   override fun observeCurrentUser(): Flow<User> {
-    if (userSession !is UserSession.LoggedIn) {
-      return userSession.user?.let { flowOf(it) } ?: emptyFlow()
-    }
+    // Only a signed-in session has a user to observe. One waiting to sign in again has no token or
+    // server to ask, and the failed fetch would surface as an exception in whoever is collecting.
+    if (userSession !is UserSession.LoggedIn) return emptyFlow()
     return userStore.stream(StoreReadRequest.cached(Unit, refresh = false))
       .mapNotNull { it.dataOrNull() }
       .distinctUntilChanged()
