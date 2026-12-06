@@ -38,3 +38,9 @@ WHERE libraryId = ?;
 deleteForId:
 DELETE FROM authors
 WHERE id = ?;
+
+searchCachedForLibrary:
+SELECT * FROM authors
+WHERE libraryId = :libraryId
+  AND name LIKE '%' || :query || '%' COLLATE NOCASE
+LIMIT :limit;

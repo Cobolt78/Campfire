@@ -305,6 +305,7 @@ class IosAudioPlayer(
   }
 
   override fun seekTo(itemIndex: Int) {
+    settings.pendingResumeRewind = null
     // From the UI perspective [itemIndex] is the chapter id when making this call
     // However, since we don't have a 1-to-1 mapping of chapters -> MediaItems in the
     // iOS player [itemIndex] is essentially track id and the player will find and jump
@@ -313,26 +314,32 @@ class IosAudioPlayer(
   }
 
   override fun seekTo(progress: Float) {
+    settings.pendingResumeRewind = null
     player.seekTo(progress)
   }
 
   override fun seekTo(timestamp: Duration) {
+    settings.pendingResumeRewind = null
     player.seekTo(timestamp)
   }
 
   override fun skipToNext() {
+    settings.pendingResumeRewind = null
     player.skipToNext()
   }
 
   override fun skipToPrevious() {
+    settings.pendingResumeRewind = null
     player.skipToPrevious()
   }
 
   override fun seekForward() {
+    settings.pendingResumeRewind = null
     player.seekForward(settings.forwardTimeMs)
   }
 
   override fun seekBackward() {
+    settings.pendingResumeRewind = null
     player.seekBackward(settings.backwardTimeMs)
   }
 

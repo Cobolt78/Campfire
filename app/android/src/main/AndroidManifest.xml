@@ -95,6 +95,15 @@
       android:name=".updates.GitHubInstallReceiver"
       android:exported="false" />
 
+    <!-- Receiver for post-update notification after MY_PACKAGE_REPLACED -->
+    <receiver
+      android:name=".updates.PackageReplacedReceiver"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+
     <!-- FileProvider for GitHub in-app APK installer -->
     <provider
       android:name="androidx.core.content.FileProvider"

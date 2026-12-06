@@ -61,6 +61,7 @@ internal suspend inline fun <reified T> trySendRequest(
     bark("SendRequests", LogPriority.ERROR, throwable = e) { "Network request failed" }
     Result.failure(e)
   } catch (t: Throwable) {
+    bark("SendRequests", LogPriority.ERROR, throwable = t) { "Unexpected error in trySendRequest" }
     Result.failure(t)
   }
 }

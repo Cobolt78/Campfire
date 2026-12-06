@@ -467,6 +467,49 @@ class CoroutineSleepTimerManagerTest {
     assertThat(shakeDetector.isRunning).isFalse()
   }
 
+  @Test
+  fun `suppressShakeFor ignores shakes during window and allows reset afterward`() = runTest {
+    settings.shakeToResetEnabled = true
+    val manager = manager()
+    player.state.value = State.Playing
+    manager.setTimer(PlaybackTimer.Epoch(10_000L))
+
+    advanceTimeBy(4_000L)
+    manager.suppressShakeFor(1_500L)
+
+    // Shake immediately after skip/seek is ignored
+    shakeDetector.simulateShake()
+    assertThat(manager.runningTimer.value?.remainingMillis(testScheduler.currentTime)).isEqualTo(6_000L)
+
+    // After suppression expires, a real shake resets the timer back to 10s
+    advanceTimeBy(1_600L)
+    shakeDetector.simulateShake()
+    assertThat(manager.runningTimer.value?.remainingMillis(testScheduler.currentTime)).isEqualTo(10_000L)
+  }
+
+  @Test
+  fun `finished and disabled player states pause shake detector and countdown`() = runTest {
+    settings.shakeToResetEnabled = true
+    val manager = manager()
+    player.state.value = State.Playing
+    manager.setTimer(PlaybackTimer.Epoch(10_000L))
+    assertThat(shakeDetector.isRunning).isTrue()
+
+    advanceTimeBy(3_000L)
+    player.state.value = State.Finished
+    assertThat(shakeDetector.isRunning).isFalse()
+    assertThat(manager.runningTimer.value?.isPaused).isEqualTo(true)
+    assertThat(manager.runningTimer.value?.remainingMillis(testScheduler.currentTime)).isEqualTo(7_000L)
+
+    player.state.value = State.Playing
+    assertThat(shakeDetector.isRunning).isTrue()
+    assertThat(manager.runningTimer.value?.isPaused).isEqualTo(false)
+
+    player.state.value = State.Disabled
+    assertThat(shakeDetector.isRunning).isFalse()
+    assertThat(manager.runningTimer.value?.isPaused).isEqualTo(true)
+  }
+
   private class SchedulerFatherTime(
     private val scope: TestScope,
     private val nowProvider: () -> LocalDateTime = { error("not used in tests") },

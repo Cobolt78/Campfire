@@ -148,11 +148,29 @@ interface ExoPlayerAppComponent {
       .setCacheWriteDataSinkFactory(null)
       .setUpstreamDataSourceFactory(streamingCacheDataSourceFactory)
 
-    val extractorsFactory = DefaultExtractorsFactory()
-
-    if (settings.enableMp3IndexSeeking) {
+    val defaultExtractorsFactory = DefaultExtractorsFactory()
+    val indexSeekingExtractorsFactory = DefaultExtractorsFactory()
       // https://exoplayer.dev/troubleshooting.html#why-is-seeking-inaccurate-in-some-mp3-files
-      extractorsFactory.setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+      .setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+    val extractorsFactory = object : androidx.media3.extractor.ExtractorsFactory {
+      private fun activeFactory(): DefaultExtractorsFactory {
+        return if (settings.enableMp3IndexSeeking) {
+          indexSeekingExtractorsFactory
+        } else {
+          defaultExtractorsFactory
+        }
+      }
+
+      override fun createExtractors(): Array<androidx.media3.extractor.Extractor> {
+        return activeFactory().createExtractors()
+      }
+
+      override fun createExtractors(
+        uri: android.net.Uri,
+        responseHeaders: MutableMap<String, MutableList<String>>,
+      ): Array<androidx.media3.extractor.Extractor> {
+        return activeFactory().createExtractors(uri, responseHeaders)
+      }
     }
 
     return DefaultMediaSourceFactory(application, extractorsFactory)

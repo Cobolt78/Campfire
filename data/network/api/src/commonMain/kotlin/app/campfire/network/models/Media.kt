@@ -51,7 +51,7 @@ abstract class Media {
 @Serializable
 data class MediaMinified(
   override val id: String,
-  override val coverPath: String?,
+  override val coverPath: String? = null,
   override val tags: List<String>? = null,
   override val numTracks: Int = 0,
   override val numAudioFiles: Int = 0,

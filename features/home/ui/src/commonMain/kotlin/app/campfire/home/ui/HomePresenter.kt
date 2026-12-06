@@ -36,6 +36,8 @@ import app.campfire.core.lifecycle.ForegroundResumeTracker
 import app.campfire.core.lifecycle.NoOpForegroundResumeTracker
 import app.campfire.core.model.Author
 import app.campfire.core.model.LibraryItem
+import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.Series
 import app.campfire.core.model.ShelfEntity
 import app.campfire.core.model.ShelfType
@@ -49,12 +51,15 @@ import app.campfire.discover.api.screen.UpcomingScreen
 import app.campfire.home.api.FeedResponse
 import app.campfire.home.api.HomeRepository
 import app.campfire.home.api.map
+import app.campfire.home.api.model.Shelf
 import app.campfire.home.api.model.ShelfIds
 import app.campfire.libraries.api.LibraryItemRepository
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.api.screen.LibraryScreen
+import app.campfire.offline.Download
 import app.campfire.offline.DownloadContent
 import app.campfire.offline.Downloads
+import app.campfire.offline.ItemDownloads
 import app.campfire.offline.observeByItem
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressKey
@@ -62,9 +67,12 @@ import app.campfire.user.api.MediaProgressRepository
 import app.campfire.updates.source.AppUpdateSource
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.foundation.NonPausablePresenter
+import com.slack.circuit.retained.rememberRetained
 import com.slack.circuit.runtime.Navigator
 import dev.zacsweers.metro.Inject
 import kotlin.time.Duration
+import kotlinx.collections.immutable.PersistentList
+import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentList
@@ -80,6 +88,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -130,10 +139,29 @@ class HomePresenter(
       false
     }
 
+    var retainedDomainFeed by rememberRetained { mutableStateOf<FeedResponse<out List<Shelf>>>(FeedResponse.Loading) }
+    var retainedShelfEntities by rememberRetained {
+      mutableStateOf<PersistentMap<String, LoadState<List<ShelfEntity>>>>(persistentMapOf())
+    }
+    var retainedUpcomingReleases by rememberRetained { mutableStateOf<List<UpcomingRelease>>(emptyList()) }
+    var retainedCompletedDownloadEntries by rememberRetained {
+      mutableStateOf<List<Pair<Download, LibraryItem>>>(emptyList())
+    }
+    var retainedUserMediaProgress by rememberRetained {
+      mutableStateOf<PersistentMap<MediaProgressKey, MediaProgress>>(persistentMapOf())
+    }
+    var retainedOfflineDownloads by rememberRetained {
+      mutableStateOf<PersistentMap<LibraryItemId, ItemDownloads>>(persistentMapOf())
+    }
+    var retainedFeed by rememberRetained {
+      mutableStateOf<FeedResponse<out PersistentList<UiShelf<ShelfEntity>>>>(FeedResponse.Loading)
+    }
+
     // Observe just the shelf information. We will use this to compose the remaining elements
     val domainFeed by remember {
       homeRepository.observeHomeFeed()
-    }.collectAsState(FeedResponse.Loading)
+        .onEach { retainedDomainFeed = it }
+    }.collectAsState(retainedDomainFeed)
 
     // We want to make sure we are constantly and consistently observing the items for each shelf
     // so we are not constantly restarting the observations unless the root shelves themselves change
@@ -159,11 +187,13 @@ class HomePresenter(
             },
           )
         }
-    }.collectAsState(persistentMapOf())
+        .onEach { retainedShelfEntities = it }
+    }.collectAsState(retainedShelfEntities)
 
     val upcomingReleases by remember {
       bookInfoRegistry.observeCachedUpcoming()
-    }.collectAsState(emptyList())
+        .onEach { retainedUpcomingReleases = it }
+    }.collectAsState(retainedUpcomingReleases)
 
     val completedDownloadEntries by remember {
       downloads.observeAll()
@@ -183,7 +213,8 @@ class HomePresenter(
             }
           }
         }
-    }.collectAsState(emptyList())
+        .onEach { retainedCompletedDownloadEntries = it }
+    }.collectAsState(retainedCompletedDownloadEntries)
 
     val completedDownloads = remember(completedDownloadEntries) {
       completedDownloadEntries.map { it.second }
@@ -209,10 +240,11 @@ class HomePresenter(
             .associateBy { MediaProgressKey(it) }
             .toPersistentMap()
         }
-    }.collectAsState(persistentMapOf())
+        .onEach { retainedUserMediaProgress = it }
+    }.collectAsState(retainedUserMediaProgress)
 
     val feed by produceState(
-      initialValue = domainFeed.map { persistentListOf() },
+      initialValue = if (retainedFeed is FeedResponse.Success) retainedFeed else domainFeed.map { persistentListOf() },
       domainFeed,
       shelfEntities,
       completedDownloadEntries,
@@ -223,8 +255,8 @@ class HomePresenter(
       downloadsCustomOrder,
       homeShelfOrder,
     ) {
-      withContext(Dispatchers.Default) {
-        value = domainFeed.map { shelves ->
+      val computed = withContext(Dispatchers.Default) {
+        domainFeed.map { shelves ->
           val uiShelves = shelves
             .filter { it.id != ShelfIds.NewestAuthors && it.type != ShelfType.AUTHOR }
             .map { shelf ->
@@ -284,12 +316,17 @@ class HomePresenter(
           orderedShelves.toPersistentList()
         }
       }
+      if (computed is FeedResponse.Success && computed.data.isNotEmpty()) {
+        retainedFeed = computed
+      }
+      value = computed
     }
 
     val offlineDownloads by remember {
       downloads.observeByItem()
         .map { it.toPersistentMap() }
-    }.collectAsState(persistentMapOf())
+        .onEach { retainedOfflineDownloads = it }
+    }.collectAsState(retainedOfflineDownloads)
 
     return HomeUiState(
       homeFeed = feed,

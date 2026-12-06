@@ -763,7 +763,7 @@ private fun BookmarkEditorDialog(
   onSave: (encodedTitle: String, timestamp: Duration) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var bookmarkTime by remember(currentTime) { mutableStateOf(currentTime) }
+  var bookmarkTime by remember(currentTime) { mutableStateOf(currentTime.inWholeSeconds.seconds) }
   var hasPreviewedInEdit by remember(currentTime, isEditing) { mutableStateOf(false) }
   var pendingSeekTarget by remember { mutableStateOf<Duration?>(null) }
   var pendingSeekMark by remember { mutableStateOf<TimeMark?>(null) }
@@ -779,8 +779,10 @@ private fun BookmarkEditorDialog(
     if (!isPlaying || !isTrackingLiveAudio) return@LaunchedEffect
     val target = pendingSeekTarget
     if (target != null) {
-      val settled = (liveTime - target).absoluteValue <= 2.seconds
-      val timedOut = (pendingSeekMark?.elapsedNow() ?: Duration.ZERO) >= 1500.milliseconds
+      val elapsedSinceSeek = pendingSeekMark?.elapsedNow() ?: Duration.ZERO
+      val settled = elapsedSinceSeek >= 250.milliseconds &&
+        (liveTime - target).absoluteValue <= 400.milliseconds
+      val timedOut = elapsedSinceSeek >= 1500.milliseconds
       if (!settled && !timedOut) return@LaunchedEffect
       pendingSeekTarget = null
       pendingSeekMark = null

@@ -96,6 +96,9 @@ fun Changelog(
         onVersionClick = { version ->
           state.eventSink(ChangelogUiEvent.ToggleVersion(version))
         },
+        onCategoryClick = { version, categoryName ->
+          state.eventSink(ChangelogUiEvent.ToggleCategory(version, categoryName))
+        },
         contentPadding = paddingValues,
       )
     }
@@ -106,6 +109,7 @@ fun Changelog(
 private fun LoadedContent(
   changelog: List<ChangeUi>,
   onVersionClick: (ChangeUi.Version) -> Unit,
+  onCategoryClick: (version: String, categoryName: String) -> Unit,
   contentPadding: PaddingValues,
   modifier: Modifier = Modifier,
 ) {
@@ -126,8 +130,19 @@ private fun LoadedContent(
           isFirst = index == 0,
         )
 
-        is ChangeUi.Category -> ChangeCategoryRow(change)
+        is ChangeUi.Category -> ChangeCategoryRow(
+          category = change,
+          onClick = if (change.expandable) {
+            { onCategoryClick(change.version, change.name) }
+          } else {
+            null
+          },
+        )
         is ChangeUi.Change -> ChangeListItem(change)
+        is ChangeUi.CategoryExpandToggle -> CategoryExpandToggleRow(
+          toggle = change,
+          onClick = { onCategoryClick(change.version, change.categoryName) },
+        )
       }
     }
   }
@@ -186,10 +201,13 @@ private fun VersionRow(
 @Composable
 private fun ChangeCategoryRow(
   category: ChangeUi.Category,
+  onClick: (() -> Unit)?,
   modifier: Modifier = Modifier,
 ) {
   Row(
     modifier = modifier
+      .fillMaxWidth()
+      .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
       .padding(
         horizontal = 16.dp,
         vertical = 12.dp,
@@ -197,11 +215,24 @@ private fun ChangeCategoryRow(
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Text(
-      text = category.name,
+      text = "${category.name} (${category.itemCount})",
       style = MaterialTheme.typography.titleLargeEmphasized,
       fontWeight = FontWeight.SemiBold,
       color = MaterialTheme.colorScheme.secondary,
+      modifier = Modifier.weight(1f),
     )
+
+    if (category.expandable) {
+      val arrowRotation by animateFloatAsState(
+        targetValue = if (category.expanded) 180f else 0f,
+      )
+      Icon(
+        CampfireIcons.Rounded.ArrowDropUp,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.secondary,
+        modifier = Modifier.rotate(arrowRotation),
+      )
+    }
   }
 }
 
@@ -258,6 +289,47 @@ private fun ChangeListItem(
         text = change.text,
         style = MaterialTheme.typography.bodyLarge,
         color = MaterialTheme.colorScheme.onSurface,
+      )
+    }
+  }
+}
+
+@Composable
+private fun CategoryExpandToggleRow(
+  toggle: ChangeUi.CategoryExpandToggle,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    modifier = modifier
+      .padding(
+        horizontal = 16.dp,
+        vertical = 1.dp,
+      )
+      .fillMaxWidth(),
+    shape = BottomShape,
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+  ) {
+    Row(
+      modifier = Modifier
+        .padding(
+          horizontal = 16.dp,
+          vertical = 10.dp,
+        ),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.Center,
+    ) {
+      val label = if (toggle.expanded) {
+        "Show fewer items"
+      } else {
+        "Tap to show ${toggle.hiddenCount} more"
+      }
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
       )
     }
   }

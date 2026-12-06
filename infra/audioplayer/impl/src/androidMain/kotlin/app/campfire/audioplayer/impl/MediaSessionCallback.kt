@@ -68,6 +68,10 @@ internal class MediaSessionCallback(
   private var headsetHookJob: Job? = null
   private var lastHeadsetHookDownTime = 0L
   private var isHeadsetHookLongPress = false
+  private var consumedPlayOnDown = false
+
+  private fun KeyEvent.isSyntheticNotificationEvent(): Boolean =
+    downTime == 0L && eventTime == 0L
 
   fun bindSession(mediaSession: MediaSession) {
     player.setRemoteFeedbackHandlers(
@@ -355,15 +359,37 @@ internal class MediaSessionCallback(
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
           if (!isAuto) {
             if (keyEvent.action == KeyEvent.ACTION_DOWN) {
+              if (keyEvent.isSyntheticNotificationEvent()) {
+                // Android 12 SystemUI notification/lockscreen buttons fire synthetic ACTION_DOWN
+                // PendingIntents (downTime == 0 && eventTime == 0) with no matching ACTION_UP.
+                if (keyEvent.repeatCount == 0) {
+                  headsetHookClickCount = 0
+                  headsetHookJob?.cancel()
+                  consumedPlayOnDown = false
+                  handleHeadsetPlayPause()
+                }
+                return true
+              }
+
               headsetHookJob?.cancel()
               if (keyEvent.repeatCount > 0 || keyEvent.isLongPress) {
                 isHeadsetHookLongPress = true
                 headsetHookClickCount = 0
                 return super.onMediaButtonEvent(session, controllerInfo, intent)
               }
+              if (!player.isPlaying) {
+                consumedPlayOnDown = true
+                headsetHookClickCount = 0
+                handleHeadsetPlayPause()
+                return true
+              }
               lastHeadsetHookDownTime = keyEvent.eventTime
               return true
             } else if (keyEvent.action == KeyEvent.ACTION_UP) {
+              if (consumedPlayOnDown) {
+                consumedPlayOnDown = false
+                return true
+              }
               if (isHeadsetHookLongPress) {
                 isHeadsetHookLongPress = false
                 return super.onMediaButtonEvent(session, controllerInfo, intent)
@@ -411,9 +437,9 @@ internal class MediaSessionCallback(
           }
         }
         KeyEvent.KEYCODE_MEDIA_NEXT -> {
-          // For Android Auto, skip to next chapter because Auto UI has dedicated jump buttons.
+          // For Android Auto and notification controls, skip to next chapter because their UIs have dedicated buttons.
           // For Bluetooth headsets, wired remotes, and car stereos, dispatch configured action:
-          if (!isAuto) {
+          if (!isAuto && !keyEvent.isSyntheticNotificationEvent()) {
             if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
               dispatchRemoteAction(component.playbackSettings.nextButtonAction)
             }
@@ -421,7 +447,7 @@ internal class MediaSessionCallback(
           }
         }
         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-          if (!isAuto) {
+          if (!isAuto && !keyEvent.isSyntheticNotificationEvent()) {
             if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
               dispatchRemoteAction(component.playbackSettings.previousButtonAction)
             }

@@ -37,6 +37,8 @@ class RemoteControlForwardingPlayer(
   var session: MediaSession? = null
   var onRemoteSkip: (forward: Boolean) -> Unit = {}
   var onRemoteAddBookmark: () -> Unit = {}
+  var onSeekForward: (() -> Unit)? = null
+  var onSeekBackward: (() -> Unit)? = null
 
   /**
    * Determines if the current command is from a remote controller.
@@ -82,14 +84,14 @@ class RemoteControlForwardingPlayer(
   }
 
   override fun seekForward() {
-    super.seekForward()
+    onSeekForward?.invoke() ?: super.seekForward()
     if (session.shouldPlayRemoteChime()) {
       onRemoteSkip(true)
     }
   }
 
   override fun seekBack() {
-    super.seekBack()
+    onSeekBackward?.invoke() ?: super.seekBack()
     if (session.shouldPlayRemoteChime()) {
       onRemoteSkip(false)
     }

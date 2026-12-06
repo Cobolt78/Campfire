@@ -94,17 +94,18 @@ internal fun DownloadRow(
   onRetryClick: () -> Unit,
   onDelete: () -> Unit,
   modifier: Modifier = Modifier,
+  offersActions: Boolean = entry !is DownloadEntry.Episode,
+  swipeToDeleteEnabled: Boolean = true,
+  trailingContentOverride: (@Composable () -> Unit)? = null,
 ) {
-  SwipeToDelete(
-    deleteLabel = stringResource(entry.download.deleteLabel),
-    onDelete = onDelete,
-    modifier = modifier,
-  ) {
+  val content: @Composable RowScope.() -> Unit = {
     if (entry.download.state == Download.State.Downloaded && entry !is DownloadEntry.Unavailable) {
       DownloadedRow(
         entry = entry,
         onClick = onClick,
         onPlayClick = onPlayClick,
+        offersActions = offersActions,
+        trailingContentOverride = trailingContentOverride,
         modifier = Modifier.weight(1f),
       )
     } else {
@@ -116,6 +117,20 @@ internal fun DownloadRow(
         modifier = Modifier.weight(1f),
       )
     }
+  }
+  if (swipeToDeleteEnabled) {
+    SwipeToDelete(
+      deleteLabel = stringResource(entry.download.deleteLabel),
+      onDelete = onDelete,
+      modifier = modifier,
+      content = content,
+    )
+  } else {
+    Row(
+      modifier = modifier,
+      verticalAlignment = Alignment.CenterVertically,
+      content = content,
+    )
   }
 }
 
@@ -186,6 +201,8 @@ private fun DownloadedRow(
   entry: DownloadEntry,
   onClick: () -> Unit,
   onPlayClick: () -> Unit,
+  offersActions: Boolean = entry !is DownloadEntry.Episode,
+  trailingContentOverride: (@Composable () -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val item = entry.libraryItem ?: return
@@ -209,8 +226,8 @@ private fun DownloadedRow(
       }
     },
     // The actions are the item's, so a row standing for one of its episodes doesn't offer them
-    offersActions = entry !is DownloadEntry.Episode,
-    trailingContent = {
+    offersActions = offersActions,
+    trailingContent = trailingContentOverride ?: {
       val reads = entry is DownloadEntry.Ebook
       val playLabel = stringResource(if (reads) Res.string.action_read_download else Res.string.action_play_download)
       IconButtonTooltip(text = playLabel) {

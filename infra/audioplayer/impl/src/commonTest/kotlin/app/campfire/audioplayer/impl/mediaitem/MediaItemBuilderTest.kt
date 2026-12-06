@@ -477,9 +477,11 @@ class MediaItemBuilderTest {
     // Track 0's slice of chapter 1 ends at the track end
     assertThat(result[1].clipping!!.startMs).isEqualTo(50.seconds.inWholeMilliseconds)
     assertThat(result[1].clipping!!.endMs).isEqualTo(100.seconds.inWholeMilliseconds)
-    // Track 1's slice of chapter 1 starts at the track start
-    assertThat(result[2].clipping!!.startMs).isEqualTo(100.seconds.inWholeMilliseconds)
-    assertThat(result[2].clipping!!.endMs).isEqualTo(120.seconds.inWholeMilliseconds)
+    assertThat(result[1].metadata!!.durationMs).isEqualTo(50.seconds.inWholeMilliseconds)
+    // Track 1's slice of chapter 1 is relative to track 1's start (startOffset = 100s)
+    assertThat(result[2].clipping!!.startMs).isEqualTo(0.seconds.inWholeMilliseconds)
+    assertThat(result[2].clipping!!.endMs).isEqualTo(20.seconds.inWholeMilliseconds)
+    assertThat(result[2].metadata!!.durationMs).isEqualTo(20.seconds.inWholeMilliseconds)
   }
 
   // endregion

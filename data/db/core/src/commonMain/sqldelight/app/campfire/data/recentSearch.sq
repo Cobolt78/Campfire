@@ -1,0 +1,46 @@
+CREATE TABLE IF NOT EXISTS recentSearch (
+  userId TEXT NOT NULL,
+  libraryId TEXT NOT NULL,
+  query TEXT NOT NULL,
+  timestampMs INTEGER NOT NULL,
+
+  PRIMARY KEY (userId, libraryId, query),
+  FOREIGN KEY (userId) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS index_recent_search_lookup
+ON recentSearch(userId, libraryId, timestampMs DESC);
+
+upsert:
+INSERT OR REPLACE INTO recentSearch(userId, libraryId, query, timestampMs)
+VALUES (:userId, :libraryId, :query, :timestampMs);
+
+selectRecent:
+SELECT query FROM recentSearch
+WHERE userId = :userId
+  AND libraryId = :libraryId
+ORDER BY timestampMs DESC
+LIMIT :limit;
+
+deleteQuery:
+DELETE FROM recentSearch
+WHERE userId = :userId
+  AND libraryId = :libraryId
+  AND query = :query;
+
+deleteAllForLibrary:
+DELETE FROM recentSearch
+WHERE userId = :userId
+  AND libraryId = :libraryId;
+
+trimToLimit:
+DELETE FROM recentSearch
+WHERE userId = :userId
+  AND libraryId = :libraryId
+  AND query NOT IN (
+    SELECT query FROM recentSearch
+    WHERE userId = :userId
+      AND libraryId = :libraryId
+    ORDER BY timestampMs DESC
+    LIMIT :limit
+  );

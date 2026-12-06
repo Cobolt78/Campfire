@@ -150,3 +150,9 @@ JOIN user ON user.id = :userId
 WHERE shelfJoin.shelfId LIKE 'continue-series_%'
   AND media.metadata_series_id IS NOT NULL;
 
+searchCachedForLibrary:
+SELECT * FROM series
+WHERE libraryId = :libraryId
+  AND name LIKE '%' || :query || '%' COLLATE NOCASE
+LIMIT :limit;
+

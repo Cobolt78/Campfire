@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS authorBookJoin (
+  authorId TEXT NOT NULL,
+  libraryItemId TEXT NOT NULL,
+
+  PRIMARY KEY (authorId, libraryItemId),
+  FOREIGN KEY (authorId) REFERENCES authors(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+  FOREIGN KEY (libraryItemId) REFERENCES libraryItem(id) ON UPDATE NO ACTION ON DELETE NO ACTION
+);
+
+CREATE INDEX IF NOT EXISTS index_author_book_join_libraryItemId ON authorBookJoin(libraryItemId);
+
+CREATE TABLE IF NOT EXISTS recentSearch (
+  userId TEXT NOT NULL,
+  libraryId TEXT NOT NULL,
+  query TEXT NOT NULL,
+  timestampMs INTEGER NOT NULL,
+
+  PRIMARY KEY (userId, libraryId, query),
+  FOREIGN KEY (userId) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS index_recent_search_lookup
+ON recentSearch(userId, libraryId, timestampMs DESC);

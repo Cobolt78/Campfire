@@ -45,6 +45,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTimedValue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -344,7 +345,23 @@ class PlaybackPresenter(
         PlayerUiEvent.FastForwardClick -> livePlayer?.seekForward()
         PlayerUiEvent.RewindClick -> livePlayer?.seekBackward()
         PlayerUiEvent.ClearTimer -> livePlayer?.clearTimer()
-        is PlayerUiEvent.BookmarkSelected -> livePlayer?.seekTo(event.bookmark.time)
+        is PlayerUiEvent.BookmarkSelected -> {
+          val sessionValue = session.value
+          if ((livePlayer == null || state == AudioPlayer.State.Disabled) && sessionValue != null) {
+            scope.launch {
+              playbackController.startSession(
+                itemId = sessionValue.libraryItem.id,
+                episodeId = sessionValue.episodeId,
+              )
+              val activePlayer = snapshotFlow { audioPlayerHolder.currentPlayer.value }
+                .filterNotNull()
+                .first()
+              activePlayer.seekTo(event.bookmark.time, play = false)
+            }
+          } else {
+            livePlayer?.seekTo(event.bookmark.time)
+          }
+        }
         is PlayerUiEvent.ChapterSelected -> livePlayer?.seekTo(event.chapter.id)
         is PlayerUiEvent.AudioTrackSelected -> livePlayer?.seekTo(event.audioTrack.index - 1)
         is PlayerUiEvent.Seek.Percent -> livePlayer?.seekTo(event.percent)

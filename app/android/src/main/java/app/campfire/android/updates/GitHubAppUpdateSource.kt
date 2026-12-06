@@ -3,13 +3,17 @@
 
 package app.campfire.android.updates
 
+import android.app.Activity
 import android.app.Application
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import app.campfire.core.app.ApplicationInfo
 import app.campfire.core.app.Flavor
 import app.campfire.core.di.AppScope
@@ -24,8 +28,11 @@ import app.campfire.updates.source.AppUpdateSource
 import app.campfire.updates.source.CheckUpdateResult
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
@@ -47,6 +54,7 @@ import org.json.JSONArray
  * Checks Cobolt78/Campfire for newer releases, matches the flavor (FOSS vs Standard),
  * downloads the APK into app cache, and launches Android's package installer.
  */
+@SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class, replaces = [NoOpUpdateSource::class])
 @Inject
 class GitHubAppUpdateSource(
@@ -71,11 +79,46 @@ class GitHubAppUpdateSource(
   )
   override fun changes(): Flow<Unit> = _changes.asSharedFlow()
 
+  private val isInstalling = AtomicBoolean(false)
+
+  @Volatile
+  private var currentActivityRef: WeakReference<Activity>? = null
+
   @Volatile
   private var cachedUpdate: AppUpdate? = null
 
   @Volatile
   private var cachedDownloadUrl: String? = null
+
+  @Volatile
+  private var cachedReleaseHtmlUrl: String? = null
+
+  init {
+    application.registerActivityLifecycleCallbacks(
+      object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: Activity) {
+          currentActivityRef = WeakReference(activity)
+        }
+
+        override fun onActivityPaused(activity: Activity) {
+          if (currentActivityRef?.get() === activity) {
+            currentActivityRef = null
+          }
+        }
+
+        override fun onActivityDestroyed(activity: Activity) {
+          if (currentActivityRef?.get() === activity) {
+            currentActivityRef = null
+          }
+        }
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+      },
+    )
+  }
 
   private fun getPersistedUpdate(): AppUpdate? {
     val code = appStateSettings.cachedUpdateVersionCode
@@ -150,14 +193,18 @@ class GitHubAppUpdateSource(
         var newestVersionCode: Long = 0L
         var newestVersionName: String = ""
         var newestDownloadUrl: String? = null
+        var newestReleaseHtmlUrl: String? = null
         var newestSizeBytes: Long? = null
         var newestPublishedAt: Instant? = null
         var newestBody: String = ""
         val isFoss = applicationInfo.flavor == Flavor.Foss
+        val isPrereleaseBuild = applicationInfo.versionName.contains("-rc", ignoreCase = true) ||
+          applicationInfo.versionName.contains("-test", ignoreCase = true)
 
         for (i in 0 until releasesArray.length()) {
           val releaseJson = releasesArray.getJSONObject(i)
           if (releaseJson.optBoolean("draft", false)) continue
+          if (!isPrereleaseBuild && releaseJson.optBoolean("prerelease", false)) continue
 
           val tagName = releaseJson.optString("tag_name", "")
           val releaseName = releaseJson.optString("name", "")
@@ -197,6 +244,7 @@ class GitHubAppUpdateSource(
             newestVersionCode = vCode
             newestVersionName = vName
             newestDownloadUrl = matchedUrl
+            newestReleaseHtmlUrl = releaseJson.optString("html_url", "").takeIf { it.isNotBlank() }
             newestSizeBytes = matchedSize
             newestPublishedAt = releaseJson.optString("published_at", "")
               .takeIf { it.isNotBlank() }
@@ -210,6 +258,7 @@ class GitHubAppUpdateSource(
         if (newestVersionCode <= applicationInfo.versionCode || newestDownloadUrl == null) {
           cachedUpdate = null
           cachedDownloadUrl = null
+          cachedReleaseHtmlUrl = null
           appStateSettings.cachedUpdateVersionCode = 0L
           appStateSettings.cachedUpdateVersionName = null
           appStateSettings.cachedUpdateDownloadUrl = null
@@ -219,6 +268,7 @@ class GitHubAppUpdateSource(
         }
 
         cachedDownloadUrl = newestDownloadUrl
+        cachedReleaseHtmlUrl = newestReleaseHtmlUrl
         val update = AppUpdate(
           versionName = newestVersionName,
           versionCode = newestVersionCode,
@@ -253,34 +303,71 @@ class GitHubAppUpdateSource(
     }
   }
 
-  override suspend fun installUpdate(): Flow<AppUpdateProgress> = flow {
-    emit(AppUpdateProgress(-1L, -1L, Status.Pending))
+  override fun getReleasePageUrl(): String? =
+    cachedReleaseHtmlUrl ?: "https://github.com/$GITHUB_REPO/releases/latest"
 
-    if (!ensureInstallPermission()) {
-      emit(AppUpdateProgress(-1L, -1L, Status.Canceled))
-      return@flow
-    }
-
-    val downloadUrl = cachedDownloadUrl ?: run {
-      getAvailableUpdate()
-      cachedDownloadUrl
-    }
-
-    if (downloadUrl.isNullOrBlank()) {
-      bark(LogPriority.ERROR) { "No download URL available for update" }
-      emit(AppUpdateProgress(-1L, -1L, Status.Failed))
-      return@flow
-    }
-
+  override suspend fun launchFallbackInstaller(): Boolean = withContext(Dispatchers.Main) {
     val versionCode = cachedUpdate?.versionCode ?: appStateSettings.cachedUpdateVersionCode
-    val updateDir = File(application.cacheDir, "updates")
-    if (!updateDir.exists()) {
-      updateDir.mkdirs()
+    val apkFile = File(File(application.cacheDir, "updates"), "campfire-update-$versionCode.apk")
+    if (!isValidUpdateApk(apkFile, versionCode)) {
+      bark(LogPriority.WARN) { "Fallback installer aborted: invalid or missing APK at ${apkFile.absolutePath}" }
+      return@withContext false
     }
-    val apkFile = File(updateDir, "campfire-update-$versionCode.apk")
-    val partFile = File(updateDir, "campfire-update-$versionCode.apk.part")
+    runCatching {
+      val uri = FileProvider.getUriForFile(
+        application,
+        "${application.packageName}.update_provider",
+        apkFile,
+      )
+      val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/vnd.android.package-archive")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      launchIntent(intent)
+      true
+    }.onFailure {
+      bark(LogPriority.ERROR, throwable = it) { "Failed to launch fallback ACTION_VIEW installer" }
+    }.getOrDefault(false)
+  }
+
+  override suspend fun installUpdate(): Flow<AppUpdateProgress> = flow {
+    if (!isInstalling.compareAndSet(false, true)) {
+      emit(AppUpdateProgress(-1L, -1L, Status.Installing))
+      return@flow
+    }
 
     try {
+      emit(AppUpdateProgress(-1L, -1L, Status.Pending))
+
+      if (!ensureInstallPermission()) {
+        emit(AppUpdateProgress(-1L, -1L, Status.Canceled))
+        return@flow
+      }
+
+      val downloadUrl = cachedDownloadUrl ?: run {
+        getAvailableUpdate()
+        cachedDownloadUrl
+      }
+
+      if (downloadUrl.isNullOrBlank()) {
+        bark(LogPriority.ERROR) { "No download URL available for update" }
+        emit(AppUpdateProgress(-1L, -1L, Status.Failed, errorMessage = "No download URL available for update"))
+        return@flow
+      }
+
+      val versionCode = cachedUpdate?.versionCode ?: appStateSettings.cachedUpdateVersionCode
+      val updateDir = File(application.cacheDir, "updates")
+      if (!updateDir.exists()) {
+        updateDir.mkdirs()
+      }
+      val apkFile = File(updateDir, "campfire-update-$versionCode.apk")
+      val partFile = File(updateDir, "campfire-update-$versionCode.apk.part")
+
+      if (apkFile.exists() && !isValidUpdateApk(apkFile, versionCode)) {
+        bark(LogPriority.WARN) { "Deleting invalid cached update APK before retry: ${apkFile.name}" }
+        apkFile.delete()
+      }
+
       if (!apkFile.exists() || apkFile.length() <= 0L) {
         if (partFile.exists()) {
           partFile.delete()
@@ -294,7 +381,14 @@ class GitHubAppUpdateSource(
         okHttpClient.newCall(request).execute().use { response ->
           if (!response.isSuccessful) {
             bark(LogPriority.ERROR) { "Failed to download update APK: HTTP ${response.code}" }
-            emit(AppUpdateProgress(-1L, -1L, Status.Failed))
+            emit(
+              AppUpdateProgress(
+                bytes = -1L,
+                totalBytes = -1L,
+                status = Status.Failed,
+                errorMessage = "Download failed (HTTP ${response.code})",
+              ),
+            )
             return@flow
           }
 
@@ -329,7 +423,14 @@ class GitHubAppUpdateSource(
           if (totalBytes > 0L && bytesDownloaded != totalBytes) {
             partFile.delete()
             bark(LogPriority.ERROR) { "Incomplete APK download: $bytesDownloaded / $totalBytes" }
-            emit(AppUpdateProgress(-1L, -1L, Status.Failed))
+            emit(
+              AppUpdateProgress(
+                bytes = -1L,
+                totalBytes = -1L,
+                status = Status.Failed,
+                errorMessage = "Incomplete APK download ($bytesDownloaded of $totalBytes bytes)",
+              ),
+            )
             return@flow
           }
 
@@ -341,13 +442,31 @@ class GitHubAppUpdateSource(
           if (!partFile.renameTo(apkFile)) {
             partFile.delete()
             bark(LogPriority.ERROR) { "Failed to finalize downloaded APK" }
-            emit(AppUpdateProgress(-1L, -1L, Status.Failed))
+            emit(
+              AppUpdateProgress(
+                bytes = -1L,
+                totalBytes = -1L,
+                status = Status.Failed,
+                errorMessage = "Failed to save downloaded APK",
+              ),
+            )
             return@flow
           }
         }
-      } else {
-        val cachedSize = apkFile.length()
-        emit(AppUpdateProgress(cachedSize, cachedSize, Status.Downloading))
+      }
+
+      if (!isValidUpdateApk(apkFile, versionCode)) {
+        apkFile.delete()
+        bark(LogPriority.ERROR) { "Downloaded APK failed package verification" }
+        emit(
+          AppUpdateProgress(
+            bytes = -1L,
+            totalBytes = -1L,
+            status = Status.Failed,
+            errorMessage = "Downloaded APK failed verification",
+          ),
+        )
+        return@flow
       }
 
       if (!ensureInstallPermission()) {
@@ -356,11 +475,16 @@ class GitHubAppUpdateSource(
       }
 
       val apkSize = apkFile.length()
+      emit(AppUpdateProgress(apkSize, apkSize, Status.Installing))
+      appStateSettings.pendingInstalledUpdateVersionCode = versionCode
+      appStateSettings.pendingInstalledUpdateVersionName =
+        cachedUpdate?.versionName ?: appStateSettings.cachedUpdateVersionName
+
       when (val outcome = commitInstallSession(apkFile)) {
         is GitHubInstallReceiver.InstallSessionOutcome.PendingUserAction -> {
           emit(AppUpdateProgress(apkSize, apkSize, Status.Downloaded))
           withContext(Dispatchers.Main) {
-            application.startActivity(outcome.confirmIntent)
+            launchIntent(outcome.confirmIntent)
           }
         }
 
@@ -373,13 +497,33 @@ class GitHubAppUpdateSource(
         }
 
         is GitHubInstallReceiver.InstallSessionOutcome.Failed -> {
-          bark(LogPriority.ERROR) { "Install session failed: ${outcome.message}" }
-          emit(AppUpdateProgress(-1L, -1L, Status.Failed))
+          bark(LogPriority.ERROR) { "Install session failed (status=${outcome.status}): ${outcome.message}" }
+          if (
+            outcome.status == PackageInstaller.STATUS_FAILURE_INVALID ||
+            outcome.status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+          ) {
+            apkFile.delete()
+          }
+          emit(
+            AppUpdateProgress(
+              bytes = -1L,
+              totalBytes = -1L,
+              status = Status.Failed,
+              errorMessage = formatInstallErrorMessage(outcome.status, outcome.message),
+            ),
+          )
         }
 
         GitHubInstallReceiver.InstallSessionOutcome.TimedOut -> {
           bark(LogPriority.ERROR) { "Timed out waiting for PackageInstaller session response" }
-          emit(AppUpdateProgress(apkSize, apkSize, Status.Downloaded))
+          emit(
+            AppUpdateProgress(
+              bytes = -1L,
+              totalBytes = -1L,
+              status = Status.Failed,
+              errorMessage = "Android installer took too long to respond. Try the system installer below.",
+            ),
+          )
         }
       }
     } catch (e: SecurityException) {
@@ -388,9 +532,69 @@ class GitHubAppUpdateSource(
       emit(AppUpdateProgress(-1L, -1L, Status.Canceled))
     } catch (e: Exception) {
       bark(LogPriority.ERROR, throwable = e) { "Error downloading/installing update" }
-      emit(AppUpdateProgress(-1L, -1L, Status.Failed))
+      emit(
+        AppUpdateProgress(
+          bytes = -1L,
+          totalBytes = -1L,
+          status = Status.Failed,
+          errorMessage = e.message ?: "Error downloading/installing update",
+        ),
+      )
+    } finally {
+      isInstalling.set(false)
     }
   }.flowOn(Dispatchers.IO)
+
+  private fun isValidUpdateApk(apkFile: File, expectedVersionCode: Long): Boolean {
+    if (!apkFile.exists() || apkFile.length() <= 0L) return false
+    val pkgInfo = runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        application.packageManager.getPackageArchiveInfo(
+          apkFile.absolutePath,
+          PackageManager.PackageInfoFlags.of(0),
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        application.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+      }
+    }.getOrNull() ?: return false
+    if (pkgInfo.packageName != application.packageName) return false
+    val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      pkgInfo.longVersionCode
+    } else {
+      @Suppress("DEPRECATION")
+      pkgInfo.versionCode.toLong()
+    }
+    return expectedVersionCode <= 0L || archiveVersionCode >= expectedVersionCode
+  }
+
+  private fun formatInstallErrorMessage(status: Int, message: String?): String {
+    val detail = message?.takeIf { it.isNotBlank() }
+    val summary = when (status) {
+      PackageInstaller.STATUS_FAILURE_CONFLICT -> "Update conflicts with the installed app"
+      PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "Update APK is incompatible with this device or signature"
+      PackageInstaller.STATUS_FAILURE_INVALID -> "Update APK is invalid or corrupted"
+      PackageInstaller.STATUS_FAILURE_STORAGE -> "Not enough storage space to install update"
+      PackageInstaller.STATUS_FAILURE_BLOCKED -> "Installation was blocked by system or security settings"
+      else -> detail ?: "Installation failed (status $status)"
+    }
+    return if (detail != null && summary != detail) "$summary: $detail" else summary
+  }
+
+  private fun launchIntent(intent: Intent) {
+    val activity = currentActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+    if (activity != null) {
+      val activityIntent = Intent(intent).apply {
+        flags = flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv()
+      }
+      activity.startActivity(activityIntent)
+    } else {
+      val appIntent = Intent(intent).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      application.startActivity(appIntent)
+    }
+  }
 
   private fun ensureInstallPermission(): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !application.packageManager.canRequestPackageInstalls()) {
@@ -404,9 +608,8 @@ class GitHubAppUpdateSource(
     try {
       val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
         data = Uri.parse("package:${application.packageName}")
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
-      application.startActivity(settingsIntent)
+      launchIntent(settingsIntent)
     } catch (settingsError: Exception) {
       bark(LogPriority.ERROR, throwable = settingsError) { "Failed to open unknown app sources settings" }
     }
@@ -441,6 +644,7 @@ class GitHubAppUpdateSource(
 
         val statusIntent = Intent(application, GitHubInstallReceiver::class.java).apply {
           action = GitHubInstallReceiver.ACTION_INSTALL_STATUS
+          addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         }
         val pendingIntent = PendingIntent.getBroadcast(
           application,
@@ -452,10 +656,11 @@ class GitHubAppUpdateSource(
         committed = true
       }
 
-      return withTimeoutOrNull(15_000L) {
+      return withTimeoutOrNull(45_000L) {
         resultDeferred.await()
       } ?: run {
         GitHubInstallReceiver.unregisterPendingSession(sessionId)
+        runCatching { packageInstaller.abandonSession(sessionId) }
         GitHubInstallReceiver.InstallSessionOutcome.TimedOut
       }
     } catch (t: Throwable) {

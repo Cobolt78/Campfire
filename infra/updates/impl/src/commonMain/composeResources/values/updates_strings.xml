@@ -24,6 +24,7 @@
   <string name="update_sheet_try_again">Try again</string>
   <string name="update_sheet_queued">Download queued…</string>
   <string name="update_sheet_downloading">Downloading %1$s of %2$s</string>
+  <string name="update_sheet_installing">Preparing install…</string>
   <string name="update_sheet_downloaded">Download completed!</string>
   <string name="update_sheet_failed">Update failed!</string>
   <string name="update_sheet_canceled">Update canceled</string>

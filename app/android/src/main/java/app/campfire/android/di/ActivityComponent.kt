@@ -8,9 +8,11 @@ import androidx.core.os.ConfigurationCompat
 import app.campfire.account.api.UserSessionManager
 import app.campfire.common.root.CampfireContent
 import app.campfire.core.ComponentActivityPlugin
+import app.campfire.core.app.ApplicationInfo
 import app.campfire.core.di.AppScope
 import app.campfire.core.di.UiScope
 import app.campfire.core.permission.LocalNetworkPermissionController
+import app.campfire.settings.api.AppStateSettings
 import app.campfire.updates.source.AppUpdateSource
 import dev.zacsweers.metro.ContributesTo
 import dev.zacsweers.metro.GraphExtension
@@ -24,6 +26,8 @@ interface ActivityComponent {
   val userSessionManager: UserSessionManager
   val localNetworkPermission: LocalNetworkPermissionController
   val appUpdateSource: AppUpdateSource
+  val appStateSettings: AppStateSettings
+  val applicationInfo: ApplicationInfo
 
   @Provides
   fun provideActivityLocale(activity: Activity): Locale {

@@ -338,11 +338,13 @@ class DesktopAudioPlayer(
   }
 
   override fun seekTo(itemIndex: Int) = onEngine {
+    settings.pendingResumeRewind = null
     val target = timeline?.startOfLocalQueueIndex(itemIndex) ?: return@onEngine
     seekAbsolute(target, play = true)
   }
 
   override fun seekTo(progress: Float) = onEngine {
+    settings.pendingResumeRewind = null
     val timeline = timeline ?: return@onEngine
     val fraction = progress.coerceIn(0f, 1f).toDouble()
     val chapter = timeline.chapterAt(overallTime.value)
@@ -357,10 +359,12 @@ class DesktopAudioPlayer(
   override fun seekTo(timestamp: Duration) = seekTo(timestamp, play = true)
 
   override fun seekTo(timestamp: Duration, play: Boolean) = onEngine {
+    settings.pendingResumeRewind = null
     seekAbsolute(timestamp, play = play)
   }
 
   override fun skipToNext() = onEngine {
+    settings.pendingResumeRewind = null
     val timeline = timeline ?: return@onEngine
     val target = timeline.nextChapterStart(overallTime.value)
       ?: nextTrackStart(timeline)
@@ -369,6 +373,7 @@ class DesktopAudioPlayer(
   }
 
   override fun skipToPrevious() = onEngine {
+    settings.pendingResumeRewind = null
     val timeline = timeline ?: return@onEngine
     val threshold = settings.trackResetThreshold
     val target = timeline.previousChapterTarget(overallTime.value, threshold)
@@ -377,10 +382,12 @@ class DesktopAudioPlayer(
   }
 
   override fun seekForward() = onEngine {
+    settings.pendingResumeRewind = null
     seekAbsolute(overallTime.value + settings.forwardTimeMs.milliseconds, play = false)
   }
 
   override fun seekBackward() = onEngine {
+    settings.pendingResumeRewind = null
     seekAbsolute(overallTime.value - settings.backwardTimeMs.milliseconds, play = false)
   }
 

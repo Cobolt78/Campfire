@@ -3,7 +3,9 @@
 
 package app.campfire.updates
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.campfire.common.compose.theme.PaytoneOneFontFamily
@@ -39,6 +43,7 @@ import campfire.infra.updates.impl.generated.resources.update_sheet_canceled
 import campfire.infra.updates.impl.generated.resources.update_sheet_downloaded
 import campfire.infra.updates.impl.generated.resources.update_sheet_downloading
 import campfire.infra.updates.impl.generated.resources.update_sheet_failed
+import campfire.infra.updates.impl.generated.resources.update_sheet_installing
 import campfire.infra.updates.impl.generated.resources.update_sheet_queued
 import campfire.infra.updates.impl.generated.resources.update_sheet_title
 import campfire.infra.updates.impl.generated.resources.update_sheet_try_again
@@ -90,6 +95,7 @@ internal class CampfireAppUpdateSheet(
     modifier: Modifier = Modifier,
   ) {
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
     var updateProgress by remember { mutableStateOf<AppUpdateProgress?>(null) }
 
     Column(
@@ -139,6 +145,15 @@ internal class CampfireAppUpdateSheet(
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
           )
+          val errorMessage = progress.errorMessage
+          if (progress.status == AppUpdateProgress.Status.Failed && !errorMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+              text = errorMessage,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
           Spacer(Modifier.height(8.dp))
         }
         Button(
@@ -160,6 +175,33 @@ internal class CampfireAppUpdateSheet(
             ),
           )
         }
+        if (progress?.status == AppUpdateProgress.Status.Failed) {
+          val releaseUrl = appUpdateSource.getReleasePageUrl()
+          Spacer(Modifier.height(8.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = {
+                scope.launch {
+                  appUpdateSource.launchFallbackInstaller()
+                }
+              },
+              modifier = Modifier.weight(1f),
+            ) {
+              Text("System installer")
+            }
+            if (!releaseUrl.isNullOrBlank()) {
+              OutlinedButton(
+                onClick = { uriHandler.openUri(releaseUrl) },
+                modifier = Modifier.weight(1f),
+              ) {
+                Text("Open in browser")
+              }
+            }
+          }
+        }
         Spacer(Modifier.height(8.dp))
         Text(
           text = "Campfire will close briefly while Android installs the update.",
@@ -167,7 +209,7 @@ internal class CampfireAppUpdateSheet(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       } else {
-        if (progress.status == AppUpdateProgress.Status.Pending) {
+        if (progress.status == AppUpdateProgress.Status.Pending || progress.status == AppUpdateProgress.Status.Installing) {
           LinearProgressIndicator(
             modifier = Modifier.fillMaxWidth(),
           )
@@ -203,6 +245,7 @@ private fun AppUpdateProgress.statusText(): String = when (status) {
     bytes.asReadableBytes(),
     totalBytes.asReadableBytes(),
   )
+  AppUpdateProgress.Status.Installing -> stringResource(Res.string.update_sheet_installing)
   AppUpdateProgress.Status.Downloaded -> stringResource(Res.string.update_sheet_downloaded)
   AppUpdateProgress.Status.Failed -> stringResource(Res.string.update_sheet_failed)
   AppUpdateProgress.Status.Canceled -> stringResource(Res.string.update_sheet_canceled)

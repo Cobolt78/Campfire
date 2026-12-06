@@ -40,8 +40,8 @@ class AuthorDetailPresenter(
   override fun present(): AuthorDetailUiState {
     val authorContentState by remember {
       authorRepository.observeAuthor(screen.authorId)
-        .map { LoadState.Loaded(it) }
-        .catch { LoadState.Error }
+        .map<app.campfire.core.model.Author, LoadState<out app.campfire.core.model.Author>> { LoadState.Loaded(it) }
+        .catch { emit(LoadState.Error) }
     }.collectAsState(LoadState.Loading)
 
     val offlineDownloads by remember {

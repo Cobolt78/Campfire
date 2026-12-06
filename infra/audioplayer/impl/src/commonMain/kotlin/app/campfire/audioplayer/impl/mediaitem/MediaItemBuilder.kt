@@ -287,27 +287,42 @@ object MediaItemBuilder : Corked("MediaItemBuilders") {
     libraryItemId: String,
     playbackSpeed: Float = 1.0f,
   ): MediaItem {
+    val clipStartSeconds: Float?
+    val clipEndSeconds: Float?
+    if (clipAudio) {
+      // There COULD be a scenario where the chapter starts before the track, but
+      // ends in the track. Therefore, we can't clip a track BEFORE it starts so
+      // make sure we start at either the chapter, or track start.
+      // ClippingConfiguration positions are relative to the track's own file start (0ms).
+      val absStartSeconds = max(chapter.start, track.startOffset)
+      val absEndSeconds = min(chapter.end, track.startOffset + track.duration)
+      clipStartSeconds = (absStartSeconds - track.startOffset).coerceAtLeast(0f)
+      clipEndSeconds = (absEndSeconds - track.startOffset).coerceAtMost(track.duration)
+    } else {
+      clipStartSeconds = null
+      clipEndSeconds = null
+    }
+    val baseMetadata = createMediaMetadata(chapter, media, libraryItemId, playbackSpeed)
+    val metadata = if (clipStartSeconds != null && clipEndSeconds != null) {
+      baseMetadata.copy(
+        durationMs = ((clipEndSeconds - clipStartSeconds).coerceAtLeast(0f)).toDouble().seconds.inWholeMilliseconds,
+      )
+    } else {
+      baseMetadata
+    }
     return MediaItem(
       id = "${media.id}_${chapter.id}",
       uri = track.contentUrl,
       mimeType = track.mimeType,
-      clipping = if (clipAudio) {
-        // There COULD be a scenario where the chapter starts before the track, but
-        // ends in the track. Therefore, we can't clip a track BEFORE it starts so
-        // make sure we start at either the chapter, or track start
-        val startSeconds = max(chapter.start, track.startOffset)
-        // There COULD be a scenario where the chapter extends beyond
-        // the duration of a track. In this case we can't clip it so
-        // make sure the end is the lesser of the two
-        val endSeconds = min(chapter.end, track.startOffset + track.duration)
+      clipping = if (clipStartSeconds != null && clipEndSeconds != null) {
         MediaItem.Clipping(
-          startMs = startSeconds.seconds.inWholeMilliseconds,
-          endMs = endSeconds.seconds.inWholeMilliseconds,
+          startMs = clipStartSeconds.toDouble().seconds.inWholeMilliseconds,
+          endMs = clipEndSeconds.toDouble().seconds.inWholeMilliseconds,
         )
       } else {
         null
       },
-      metadata = createMediaMetadata(chapter, media, libraryItemId, playbackSpeed),
+      metadata = metadata,
     )
   }
 

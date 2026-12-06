@@ -47,6 +47,9 @@ class ChangelogPresenter(
         applicationInfo.versionName to false,
       )
     }
+    val expandedCategories = rememberRetained {
+      mutableStateMapOf<String, Boolean>()
+    }
 
     val changeLog: LoadState<out Changelog> by remember {
       flow {
@@ -70,6 +73,7 @@ class ChangelogPresenter(
           buildUiChangelog(
             changelog = log,
             collapsedVersions = collapsedVersions,
+            expandedCategories = expandedCategories,
           )
         }
       }
@@ -84,14 +88,23 @@ class ChangelogPresenter(
         is ChangelogUiEvent.ToggleVersion -> {
           collapsedVersions[event.version.version] = !(collapsedVersions[event.version.version] ?: true)
         }
+        is ChangelogUiEvent.ToggleCategory -> {
+          val key = categoryExpansionKey(event.version, event.categoryName)
+          expandedCategories[key] = !(expandedCategories[key] ?: false)
+        }
       }
     }
   }
 }
 
+private const val PREVIEW_ITEMS_PER_CATEGORY = 4
+
+private fun categoryExpansionKey(version: String, categoryName: String): String = "$version::$categoryName"
+
 fun buildUiChangelog(
   changelog: Changelog,
   collapsedVersions: Map<String, Boolean>,
+  expandedCategories: Map<String, Boolean> = emptyMap(),
 ): List<ChangeUi> {
   return buildList {
     changelog.changes.forEach { changes ->
@@ -100,19 +113,54 @@ fun buildUiChangelog(
 
       if (!isCollapsed) {
         changes.changes.forEach { changeSet ->
-          changeSet.name?.let {
-            add(ChangeUi.Category(it))
+          val categoryName = changeSet.name
+          val totalCount = changeSet.changes.size
+          val isExpandable = categoryName != null && totalCount > PREVIEW_ITEMS_PER_CATEGORY
+          val isExpanded = if (categoryName != null && isExpandable) {
+            expandedCategories[categoryExpansionKey(changes.version, categoryName)] ?: false
+          } else {
+            true
           }
-          changeSet.changes.forEachIndexed { index, change ->
+
+          categoryName?.let {
+            add(
+              ChangeUi.Category(
+                version = changes.version,
+                name = it,
+                itemCount = totalCount,
+                expandable = isExpandable,
+                expanded = isExpanded,
+              ),
+            )
+          }
+
+          val visibleChanges = if (isExpanded) {
+            changeSet.changes
+          } else {
+            changeSet.changes.take(PREVIEW_ITEMS_PER_CATEGORY)
+          }
+
+          visibleChanges.forEachIndexed { index, change ->
             add(
               ChangeUi.Change(
                 text = change,
                 position = when {
-                  changeSet.changes.size == 1 -> Only
+                  !isExpandable && visibleChanges.size == 1 -> Only
                   index == 0 -> Top
-                  index == changeSet.changes.lastIndex -> Bottom
+                  !isExpandable && index == visibleChanges.lastIndex -> Bottom
                   else -> Middle
                 },
+              ),
+            )
+          }
+
+          if (categoryName != null && isExpandable) {
+            add(
+              ChangeUi.CategoryExpandToggle(
+                version = changes.version,
+                categoryName = categoryName,
+                hiddenCount = totalCount - PREVIEW_ITEMS_PER_CATEGORY,
+                expanded = isExpanded,
               ),
             )
           }

@@ -30,6 +30,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import app.campfire.android.di.ActivityComponent
 import app.campfire.android.toast.AndroidToast
+import app.campfire.android.updates.PackageReplacedReceiver
 import app.campfire.common.compose.toast.LocalToast
 import app.campfire.common.compose.window.LocalWindowScreenLauncher
 import app.campfire.common.compose.window.WindowScreenLauncher
@@ -40,11 +41,13 @@ import app.campfire.core.logging.bark
 import app.campfire.core.navigation.DeepLink
 import app.campfire.core.session.serverUrl
 import app.campfire.core.toast.GlobalToaster
+import app.campfire.core.toast.Toast
 import app.campfire.tracing.DiTraceSections
 import app.campfire.tracing.Trace
 import app.campfire.tracing.trace
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
@@ -94,6 +97,19 @@ class MainActivity : ComponentActivity() {
     // Configure toaster
     val toaster = AndroidToast(this)
     GlobalToaster.register(toaster)
+
+    // Show post-update confirmation banner & clean up cached APK files if an in-app update just landed
+    val pendingVersionCode = component.appStateSettings.pendingInstalledUpdateVersionCode
+    if (pendingVersionCode > 0L && component.applicationInfo.versionCode.toLong() >= pendingVersionCode) {
+      component.appStateSettings.pendingInstalledUpdateVersionCode = 0L
+      component.appStateSettings.pendingInstalledUpdateVersionName = null
+      PackageReplacedReceiver.cancelNotification(this)
+      runCatching { File(cacheDir, "updates").deleteRecursively() }
+      toaster.show(
+        message = "Successfully updated to v${component.applicationInfo.versionName}",
+        duration = Toast.Duration.LONG,
+      )
+    }
 
     setContent {
       val deepLink by remember {

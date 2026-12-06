@@ -82,6 +82,16 @@ interface AppUpdateSource {
    * Kick of the update installation process
    */
   suspend fun installUpdate(): Flow<AppUpdateProgress>
+
+  /**
+   * Launch an Android ACTION_VIEW fallback installer using FileProvider for the cached APK.
+   */
+  suspend fun launchFallbackInstaller(): Boolean = false
+
+  /**
+   * Return the release webpage URL so users can download manually in a browser if needed.
+   */
+  fun getReleasePageUrl(): String? = null
 }
 
 sealed interface CheckUpdateResult {
@@ -143,6 +153,7 @@ data class AppUpdateProgress(
   val bytes: Long,
   val totalBytes: Long,
   val status: Status,
+  val errorMessage: String? = null,
 ) {
 
   val progress: Float
@@ -151,6 +162,7 @@ data class AppUpdateProgress(
   enum class Status {
     Pending,
     Downloading,
+    Installing,
     Downloaded,
     Failed,
     Canceled,

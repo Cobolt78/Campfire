@@ -99,6 +99,8 @@ fun HomeScreen(
 
   TraceEffect("Home")
 
+  val listState = rememberLazyListState()
+
   Scaffold(
     topBar = {
       // Injected appbar that injects its own presenter to consistently load its state
@@ -157,6 +159,7 @@ fun HomeScreen(
             appUpdateWidget = appUpdateWidget,
             showBatteryWarning = state.showBatteryWarning,
             isReorderingShelves = state.isReorderingShelves,
+            state = listState,
             onFixBatteryClick = { eventSink(HomeUiEvent.RequestIgnoreBatteryOptimizations) },
             onDismissBatteryClick = { eventSink(HomeUiEvent.DismissBatteryWarning) },
             offlineStatus = { libraryItemId, podcastEpisodeId ->

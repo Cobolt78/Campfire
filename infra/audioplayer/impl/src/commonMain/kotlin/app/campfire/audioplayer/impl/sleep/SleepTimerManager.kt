@@ -17,6 +17,7 @@ interface SleepTimerManager {
   fun adjustTimer(deltaMillis: Long)
   fun clearTimer()
   fun endOfChapter(): Boolean
+  fun suppressShakeFor(durationMillis: Long) = Unit
   fun release()
 
   interface Factory {

@@ -74,3 +74,9 @@ updateSeriesList:
 UPDATE media
 SET metadata_series = ?
 WHERE libraryItemId = ?;
+
+backfillAuthorName:
+UPDATE media
+SET metadata_authorName = :authorName
+WHERE libraryItemId = :libraryItemId
+  AND metadata_authorName IS NULL;

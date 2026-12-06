@@ -93,6 +93,7 @@ interface HttpClientModule {
           Json {
             isLenient = true
             ignoreUnknownKeys = true
+            coerceInputValues = true
           },
         )
       }
@@ -280,6 +281,7 @@ internal fun HttpClientConfig<*>.configureAudioPlayerClient(
       Json {
         isLenient = true
         ignoreUnknownKeys = true
+        coerceInputValues = true
       },
     )
   }

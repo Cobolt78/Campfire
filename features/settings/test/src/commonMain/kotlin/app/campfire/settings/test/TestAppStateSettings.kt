@@ -56,4 +56,14 @@ class TestAppStateSettings(
   override fun observeCachedUpdateReleaseNotes(): StateFlow<String?> =
     observeStringOrNull(::cachedUpdateReleaseNotes)
       .stateIn(testScope, SharingStarted.Lazily, cachedUpdateReleaseNotes)
+
+  override var pendingInstalledUpdateVersionCode: Long by long()
+  override fun observePendingInstalledUpdateVersionCode(): StateFlow<Long> =
+    observeLong(::pendingInstalledUpdateVersionCode)
+      .stateIn(testScope, SharingStarted.Lazily, pendingInstalledUpdateVersionCode)
+
+  override var pendingInstalledUpdateVersionName: String? by stringOrNull()
+  override fun observePendingInstalledUpdateVersionName(): StateFlow<String?> =
+    observeStringOrNull(::pendingInstalledUpdateVersionName)
+      .stateIn(testScope, SharingStarted.Lazily, pendingInstalledUpdateVersionName)
 }

@@ -131,6 +131,26 @@ class ChapterWindowForwardingPlayer(
     positionMs: Long,
     seekCommand: Int,
   ): ListenableFuture<*> {
+    when (seekCommand) {
+      Player.COMMAND_SEEK_FORWARD -> {
+        host.seekForward()
+        if (session.shouldPlayRemoteChime()) {
+          onRemoteSkip(true)
+        }
+        invalidateState()
+        return Futures.immediateVoidFuture()
+      }
+
+      Player.COMMAND_SEEK_BACK -> {
+        host.seekBackward()
+        if (session.shouldPlayRemoteChime()) {
+          onRemoteSkip(false)
+        }
+        invalidateState()
+        return Futures.immediateVoidFuture()
+      }
+    }
+
     val chapters = host.activeChapters()
       ?: return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
     if (chapters.isEmpty()) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
@@ -187,20 +207,6 @@ class ChapterWindowForwardingPlayer(
           }
         } else {
           host.skipToPreviousChapter()
-        }
-      }
-
-      Player.COMMAND_SEEK_FORWARD -> {
-        host.seekForward()
-        if (session.shouldPlayRemoteChime()) {
-          onRemoteSkip(true)
-        }
-      }
-
-      Player.COMMAND_SEEK_BACK -> {
-        host.seekBackward()
-        if (session.shouldPlayRemoteChime()) {
-          onRemoteSkip(false)
         }
       }
 

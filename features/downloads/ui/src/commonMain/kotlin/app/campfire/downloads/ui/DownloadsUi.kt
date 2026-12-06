@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import app.campfire.common.compose.CampfireWindowInsets
 import app.campfire.common.compose.icons.CampfireIcons
+import app.campfire.common.compose.icons.rounded.Check
 import app.campfire.common.compose.icons.rounded.DeleteForever
 import app.campfire.common.compose.icons.rounded.DeleteSweep
 import app.campfire.common.compose.icons.rounded.DragIndicator
@@ -396,6 +397,12 @@ internal fun DownloadList(
   }
   val isCustomSort = audiobookSortMode == DownloadsSort.Custom
   val showReorderHint = isCustomSort && sections.audiobooks.size > 1
+  var isReorderingAudiobooks by remember { mutableStateOf(false) }
+  LaunchedEffect(isCustomSort, sections.audiobooks.size) {
+    if (!isCustomSort || sections.audiobooks.size <= 1) {
+      isReorderingAudiobooks = false
+    }
+  }
 
   val haptics = LocalHapticFeedback.current
   val density = LocalDensity.current
@@ -488,7 +495,10 @@ internal fun DownloadList(
             span = { GridItemSpan(maxLineSpan) },
             contentType = "hint",
           ) {
-            CustomReorderHintBanner()
+            AudiobookReorderToggleBanner(
+              isReordering = isReorderingAudiobooks,
+              onToggle = { isReorderingAudiobooks = !isReorderingAudiobooks },
+            )
           }
         }
         items(
@@ -504,11 +514,40 @@ internal fun DownloadList(
               onPlayClick = { onPlayClick(entry) },
               onRetryClick = { onRetryClick(entry) },
               onDelete = { onDelete(entry) },
+              offersActions = !isReorderingAudiobooks,
+              swipeToDeleteEnabled = !isReorderingAudiobooks,
+              trailingContentOverride = if (isReorderingAudiobooks) {
+                {
+                  Box(
+                    modifier = with(this@ReorderableItem) {
+                      Modifier
+                        .size(40.dp)
+                        .draggableHandle(
+                          interactionSource = interactionSource,
+                          onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                          onDragStopped = {
+                            haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                            onReorderAudiobookStopped()
+                          },
+                        )
+                    },
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Icon(
+                      imageVector = CampfireIcons.Rounded.DragIndicator,
+                      contentDescription = "Drag to reorder",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              } else {
+                null
+              },
               modifier = Modifier
                 .animateItem()
                 .downloadReorderModifier(
                   scope = this@ReorderableItem,
-                  enabled = isCustomSort,
+                  enabled = isReorderingAudiobooks,
                   isDragging = isDragging,
                   interactionSource = interactionSource,
                   onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
@@ -692,25 +731,42 @@ private fun Modifier.downloadReorderModifier(
 }
 
 @Composable
-private fun CustomReorderHintBanner(modifier: Modifier = Modifier) {
+private fun AudiobookReorderToggleBanner(
+  isReordering: Boolean,
+  onToggle: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
   Surface(
+    onClick = onToggle,
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.medium,
-    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    color = if (isReordering) {
+      MaterialTheme.colorScheme.primaryContainer
+    } else {
+      MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+    },
+    contentColor = if (isReordering) {
+      MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+      MaterialTheme.colorScheme.onSecondaryContainer
+    },
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Icon(
-        imageVector = CampfireIcons.Rounded.DragIndicator,
+        imageVector = if (isReordering) CampfireIcons.Rounded.Check else CampfireIcons.Rounded.DragIndicator,
         contentDescription = null,
         modifier = Modifier.size(18.dp),
       )
       Text(
-        text = "Hold and drag any book to reorder",
+        text = if (isReordering) {
+          "Drag handle or hold & drag to reorder • Tap here when done"
+        } else {
+          "Tap here to reorder books"
+        },
         style = MaterialTheme.typography.bodySmall,
         fontWeight = FontWeight.Medium,
       )

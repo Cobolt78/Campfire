@@ -64,6 +64,7 @@ class CoroutineSleepTimerManager(
   private var playbackTimer: PlaybackTimer? = null
   private var lastPlaybackTimer: PlaybackTimer? = null
   private var canShakeToResumeAfterExpiry = false
+  private var shakeSuppressedUntilMillis: Long = 0L
   private var countdownJob: Job? = null
   private var playbackStateJob: Job? = null
   private var fadeJob: Job? = null
@@ -285,11 +286,22 @@ class CoroutineSleepTimerManager(
     )
   }
 
+  override fun suppressShakeFor(durationMillis: Long) {
+    shakeSuppressedUntilMillis = maxOf(
+      shakeSuppressedUntilMillis,
+      fatherTime.nowInEpochMillis() + durationMillis,
+    )
+  }
+
   private fun resetTimer() {
     val timerToReset = lastPlaybackTimer ?: return
     val canReset = (playbackTimer != null && isPlayerPlaying()) || canShakeToResumeAfterExpiry
     if (!canReset) {
       dbark { "Ignoring shake outside active playback or post-expiry window" }
+      return
+    }
+    if (fatherTime.nowInEpochMillis() < shakeSuppressedUntilMillis) {
+      dbark { "Ignoring shake during manual-seek suppression window" }
       return
     }
     dbark { "resetTimer(lastTimer=$timerToReset, canResume=$canShakeToResumeAfterExpiry)" }
@@ -514,10 +526,13 @@ class CoroutineSleepTimerManager(
             AudioPlayer.State.Buffering,
             AudioPlayer.State.Initializing,
             -> pauseCountdown(timer, isUserPause = false)
-            AudioPlayer.State.Paused,
+            AudioPlayer.State.Paused -> pauseCountdown(timer, isUserPause = true)
             AudioPlayer.State.Finished,
             AudioPlayer.State.Disabled,
-            -> pauseCountdown(timer, isUserPause = true)
+            -> {
+              pauseShakeDetector()
+              pauseCountdown(timer, isUserPause = false)
+            }
           }
         }
       } catch (e: Exception) {

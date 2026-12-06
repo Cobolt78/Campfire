@@ -45,4 +45,10 @@ interface AppStateSettings {
 
   var cachedUpdateReleaseNotes: String?
   fun observeCachedUpdateReleaseNotes(): StateFlow<String?>
+
+  var pendingInstalledUpdateVersionCode: Long
+  fun observePendingInstalledUpdateVersionCode(): StateFlow<Long>
+
+  var pendingInstalledUpdateVersionName: String?
+  fun observePendingInstalledUpdateVersionName(): StateFlow<String?>
 }

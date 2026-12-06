@@ -72,6 +72,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -178,6 +179,21 @@ class ExoPlayerAudioPlayer(
     scope.launch {
       settings.observeBackwardTimeMs().collect { exoPlayer.setSeekBackIncrementMs(it) }
     }
+    scope.launch {
+      settings.observeMp3IndexSeeking().drop(1).collect {
+        val session = preparedSession ?: return@collect
+        val listener = finishedListener ?: return@collect
+        val wasPlaying = player.isPlaying
+        val currentPos = overallTime.value
+        prepare(
+          session = session,
+          playImmediately = false,
+          chapterId = null,
+          onFinished = listener,
+        )
+        seekTo(currentPos, play = wasPlaying)
+      }
+    }
   }
 
   private val remotePlayer: Player? = remotePlayerFactory.create(context, exoPlayer)
@@ -213,7 +229,10 @@ class ExoPlayerAudioPlayer(
     player = playbackHistoryForwardingPlayer,
     settings = settings,
     appPackageName = context.packageName,
-  )
+  ).apply {
+    onSeekForward = { seekForward() }
+    onSeekBackward = { seekBackward() }
+  }
 
   /**
    * The player handed to the MediaSession. On top of the forwarding chain it projects
@@ -580,6 +599,9 @@ class ExoPlayerAudioPlayer(
       // Potentially trigger the auto sleep timer
       sleepTimerManager.onSessionStart()
 
+      if (player.playbackState == Player.STATE_IDLE && preparedSession != null) {
+        player.prepare()
+      }
       player.play()
     }
   }
@@ -598,6 +620,8 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun seekTo(itemIndex: Int) {
+    settings.pendingResumeRewind = null
+    sleepTimerManager.suppressShakeFor(1_500L)
     if (queueShape != QueueShape.CHAPTERS) {
       val absolute = chapterTimeline?.startOfLocalQueueIndex(itemIndex)
       if (absolute != null) {
@@ -605,11 +629,14 @@ class ExoPlayerAudioPlayer(
         return
       }
     }
+    lastBoundaryCheckTime = null
     player.seekToDefaultPosition(itemIndex)
     player.play()
   }
 
   override fun seekTo(progress: Float) {
+    settings.pendingResumeRewind = null
+    sleepTimerManager.suppressShakeFor(1_500L)
     if (queueShape != QueueShape.CHAPTERS) {
       val chapter = chapterTimeline?.chapterAt(overallTime.value)
       if (chapter != null) {
@@ -628,6 +655,8 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun seekTo(timestamp: Duration, play: Boolean) {
+    settings.pendingResumeRewind = null
+    sleepTimerManager.suppressShakeFor(1_500L)
     if (queueShape != QueueShape.CHAPTERS) {
       coarseSeekTo(timestamp, play)
       return
@@ -656,6 +685,8 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun skipToNext() {
+    settings.pendingResumeRewind = null
+    sleepTimerManager.suppressShakeFor(1_500L)
     if (queueShape != QueueShape.CHAPTERS) {
       // Coarse queues (per-track, single stream/file) don't transition on chapters; skip by
       // chapter on the absolute timeline instead
@@ -665,10 +696,13 @@ class ExoPlayerAudioPlayer(
         return
       }
     }
+    lastBoundaryCheckTime = null
     player.seekToNextMediaItem()
   }
 
   override fun skipToPrevious() {
+    settings.pendingResumeRewind = null
+    sleepTimerManager.suppressShakeFor(1_500L)
     if (queueShape != QueueShape.CHAPTERS) {
       val target = chapterTimeline?.previousChapterTarget(overallTime.value, settings.trackResetThreshold)
       if (target != null) {
@@ -676,6 +710,7 @@ class ExoPlayerAudioPlayer(
         return
       }
     }
+    lastBoundaryCheckTime = null
     if (player.currentPosition.milliseconds > settings.trackResetThreshold) {
       player.seekToDefaultPosition()
       player.play()
@@ -685,24 +720,68 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun seekForward() {
-    player.seekForward()
+    settings.pendingResumeRewind = null
+    sleepTimerManager.suppressShakeFor(1_500L)
+    if (player.mediaItemCount <= 0) {
+      player.seekForward()
+      return
+    }
+    val currentIndex = player.currentMediaItemIndex
+    val currentDuration = itemDurationMs(currentIndex)
+    if (currentDuration <= 0L) {
+      player.seekForward()
+      lastBoundaryCheckTime = null
+      return
+    }
+    val target = resolveForwardSkipTarget(
+      startItemIndex = currentIndex,
+      startPositionMs = player.currentPosition,
+      incrementMs = player.seekForwardIncrement,
+      itemCount = player.mediaItemCount,
+      itemDurationMs = ::itemDurationMs,
+    )
+    if (target.itemIndex == currentIndex) {
+      player.seekTo(target.positionMs)
+    } else {
+      player.seekTo(target.itemIndex, target.positionMs)
+    }
+    refreshProgress(player)
+    lastBoundaryCheckTime = overallTime.value
   }
 
   override fun seekBackward() {
-    if (player.currentPosition < player.seekBackIncrement && player.currentMediaItemIndex > 0) {
-      val previousIndex = player.currentMediaItemIndex - 1
-      val previousDurationMs = player.getMediaItemAt(previousIndex)
-        .mediaMetadata
-        .durationMs
-      if (previousDurationMs != null) {
-        val seekPositionMs = (previousDurationMs - player.seekBackIncrement).coerceAtLeast(0L)
-        player.seekTo(previousIndex, seekPositionMs)
-      } else {
-        player.seekBack()
-      }
-    } else {
+    settings.pendingResumeRewind = null
+    sleepTimerManager.suppressShakeFor(1_500L)
+    if (player.mediaItemCount <= 0) {
       player.seekBack()
+      return
     }
+    val currentIndex = player.currentMediaItemIndex
+    val target = resolveBackwardSkipTarget(
+      startItemIndex = currentIndex,
+      startPositionMs = player.currentPosition,
+      incrementMs = player.seekBackIncrement,
+      itemCount = player.mediaItemCount,
+      itemDurationMs = ::itemDurationMs,
+    )
+    if (target.itemIndex == currentIndex) {
+      player.seekTo(target.positionMs)
+    } else {
+      player.seekTo(target.itemIndex, target.positionMs)
+    }
+    refreshProgress(player)
+    lastBoundaryCheckTime = overallTime.value
+  }
+
+  private fun itemDurationMs(index: Int): Long {
+    if (index !in 0 until player.mediaItemCount) return 0L
+    val metadataDuration = player.getMediaItemAt(index).mediaMetadata.durationMs
+    if (metadataDuration != null && metadataDuration > 0L) return metadataDuration
+    if (index == player.currentMediaItemIndex) {
+      val currentDuration = player.duration
+      if (currentDuration != C.TIME_UNSET && currentDuration > 0L) return currentDuration
+    }
+    return 0L
   }
 
   override fun setPlaybackSpeed(speed: Float) {
@@ -949,9 +1028,10 @@ class ExoPlayerAudioPlayer(
     ) {
       state.value = when (player.playbackState) {
         Player.STATE_BUFFERING -> AudioPlayer.State.Buffering
-        Player.STATE_READY -> when (player.isPlaying) {
-          true -> AudioPlayer.State.Playing
-          false -> AudioPlayer.State.Paused
+        Player.STATE_READY -> when {
+          player.isPlaying -> AudioPlayer.State.Playing
+          player.playWhenReady -> AudioPlayer.State.Buffering
+          else -> AudioPlayer.State.Paused
         }
 
         Player.STATE_ENDED -> AudioPlayer.State.Finished
@@ -984,14 +1064,19 @@ class ExoPlayerAudioPlayer(
       refreshProgress(player)
     }
 
-    // If the media item transitions (i.e. chapter) and the timer is end of chapter, then
-    // stop the playback. Coarse queues (remote per-track, single item) transition on tracks
-    // or never, so there the boundary detection in updateProgress owns this signal instead.
     if (events.containsAny(EVENT_MEDIA_ITEM_TRANSITION)) {
-      if (queueShape == QueueShape.CHAPTERS) {
-        sleepTimerManager.endOfChapter()
-      }
       updatePlaylistMetadata()
+    }
+  }
+
+  override fun onMediaItemTransition(
+    mediaItem: androidx.media3.common.MediaItem?,
+    reason: Int,
+  ) {
+    // Only automatic chapter-boundary advancement should stop an EndOfChapter sleep timer.
+    // Manual seeks, skips, and playlist setup transitions must never trigger it.
+    if (queueShape == QueueShape.CHAPTERS && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+      sleepTimerManager.endOfChapter()
     }
   }
 
@@ -1091,6 +1176,7 @@ class ExoPlayerAudioPlayer(
       player.seekTo(position.queueIndex, position.offset.inWholeMilliseconds)
     }
     overallTime.value = timestamp
+    chapterTimeline?.let { updateCoarseChapterState(it, timestamp, player) }
     // A deliberate seek is not a chapter boundary crossing
     lastBoundaryCheckTime = timestamp
     if (play) {

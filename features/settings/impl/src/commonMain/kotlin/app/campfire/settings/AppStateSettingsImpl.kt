@@ -57,6 +57,18 @@ class AppStateSettingsImpl(
   private val cachedUpdateReleaseNotesProperty = stringOrNullSetting(KEY_CACHED_UPDATE_RELEASE_NOTES)
   override var cachedUpdateReleaseNotes: String? by cachedUpdateReleaseNotesProperty
   override fun observeCachedUpdateReleaseNotes(): StateFlow<String?> = cachedUpdateReleaseNotesProperty.observe()
+
+  private val pendingInstalledUpdateVersionCodeProperty =
+    longSetting(KEY_PENDING_INSTALLED_UPDATE_VERSION_CODE, 0L)
+  override var pendingInstalledUpdateVersionCode: Long by pendingInstalledUpdateVersionCodeProperty
+  override fun observePendingInstalledUpdateVersionCode(): StateFlow<Long> =
+    pendingInstalledUpdateVersionCodeProperty.observe()
+
+  private val pendingInstalledUpdateVersionNameProperty =
+    stringOrNullSetting(KEY_PENDING_INSTALLED_UPDATE_VERSION_NAME)
+  override var pendingInstalledUpdateVersionName: String? by pendingInstalledUpdateVersionNameProperty
+  override fun observePendingInstalledUpdateVersionName(): StateFlow<String?> =
+    pendingInstalledUpdateVersionNameProperty.observe()
 }
 
 internal const val KEY_SHOW_WIDGET_PINNING = "pref_show_widget_pinning"
@@ -67,3 +79,5 @@ internal const val KEY_CACHED_UPDATE_VERSION_CODE = "pref_cached_update_version_
 internal const val KEY_CACHED_UPDATE_VERSION_NAME = "pref_cached_update_version_name"
 internal const val KEY_CACHED_UPDATE_DOWNLOAD_URL = "pref_cached_update_download_url"
 internal const val KEY_CACHED_UPDATE_RELEASE_NOTES = "pref_cached_update_release_notes"
+internal const val KEY_PENDING_INSTALLED_UPDATE_VERSION_CODE = "pref_pending_installed_update_version_code"
+internal const val KEY_PENDING_INSTALLED_UPDATE_VERSION_NAME = "pref_pending_installed_update_version_name"

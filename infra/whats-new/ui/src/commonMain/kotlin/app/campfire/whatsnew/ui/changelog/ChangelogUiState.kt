@@ -27,7 +27,19 @@ sealed interface ChangeUi {
 
   @Immutable
   data class Category(
+    val version: String,
     val name: String,
+    val itemCount: Int,
+    val expandable: Boolean = false,
+    val expanded: Boolean = true,
+  ) : ChangeUi
+
+  @Immutable
+  data class CategoryExpandToggle(
+    val version: String,
+    val categoryName: String,
+    val hiddenCount: Int,
+    val expanded: Boolean,
   ) : ChangeUi
 
   @Immutable
@@ -44,4 +56,5 @@ sealed interface ChangeUi {
 sealed interface ChangelogUiEvent : CircuitUiEvent {
   data object Back : ChangelogUiEvent
   data class ToggleVersion(val version: ChangeUi.Version) : ChangelogUiEvent
+  data class ToggleCategory(val version: String, val categoryName: String) : ChangelogUiEvent
 }

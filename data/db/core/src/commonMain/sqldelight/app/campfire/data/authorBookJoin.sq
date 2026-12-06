@@ -1,0 +1,27 @@
+CREATE TABLE IF NOT EXISTS authorBookJoin (
+  authorId TEXT NOT NULL,
+  libraryItemId TEXT NOT NULL,
+
+  PRIMARY KEY (authorId, libraryItemId),
+  FOREIGN KEY (authorId) REFERENCES authors(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+  FOREIGN KEY (libraryItemId) REFERENCES libraryItem(id) ON UPDATE NO ACTION ON DELETE NO ACTION
+);
+
+CREATE INDEX IF NOT EXISTS index_author_book_join_libraryItemId ON authorBookJoin(libraryItemId);
+
+insert:
+INSERT OR IGNORE INTO authorBookJoin
+VALUES ?;
+
+deleteForAuthor:
+DELETE FROM authorBookJoin
+WHERE authorId = :authorId;
+
+deleteForAuthorItem:
+DELETE FROM authorBookJoin
+WHERE authorId = :authorId
+AND libraryItemId = :libraryItemId;
+
+selectItemIdsForAuthor:
+SELECT libraryItemId FROM authorBookJoin
+WHERE authorId = :authorId;

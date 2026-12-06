@@ -499,6 +499,15 @@ $env:ANDROID_HOME = "C:\Android\Sdk"
 | `features/settings/ui/.../SettingsPresenter.kt` | Observed battery optimization status and routed system settings opening event |
 | `features/settings/ui/.../panes/PlaybackPane.kt` | Added Battery Optimization setting item with real-time status and configure button |
 | `features/settings/ui/.../panes/HeadsetControlsPane.kt` | Added battery optimization tip under Bluetooth playback controls |
+| `data/db/core/.../{authorBookJoin.sq,recentSearch.sq,13.sqm}` | Added `authorBookJoin` mapping, `recentSearch` schema table, and cached search queries for Milestone 2+ |
+| `features/downloads/ui/.../{DownloadsUi.kt,DownloadRow.kt}` | Added Option 1 toggleable custom-reorder banner, instant drag handles, and gesture/menu isolation |
+| `features/home/ui/.../{HomeUi.kt,HomePresenter.kt}` | Hoisted `LazyListState` and retained Home feed state via `rememberRetained` to prevent bottom-shelf scroll jumps |
+| `features/author/impl/.../AuthorDetailStoreModule.kt` | Populated/read `authorBookJoin`, preserved `numBooks`, backfilled missing author names, and emitted flow errors |
+| `data/network/.../{HttpClientModule.kt,LibraryItemMinified.kt,Media.kt}` | Enabled `coerceInputValues = true` with safe defaults for lenient Audiobookshelf JSON decoding |
+| `app/android/.../updates/{GitHubAppUpdateSource.kt,PackageReplacedReceiver.kt}` | Android 12 installer reliability (`Installing` progress, timeout/error mapping, fallback installer, RC pre-release guard, update banner/notification) |
+| `features/sessions/ui/.../{BookmarksBottomSheet.kt,PlaybackPresenter.kt}` | Whole-second bookmark snap, tightened editor settle check, and inactive-player bookmark seek launch |
+| `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaItemBuilder.kt,MediaSessionCallback.kt,CoroutineSleepTimerManager.kt}` | Multi-chapter time-skip rollover, Android 12 lockscreen Play fix, sleep timer skip/end-of-chapter/state isolation, and dynamic MP3 index seeking |
+| `infra/whats-new/ui/.../{ChangelogUi.kt,ChangelogPresenter.kt,ChangelogUiState.kt}` | Expandable 4-item preview changelog sections with tap-to-expand headers and toggle rows |
 
 ---
 
@@ -3505,3 +3514,48 @@ Merged upstream `r0adkll/Campfire` tag `1.3.0` into custom branch `v1.3.0-custom
 * `ui/navigation/ui/src/commonMain/kotlin/app/campfire/ui/navigation/drawer/CampfireDrawer.kt`
 * `CUSTOM_MODIFICATIONS.md`
 * `custom_changes.patch`
+
+---
+
+## 113. Milestone 2 Bug Fixes, Downloads Reorder Mode, Home Scroll Retention & Expandable Changelog (v1.3.1-rc1)
+
+### Summary
+Resolves all 6 bug reports from Milestone 2 (Chuteboxe39 Android 12 + playback/author issues), addresses the two `v1.3.0-custom` smoke-test findings, introduces expandable sections in the in-app Changelog viewer, and adds isolated pre-release RC update handling for testing builds (`1.3.1-rc1` / `versionCode = 1030101`):
+
+1. **Downloads Option 1 Custom Reorder Toggle & Home Bottom-Shelf Scroll Fix**:
+   * `DownloadsUi.kt` & `DownloadRow.kt`: Added a tappable `AudiobookReorderToggleBanner` (`"Tap here to reorder books"` ↔ `"Drag handle or hold & drag to reorder • Tap here when done"`). When active, item long-press context menus and swipe-to-delete are disabled and Play buttons swap to instant `draggableHandle()` drag indicators so custom sorting never collides with the context menu.
+   * `HomeUi.kt` & `HomePresenter.kt`: Hoisted `LazyListState` inside `HomeScreen` and retained Home feed streams/state across back-stack navigation via `rememberRetained`, fixing the scroll jump when returning from items opened in bottom shelves (`Downloads` / `Listen Again`).
+
+2. **Author Pages Missing Books (Bug 4) + SQLDelight `13.sqm`**:
+   * Added `13.sqm` (`authorBookJoin`, `recentSearch`), `selectForAuthorId` in `libraryItems.sq`, and `backfillAuthorName` in `media.sq`.
+   * Updated `AuthorDetailStoreModule` to populate and read `authorBookJoin` cleanly, preserve `numBooks`, backfill null author names, and reconcile removals via prior join IDs.
+   * Updated `AuthorDetailPresenter` to emit `LoadState.Error` on `.catch`, enabled `coerceInputValues = true` with defensive defaults on minified network models (`LibraryItemMinified`, `MediaMinified`), and logged `trySendRequest` exceptions.
+
+3. **In-App Updater Reliability & Pre-Release RC Isolation (Bug 1)**:
+   * Added `Status.Installing` (`"Preparing install…"`), `errorMessage` propagation, and fallback `"System installer"` / `"Open in browser"` actions in `AppUpdateSource` and `CampfireAppUpdateSheet`.
+   * Updated `GitHubAppUpdateSource` with a resumed `Activity` launcher, `AtomicBoolean` install guard, APK validation, `45_000L` session stall timeout + `abandonSession`, `FLAG_RECEIVER_FOREGROUND`, and `-rc` / `-test` pre-release filtering so production builds ignore draft/pre-release RCs.
+   * Added `PackageReplacedReceiver` + `MainActivity` toast/banner confirmation (`AppStateSettings.pendingInstalledUpdateVersion*`).
+
+4. **Bookmark Seek Accuracy, Lockscreen Play/Resume, Multi-Chapter Time Skips & Sleep Timer Isolation (Bugs 2, 3, 5, 6)**:
+   * **Bookmarks (Bug 2)**: Snapped initial bookmark timestamps to whole seconds, tightened `BookmarkEditorDialog` settle tolerance, handled bookmark selection when the player is inactive/disabled in `PlaybackPresenter`, cleared `settings.pendingResumeRewind` on explicit seeks across Android/Desktop/iOS, fixed multi-track clip start/end offset math in `MediaItemBuilder` + `MediaItemBuilderTest`, made `ExoPlayerAppComponent` select MP3 index-seeking dynamically per item, and added live `observeMp3IndexSeeking().drop(1)` re-preparation in `ExoPlayerAudioPlayer`.
+   * **Lockscreen Play/Resume (Bug 3)**: Fixed `MediaSessionCallback` synthetic notification `KeyEvent` handling (`downTime == 0L && eventTime == 0L`, `ACTION_DOWN` immediate unpause, and non-synthetic guard on `MEDIA_NEXT`/`MEDIA_PREVIOUS`), re-prepared `Player.STATE_IDLE` in `playPause()`, mapped `Player.STATE_READY` with `playWhenReady` to `Buffering` vs `Paused`, and forwarded `RemoteControlForwardingPlayer` seek callbacks to `ExoPlayerAudioPlayer`.
+   * **Chapter Boundary Skips (Bug 5)**: Added testable `SeekRollover.kt` (`resolveForwardSkipTarget` / `resolveBackwardSkipTarget`) + `SeekRolloverTest` for multi-chapter forward/backward skip rollover, and fixed `ChapterWindowForwardingPlayer` to handle `COMMAND_SEEK_FORWARD` / `COMMAND_SEEK_BACK` before short-circuiting on null active chapters.
+   * **Sleep Timer Stability (Bug 6)**: Added `suppressShakeFor(1_500L)` across manual seeks/skips, restricted `EndOfChapter` firing in `ExoPlayerAudioPlayer` to `onMediaItemTransition(..., MEDIA_ITEM_TRANSITION_REASON_AUTO)` only (syncing `lastBoundaryCheckTime` across seeks), and updated `CoroutineSleepTimerManager` so `Finished` / `Disabled` states pause countdowns/shake detection without firing pause-reset.
+
+5. **Expandable Changelog UI & Combined `1.3.1-rc1` Notes**:
+   * Updated `ChangelogUiState`, `ChangelogPresenter`, and `ChangelogUi` so sections with >4 entries preview the first 4 rows and toggle smoothly via clickable headers (`"Added (22)"`) or `"Tap to show X more"` / `"Show fewer items"` cards (`rememberRetained`).
+   * Added `[1.3.1-rc1]` in `CHANGELOG.md` combining all upstream `1.3.0` notes and custom changes since `v1.2.63`.
+
+### Modified / Added Files:
+* `gradle.properties`, `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
+* `data/db/core/src/commonMain/sqldelight/app/campfire/data/{authorBookJoin.sq,recentSearch.sq,authors.sq,libraryItems.sq,media.sq,series.sq}`, `data/db/core/src/commonMain/sqldelight/migrations/13.sqm`
+* `data/network/{api,impl}/.../{LibraryItemMinified.kt,Media.kt,HttpClientModule.kt,SendRequests.kt}`
+* `features/author/{impl,ui}/.../{AuthorDetailStoreModule.kt,AuthorDetailPresenter.kt}`
+* `features/downloads/ui/.../{DownloadsUi.kt,composables/DownloadRow.kt}`
+* `features/home/ui/.../{HomePresenter.kt,HomeUi.kt}`
+* `features/sessions/ui/.../{PlaybackPresenter.kt,BookmarksBottomSheet.kt}`
+* `features/settings/{api,impl,test}/.../{AppStateSettings.kt,AppStateSettingsImpl.kt,TestAppStateSettings.kt}`
+* `app/android/.../{AndroidManifest.xml,MainActivity.kt,ActivityComponent.kt,updates/GitHubAppUpdateSource.kt,updates/GitHubInstallReceiver.kt,updates/PackageReplacedReceiver.kt}`
+* `infra/updates/{api,impl}/.../{AppUpdateSource.kt,updates_strings.xml,CampfireAppUpdateSheet.kt}`
+* `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaSessionCallback.kt,di/ExoPlayerAppComponent.kt,forwarding/ChapterWindowForwardingPlayer.kt,forwarding/RemoteControlForwardingPlayer.kt,mediaitem/MediaItemBuilder.kt,sleep/CoroutineSleepTimerManager.kt,sleep/SleepTimerManager.kt,DesktopAudioPlayer.kt,IosAudioPlayer.kt}` + tests (`SeekRolloverTest.kt`, `MediaItemBuilderTest.kt`, `CoroutineSleepTimerManagerTest.kt`)
+* `infra/whats-new/ui/.../{ChangelogUiState.kt,ChangelogPresenter.kt,ChangelogUi.kt}`

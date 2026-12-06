@@ -38,7 +38,7 @@ class GitHubInstallReceiver : BroadcastReceiver() {
           }
         } else {
           bark(LogPriority.ERROR) { "PackageInstaller requested user action without confirm intent: $message" }
-          completeSession(sessionId, InstallSessionOutcome.Failed("Missing confirmation intent"))
+          completeSession(sessionId, InstallSessionOutcome.Failed(status, "Missing confirmation intent"))
         }
       }
 
@@ -54,7 +54,7 @@ class GitHubInstallReceiver : BroadcastReceiver() {
 
       else -> {
         bark(LogPriority.ERROR) { "PackageInstaller session $sessionId failed (status=$status): $message" }
-        completeSession(sessionId, InstallSessionOutcome.Failed(message))
+        completeSession(sessionId, InstallSessionOutcome.Failed(status, message))
       }
     }
   }
@@ -63,7 +63,7 @@ class GitHubInstallReceiver : BroadcastReceiver() {
     data class PendingUserAction(val confirmIntent: Intent) : InstallSessionOutcome
     data object Success : InstallSessionOutcome
     data object Canceled : InstallSessionOutcome
-    data class Failed(val message: String?) : InstallSessionOutcome
+    data class Failed(val status: Int, val message: String?) : InstallSessionOutcome
     data object TimedOut : InstallSessionOutcome
   }
 

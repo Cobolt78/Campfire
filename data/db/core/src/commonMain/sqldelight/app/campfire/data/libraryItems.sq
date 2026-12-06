@@ -139,6 +139,30 @@ LEFT JOIN mediaProgress ON mediaProgress.libraryItemId = libraryItem.id
   AND mediaProgress.userId = :userId
 WHERE media.metadata_authorName = :authorName;
 
+selectForAuthorId:
+SELECT libraryItem.*,media.*,mediaProgress.* FROM libraryItem
+INNER JOIN authorBookJoin ON authorBookJoin.libraryItemId = libraryItem.id
+INNER JOIN media ON media.libraryItemId = libraryItem.id
+LEFT JOIN mediaProgress ON mediaProgress.libraryItemId = libraryItem.id
+  AND mediaProgress.episodeId = ''
+  AND mediaProgress.userId = :userId
+WHERE authorBookJoin.authorId = :authorId;
+
+searchCachedForLibrary:
+SELECT libraryItem.*,media.*,mediaProgress.* FROM libraryItem
+INNER JOIN media ON media.libraryItemId = libraryItem.id
+LEFT JOIN mediaProgress ON mediaProgress.libraryItemId = libraryItem.id
+  AND mediaProgress.episodeId = ''
+  AND mediaProgress.userId = :userId
+WHERE libraryItem.libraryId = :libraryId
+  AND (
+    media.metadata_title LIKE '%' || :query || '%' COLLATE NOCASE
+    OR media.metadata_subtitle LIKE '%' || :query || '%' COLLATE NOCASE
+    OR media.metadata_authorName LIKE '%' || :query || '%' COLLATE NOCASE
+    OR media.metadata_seriesName LIKE '%' || :query || '%' COLLATE NOCASE
+  )
+LIMIT :limit;
+
 selectIdsForAuthorName:
 SELECT libraryItem.id FROM libraryItem
 INNER JOIN media ON media.libraryItemId = libraryItem.id
@@ -159,6 +183,7 @@ WHERE id = ?;
 -- The media children are deleted explicitly because the other platforms don't enforce
 -- foreign keys, so ON DELETE CASCADE never runs there.
 purgeForId {
+  DELETE FROM authorBookJoin WHERE libraryItemId = :id;
   DELETE FROM seriesBookJoin WHERE libraryItemId = :id;
   DELETE FROM collectionsBookJoin WHERE libraryItemId = :id;
   DELETE FROM playlistItemJoin WHERE libraryItemId = :id;
