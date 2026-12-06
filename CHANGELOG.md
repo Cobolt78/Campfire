@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.1-rc2] - 2026-12-07
+
+### Fixed
+
+- [Android] In-app "Check for updates" button (both in the drawer below Settings and in Settings → App updates) now always bypasses HTTP/API cooldown caches to fetch live releases from GitHub, and finding an update in the drawer opens the Updates screen directly
+- Includes all upstream v1.3.0 features, custom v1.2.63 additions, Milestone 2 fixes, Downloads reorder toggle, Home scroll retention, and expandable changelog from v1.3.1-rc1
+
 ## [1.3.1-rc1] - 2026-12-07
 
 ### Added

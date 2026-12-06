@@ -234,6 +234,8 @@ fun CampfireDrawer(
                     when (result) {
                       is CheckUpdateResult.Available -> {
                         updateFeedback = null
+                        navigator.goTo(SettingsScreen(SettingsScreen.Page.Updates))
+                        drawerState.close()
                       }
                       is CheckUpdateResult.UpToDate -> {
                         updateFeedback = DrawerUpdateFeedback.UpToDate("Campfire is up to date (v${state.appVersion})")
@@ -243,7 +245,10 @@ fun CampfireDrawer(
                         }
                       }
                       is CheckUpdateResult.Error -> {
-                        updateFeedback = DrawerUpdateFeedback.Error("Couldn't connect to GitHub")
+                        val reason = result.message?.takeIf { it.isNotBlank() }
+                        updateFeedback = DrawerUpdateFeedback.Error(
+                          if (reason != null) "Update check failed ($reason)" else "Couldn't connect to GitHub",
+                        )
                         delay(4000)
                         if (updateFeedback is DrawerUpdateFeedback.Error) {
                           updateFeedback = null

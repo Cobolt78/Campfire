@@ -508,6 +508,7 @@ $env:ANDROID_HOME = "C:\Android\Sdk"
 | `features/sessions/ui/.../{BookmarksBottomSheet.kt,PlaybackPresenter.kt}` | Whole-second bookmark snap, tightened editor settle check, and inactive-player bookmark seek launch |
 | `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaItemBuilder.kt,MediaSessionCallback.kt,CoroutineSleepTimerManager.kt}` | Multi-chapter time-skip rollover, Android 12 lockscreen Play fix, sleep timer skip/end-of-chapter/state isolation, and dynamic MP3 index seeking |
 | `infra/whats-new/ui/.../{ChangelogUi.kt,ChangelogPresenter.kt,ChangelogUiState.kt}` | Expandable 4-item preview changelog sections with tap-to-expand headers and toggle rows |
+| `ui/navigation/ui/.../drawer/CampfireDrawer.kt` | Navigate directly to Updates page when drawer check finds an update and surface error reasons |
 
 ---
 
@@ -3559,3 +3560,23 @@ Resolves all 6 bug reports from Milestone 2 (Chuteboxe39 Android 12 + playback/a
 * `infra/updates/{api,impl}/.../{AppUpdateSource.kt,updates_strings.xml,CampfireAppUpdateSheet.kt}`
 * `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaSessionCallback.kt,di/ExoPlayerAppComponent.kt,forwarding/ChapterWindowForwardingPlayer.kt,forwarding/RemoteControlForwardingPlayer.kt,mediaitem/MediaItemBuilder.kt,sleep/CoroutineSleepTimerManager.kt,sleep/SleepTimerManager.kt,DesktopAudioPlayer.kt,IosAudioPlayer.kt}` + tests (`SeekRolloverTest.kt`, `MediaItemBuilderTest.kt`, `CoroutineSleepTimerManagerTest.kt`)
 * `infra/whats-new/ui/.../{ChangelogUiState.kt,ChangelogPresenter.kt,ChangelogUi.kt}`
+
+---
+
+## 114. Live In-App Update Checks & Direct Drawer Updates Navigation (v1.3.1-rc2)
+
+### Summary
+Fixes stale/cached update checks when manually tapping "Check for updates" in the navigation drawer (below Settings) or "Check now" in Settings → App updates:
+
+1. **Live GitHub API Fetch on Manual Refresh**:
+   * Updated `GitHubAppUpdateSource.getAvailableUpdate()` to call `checkForUpdates(force = true)` instead of `force = false` (avoiding duplicate 1-hour `COOLDOWN_DURATION_MS` suppression since `AppUpdateChecker` already throttles automatic foreground checks).
+   * Added `CacheControl.FORCE_NETWORK` when `force = true` in `GitHubAppUpdateSource.checkForUpdates()` so OkHttp/HTTP caches never serve stale release metadata.
+2. **Drawer Check UX**:
+   * Updated `CampfireDrawer.kt` ("Check for updates" below Settings) so discovering an update immediately closes the drawer and navigates to `SettingsScreen(SettingsScreen.Page.Updates)` with the Update card, What's New, and Download/Install controls, and displays any error details when a check fails.
+
+### Modified Files:
+* `gradle.properties` (`1.3.1-rc2` / `1030102`)
+* `CHANGELOG.md`
+* `app/android/src/main/java/app/campfire/android/updates/GitHubAppUpdateSource.kt`
+* `ui/navigation/ui/src/commonMain/kotlin/app/campfire/ui/navigation/drawer/CampfireDrawer.kt`
+* `CUSTOM_MODIFICATIONS.md`

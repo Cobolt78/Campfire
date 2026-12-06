@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -143,7 +144,9 @@ class GitHubAppUpdateSource(
     get() = if (applicationInfo.flavor == Flavor.Foss) "foss" else "standard"
 
   override suspend fun getAvailableUpdate(): AppUpdate? {
-    return when (val result = checkForUpdates(force = false)) {
+    // AppUpdateChecker already enforces its own 1-hour throttle for automatic foreground
+    // checks; explicit refresh() calls ("Check now") must bypass the source cooldown cleanly.
+    return when (val result = checkForUpdates(force = true)) {
       is CheckUpdateResult.Available -> result.update
       is CheckUpdateResult.UpToDate -> null
       is CheckUpdateResult.Error -> throw AppUpdateCheckException(result.message ?: "Failed to check for updates")
@@ -168,6 +171,11 @@ class GitHubAppUpdateSource(
         .url(RELEASES_API_URL)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", applicationInfo.userAgent)
+        .apply {
+          if (force) {
+            cacheControl(CacheControl.FORCE_NETWORK)
+          }
+        }
         .build()
 
       okHttpClient.newCall(request).execute().use { response ->
