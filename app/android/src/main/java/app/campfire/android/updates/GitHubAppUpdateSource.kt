@@ -35,7 +35,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
-import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -45,10 +44,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 
 /**
  * [AppUpdateSource] backed by GitHub Releases API for custom releases.
@@ -71,6 +68,10 @@ class GitHubAppUpdateSource(
       .followRedirects(true)
       .followSslRedirects(true)
       .build()
+  }
+
+  private val releaseClient by lazy {
+    GitHubReleaseClient(okHttpClient = okHttpClient)
   }
 
   private val _changes = MutableSharedFlow<Unit>(
@@ -167,135 +168,69 @@ class GitHubAppUpdateSource(
     }
 
     try {
-      val request = Request.Builder()
-        .url(RELEASES_API_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", applicationInfo.userAgent)
-        .apply {
-          if (force) {
-            cacheControl(CacheControl.FORCE_NETWORK)
-          }
-        }
-        .build()
+      val isFoss = applicationInfo.flavor == Flavor.Foss
+      val isPrereleaseBuild = applicationInfo.versionName.contains("-rc", ignoreCase = true) ||
+        applicationInfo.versionName.contains("-test", ignoreCase = true)
 
-      okHttpClient.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) {
-          bark(LogPriority.WARN) { "GitHub Releases API returned HTTP ${response.code}" }
-          return@withContext if (cached != null) {
+      val fetchResult = releaseClient.fetchBestCandidate(
+        repo = GITHUB_REPO,
+        currentVersionCode = applicationInfo.versionCode.toLong(),
+        userAgent = applicationInfo.userAgent,
+        isFoss = isFoss,
+        isPrereleaseBuild = isPrereleaseBuild,
+        force = force,
+      )
+
+      when (fetchResult) {
+        is FetchResult.HttpError -> {
+          if (cached != null) {
             if (force) {
               appStateSettings.appUpdateDismissedVersionCode = 0L
               _changes.tryEmit(Unit)
             }
             CheckUpdateResult.Available(cached)
           } else {
-            CheckUpdateResult.Error("HTTP ${response.code}")
+            CheckUpdateResult.Error("HTTP ${fetchResult.code}")
           }
         }
 
-        val jsonString = response.body.string().trim()
-        val releasesArray = JSONArray(jsonString)
-        if (releasesArray.length() == 0) {
-          return@withContext CheckUpdateResult.UpToDate
-        }
-
-        var newestVersionCode: Long = 0L
-        var newestVersionName: String = ""
-        var newestDownloadUrl: String? = null
-        var newestReleaseHtmlUrl: String? = null
-        var newestSizeBytes: Long? = null
-        var newestPublishedAt: Instant? = null
-        var newestBody: String = ""
-        val isFoss = applicationInfo.flavor == Flavor.Foss
-        val isPrereleaseBuild = applicationInfo.versionName.contains("-rc", ignoreCase = true) ||
-          applicationInfo.versionName.contains("-test", ignoreCase = true)
-
-        for (i in 0 until releasesArray.length()) {
-          val releaseJson = releasesArray.getJSONObject(i)
-          if (releaseJson.optBoolean("draft", false)) continue
-          if (!isPrereleaseBuild && releaseJson.optBoolean("prerelease", false)) continue
-
-          val tagName = releaseJson.optString("tag_name", "")
-          val releaseName = releaseJson.optString("name", "")
-          val vCode = parseVersionCode(tagName) ?: parseVersionCode(releaseName) ?: continue
-
-          if (vCode <= applicationInfo.versionCode) continue
-          if (vCode <= newestVersionCode) continue
-
-          val assetsArray = releaseJson.optJSONArray("assets") ?: continue
-          var matchedUrl: String? = null
-          var matchedSize: Long? = null
-          for (j in 0 until assetsArray.length()) {
-            val asset = assetsArray.getJSONObject(j)
-            val assetName = asset.optString("name", "").lowercase()
-            val downloadUrl = asset.optString("browser_download_url", "")
-            val assetSize = asset.optLong("size", -1L).takeIf { it > 0L }
-
-            if (!assetName.endsWith(".apk")) continue
-
-            if (isFoss && assetName.contains("foss")) {
-              matchedUrl = downloadUrl
-              matchedSize = assetSize
-              break
-            } else if (!isFoss && (assetName.contains("standard") || !assetName.contains("foss"))) {
-              matchedUrl = downloadUrl
-              matchedSize = assetSize
-              break
-            }
+        is FetchResult.Success -> {
+          appStateSettings.lastAppUpdateCheckTimestamp = now
+          val candidate = fetchResult.candidate
+          if (candidate == null || candidate.versionCode <= applicationInfo.versionCode) {
+            cachedUpdate = null
+            cachedDownloadUrl = null
+            cachedReleaseHtmlUrl = null
+            appStateSettings.cachedUpdateVersionCode = 0L
+            appStateSettings.cachedUpdateVersionName = null
+            appStateSettings.cachedUpdateDownloadUrl = null
+            appStateSettings.cachedUpdateReleaseNotes = null
+            _changes.tryEmit(Unit)
+            return@withContext CheckUpdateResult.UpToDate
           }
 
-          if (matchedUrl != null) {
-            val vName = parseVersionName(tagName).ifEmpty {
-              parseVersionName(releaseName)
-            }.ifEmpty {
-              tagName.removePrefix("v")
-            }
-            newestVersionCode = vCode
-            newestVersionName = vName
-            newestDownloadUrl = matchedUrl
-            newestReleaseHtmlUrl = releaseJson.optString("html_url", "").takeIf { it.isNotBlank() }
-            newestSizeBytes = matchedSize
-            newestPublishedAt = releaseJson.optString("published_at", "")
-              .takeIf { it.isNotBlank() }
-              ?.let { runCatching { Instant.parse(it) }.getOrNull() }
-            newestBody = releaseJson.optString("body", "")
+          cachedDownloadUrl = candidate.downloadUrl
+          cachedReleaseHtmlUrl = candidate.htmlUrl
+          val update = AppUpdate(
+            versionName = candidate.versionName,
+            versionCode = candidate.versionCode,
+            releaseNotes = candidate.releaseNotes,
+            sizeBytes = candidate.sizeBytes,
+            publishedAt = candidate.publishedAt,
+            channel = channel,
+          )
+          cachedUpdate = update
+          appStateSettings.cachedUpdateVersionCode = candidate.versionCode
+          appStateSettings.cachedUpdateVersionName = candidate.versionName
+          appStateSettings.cachedUpdateDownloadUrl = candidate.downloadUrl
+          appStateSettings.cachedUpdateReleaseNotes = update.releaseNotes
+
+          if (force) {
+            appStateSettings.appUpdateDismissedVersionCode = 0L
           }
-        }
-
-        appStateSettings.lastAppUpdateCheckTimestamp = now
-
-        if (newestVersionCode <= applicationInfo.versionCode || newestDownloadUrl == null) {
-          cachedUpdate = null
-          cachedDownloadUrl = null
-          cachedReleaseHtmlUrl = null
-          appStateSettings.cachedUpdateVersionCode = 0L
-          appStateSettings.cachedUpdateVersionName = null
-          appStateSettings.cachedUpdateDownloadUrl = null
-          appStateSettings.cachedUpdateReleaseNotes = null
           _changes.tryEmit(Unit)
-          return@withContext CheckUpdateResult.UpToDate
+          CheckUpdateResult.Available(update)
         }
-
-        cachedDownloadUrl = newestDownloadUrl
-        cachedReleaseHtmlUrl = newestReleaseHtmlUrl
-        val update = AppUpdate(
-          versionName = newestVersionName,
-          versionCode = newestVersionCode,
-          releaseNotes = newestBody.ifBlank { null },
-          sizeBytes = newestSizeBytes,
-          publishedAt = newestPublishedAt,
-          channel = channel,
-        )
-        cachedUpdate = update
-        appStateSettings.cachedUpdateVersionCode = newestVersionCode
-        appStateSettings.cachedUpdateVersionName = newestVersionName
-        appStateSettings.cachedUpdateDownloadUrl = newestDownloadUrl
-        appStateSettings.cachedUpdateReleaseNotes = update.releaseNotes
-
-        if (force) {
-          appStateSettings.appUpdateDismissedVersionCode = 0L
-        }
-        _changes.tryEmit(Unit)
-        CheckUpdateResult.Available(update)
       }
     } catch (e: Exception) {
       bark(LogPriority.WARN, throwable = e) { "Failed to check for GitHub updates" }
@@ -682,23 +617,6 @@ class GitHubAppUpdateSource(
 
   companion object {
     private const val GITHUB_REPO = "Cobolt78/Campfire"
-    private const val RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=10"
     private val COOLDOWN_DURATION_MS = TimeUnit.HOURS.toMillis(1)
-
-    private fun parseVersionCode(raw: String): Long? {
-      val match = Regex("""(?:v)?(\d+)\.(\d+)\.(\d+)(?:[.-]rc(\d+))?""", RegexOption.IGNORE_CASE).find(raw)
-        ?: return null
-      val (major, minor, patch, rc) = match.destructured
-      val rcCode = rc.toIntOrNull() ?: 99
-      return major.toLong() * 1_000_000L +
-        minor.toLong() * 10_000L +
-        patch.toLong() * 100L +
-        rcCode.toLong()
-    }
-
-    private fun parseVersionName(raw: String): String {
-      val match = Regex("""(?:v)?(\d+\.\d+\.\d+(?:[.-]rc\d+)?)""", RegexOption.IGNORE_CASE).find(raw)
-      return match?.groupValues?.get(1) ?: ""
-    }
   }
 }

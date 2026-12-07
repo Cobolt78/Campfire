@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.1-rc4] - 2026-12-07
+
+### Fixed
+
+- [Android] Added GitHub ETag (`If-None-Match` / HTTP `304 Not Modified`) caching and automatic fallback to GitHub's `releases.atom` / `/releases/latest` and `expanded_assets` endpoints when `api.github.com` returns HTTP 403 or 429 rate-limit errors
+
 ## [1.3.1-rc3] - 2026-12-07
 
 ### Added

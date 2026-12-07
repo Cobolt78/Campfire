@@ -504,7 +504,7 @@ $env:ANDROID_HOME = "C:\Android\Sdk"
 | `features/home/ui/.../{HomeUi.kt,HomePresenter.kt}` | Hoisted `LazyListState` and retained Home feed state via `rememberRetained` to prevent bottom-shelf scroll jumps |
 | `features/author/impl/.../AuthorDetailStoreModule.kt` | Populated/read `authorBookJoin`, preserved `numBooks`, backfilled missing author names, and emitted flow errors |
 | `data/network/.../{HttpClientModule.kt,LibraryItemMinified.kt,Media.kt}` | Enabled `coerceInputValues = true` with safe defaults for lenient Audiobookshelf JSON decoding |
-| `app/android/.../updates/{GitHubAppUpdateSource.kt,PackageReplacedReceiver.kt}` | Android 12 installer reliability (`Installing` progress, timeout/error mapping, fallback installer, RC pre-release guard, update banner/notification) |
+| `app/android/.../updates/{GitHubAppUpdateSource.kt,GitHubReleaseClient.kt,PackageReplacedReceiver.kt}` | Android 12 installer reliability (`Installing` progress, timeout/error mapping, fallback installer, RC pre-release guard, update banner/notification) plus `ETag` `304` and HTTP `403`/`429` Atom/web fallback |
 | `features/sessions/ui/.../{BookmarksBottomSheet.kt,PlaybackPresenter.kt}` | Whole-second bookmark snap, tightened editor settle check, and inactive-player bookmark seek launch |
 | `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaItemBuilder.kt,MediaSessionCallback.kt,CoroutineSleepTimerManager.kt}` | Multi-chapter time-skip rollover, Android 12 lockscreen Play fix, sleep timer skip/end-of-chapter/state isolation, and dynamic MP3 index seeking |
 | `infra/whats-new/ui/.../{ChangelogUi.kt,ChangelogPresenter.kt,ChangelogUiState.kt}` | Expandable 4-item preview changelog sections with tap-to-expand headers and toggle rows |
@@ -3620,3 +3620,23 @@ Ports and adapts Milestones 3 and 4 onto upstream v1.3.0 while preserving v1.3.0
 * `features/series/{api,impl,ui}/.../{SeriesRepository.kt,StoreSeriesRepository.kt,StoreSeriesRepositoryContinueSeriesTest.kt,build.gradle.kts,detail/*,list/*}`
 * `features/author/ui/.../{build.gradle.kts,detail/AuthorDetailUiState.kt,detail/AuthorDetailPresenter.kt,detail/AuthorDetailUi.kt,detail/AuthorDetailPresenterTest.kt}`
 * `infra/audioplayer/impl/.../AndroidOfflineDownloadManager.kt`
+
+---
+
+## 116. GitHub Update Checker Rate-Limit Resilience (ETag + Web/Atom Fallback) (v1.3.1-rc4)
+
+### Summary
+Eliminates `Update check failed (HTTP 403)` errors caused by GitHub's unauthenticated `api.github.com` 60 requests/hour IP rate limit:
+
+1. **Conditional `ETag` (`If-None-Match` / `304 Not Modified`)**:
+   * `GitHubReleaseClient` caches the last `ETag` and release JSON payload in memory and sends `If-None-Match` on subsequent checks so unchanged `304 Not Modified` responses do not count against GitHub's REST API hourly quota.
+2. **Automatic HTTP `403` / `429` Web Fallback**:
+   * When `api.github.com` returns `403` or `429`, `GitHubReleaseClient` falls back to `github.com` web/Atom endpoints (`releases.atom` + `releases/expanded_assets/<tag>` for `-rc`/`-test` channels, or `/releases/latest` redirect + `releases/expanded_assets/<tag>` for stable builds), parsing release tags, plain-text release notes, timestamps, and flavor-matched APK URLs cleanly even during REST API rate limiting.
+3. **Unit Tests**:
+   * Added `GitHubReleaseClientTest` covering `ETag`/`304`, HTTP `403` RC Atom/expanded_assets fallback (FOSS & Standard), and HTTP `429` stable `/releases/latest` pre-release isolation.
+
+### Modified Files:
+* `gradle.properties` (`1.3.1-rc4` / `1030104`), `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
+* `app/android/build.gradle.kts`
+* `app/android/src/main/java/app/campfire/android/updates/{GitHubAppUpdateSource.kt,GitHubReleaseClient.kt}`
+* `app/android/src/test/java/app/campfire/android/updates/GitHubReleaseClientTest.kt`

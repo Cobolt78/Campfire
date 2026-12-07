@@ -265,7 +265,12 @@ dependencies {
   implementation(libs.androidx.fragment)
   implementation(libs.androidx.browser)
   implementation(libs.androidx.compose.ui)
+  implementation(libs.kotlinx.serialization.json)
   implementation(libs.okhttp.okhttp)
+
+  testImplementation(libs.junit)
+  testImplementation(libs.kotlin.test)
+  testImplementation(libs.assertk)
 
   implementation(libs.circuit.runtime)
   implementation(libs.circuit.foundation)

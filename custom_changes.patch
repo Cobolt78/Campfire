@@ -11,14 +11,20 @@ index 1e69a3a0b..52e51f41c 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 84398c9e4..f265a212f 100644
+index 84398c9e4..fab0cd59c 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -17,7 +17,778 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+@@ -17,7 +17,784 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ### Fixed
  
 -### Other Notes & Contributions
++## [1.3.1-rc4] - 2026-12-07
++
++### Fixed
++
++- [Android] Added GitHub ETag (`If-None-Match` / HTTP `304 Not Modified`) caching and automatic fallback to GitHub's `releases.atom` / `/releases/latest` and `expanded_assets` endpoints when `api.github.com` returns HTTP 403 or 429 rate-limit errors
++
 +## [1.3.1-rc3] - 2026-12-07
 +
 +### Added
@@ -796,10 +802,10 @@ index 84398c9e4..f265a212f 100644
  
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 000000000..ffbc197eb
+index 000000000..0328dc27a
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3622 @@
+@@ -0,0 +1,3642 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -1306,7 +1312,7 @@ index 000000000..ffbc197eb
 +| `features/home/ui/.../{HomeUi.kt,HomePresenter.kt}` | Hoisted `LazyListState` and retained Home feed state via `rememberRetained` to prevent bottom-shelf scroll jumps |
 +| `features/author/impl/.../AuthorDetailStoreModule.kt` | Populated/read `authorBookJoin`, preserved `numBooks`, backfilled missing author names, and emitted flow errors |
 +| `data/network/.../{HttpClientModule.kt,LibraryItemMinified.kt,Media.kt}` | Enabled `coerceInputValues = true` with safe defaults for lenient Audiobookshelf JSON decoding |
-+| `app/android/.../updates/{GitHubAppUpdateSource.kt,PackageReplacedReceiver.kt}` | Android 12 installer reliability (`Installing` progress, timeout/error mapping, fallback installer, RC pre-release guard, update banner/notification) |
++| `app/android/.../updates/{GitHubAppUpdateSource.kt,GitHubReleaseClient.kt,PackageReplacedReceiver.kt}` | Android 12 installer reliability (`Installing` progress, timeout/error mapping, fallback installer, RC pre-release guard, update banner/notification) plus `ETag` `304` and HTTP `403`/`429` Atom/web fallback |
 +| `features/sessions/ui/.../{BookmarksBottomSheet.kt,PlaybackPresenter.kt}` | Whole-second bookmark snap, tightened editor settle check, and inactive-player bookmark seek launch |
 +| `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaItemBuilder.kt,MediaSessionCallback.kt,CoroutineSleepTimerManager.kt}` | Multi-chapter time-skip rollover, Android 12 lockscreen Play fix, sleep timer skip/end-of-chapter/state isolation, and dynamic MP3 index seeking |
 +| `infra/whats-new/ui/.../{ChangelogUi.kt,ChangelogPresenter.kt,ChangelogUiState.kt}` | Expandable 4-item preview changelog sections with tap-to-expand headers and toggle rows |
@@ -4422,6 +4428,26 @@ index 000000000..ffbc197eb
 +* `features/series/{api,impl,ui}/.../{SeriesRepository.kt,StoreSeriesRepository.kt,StoreSeriesRepositoryContinueSeriesTest.kt,build.gradle.kts,detail/*,list/*}`
 +* `features/author/ui/.../{build.gradle.kts,detail/AuthorDetailUiState.kt,detail/AuthorDetailPresenter.kt,detail/AuthorDetailUi.kt,detail/AuthorDetailPresenterTest.kt}`
 +* `infra/audioplayer/impl/.../AndroidOfflineDownloadManager.kt`
++
++---
++
++## 116. GitHub Update Checker Rate-Limit Resilience (ETag + Web/Atom Fallback) (v1.3.1-rc4)
++
++### Summary
++Eliminates `Update check failed (HTTP 403)` errors caused by GitHub's unauthenticated `api.github.com` 60 requests/hour IP rate limit:
++
++1. **Conditional `ETag` (`If-None-Match` / `304 Not Modified`)**:
++   * `GitHubReleaseClient` caches the last `ETag` and release JSON payload in memory and sends `If-None-Match` on subsequent checks so unchanged `304 Not Modified` responses do not count against GitHub's REST API hourly quota.
++2. **Automatic HTTP `403` / `429` Web Fallback**:
++   * When `api.github.com` returns `403` or `429`, `GitHubReleaseClient` falls back to `github.com` web/Atom endpoints (`releases.atom` + `releases/expanded_assets/<tag>` for `-rc`/`-test` channels, or `/releases/latest` redirect + `releases/expanded_assets/<tag>` for stable builds), parsing release tags, plain-text release notes, timestamps, and flavor-matched APK URLs cleanly even during REST API rate limiting.
++3. **Unit Tests**:
++   * Added `GitHubReleaseClientTest` covering `ETag`/`304`, HTTP `403` RC Atom/expanded_assets fallback (FOSS & Standard), and HTTP `429` stable `/releases/latest` pre-release isolation.
++
++### Modified Files:
++* `gradle.properties` (`1.3.1-rc4` / `1030104`), `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
++* `app/android/build.gradle.kts`
++* `app/android/src/main/java/app/campfire/android/updates/{GitHubAppUpdateSource.kt,GitHubReleaseClient.kt}`
++* `app/android/src/test/java/app/campfire/android/updates/GitHubReleaseClientTest.kt`
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 000000000..387259bd6
@@ -4506,18 +4532,23 @@ index 29b3616dc..b1a745e59 100644
  # Don't obfuscate the MainActivity name since we use a string literal in our Widget
  # to launch it when the DI graph is not available
 diff --git a/app/android/build.gradle.kts b/app/android/build.gradle.kts
-index 857b0bb5d..c7c9b6bd9 100644
+index 857b0bb5d..a1f96b8e6 100644
 --- a/app/android/build.gradle.kts
 +++ b/app/android/build.gradle.kts
-@@ -265,6 +265,7 @@ dependencies {
+@@ -265,6 +265,12 @@ dependencies {
    implementation(libs.androidx.fragment)
    implementation(libs.androidx.browser)
    implementation(libs.androidx.compose.ui)
++  implementation(libs.kotlinx.serialization.json)
 +  implementation(libs.okhttp.okhttp)
++
++  testImplementation(libs.junit)
++  testImplementation(libs.kotlin.test)
++  testImplementation(libs.assertk)
  
    implementation(libs.circuit.runtime)
    implementation(libs.circuit.foundation)
-@@ -287,5 +288,5 @@ dependencies {
+@@ -287,5 +293,5 @@ dependencies {
    debugImplementation(libs.livewire.plugin.recomposition)
  
    debugImplementation(libs.androidx.lifecycle.process)
@@ -4798,10 +4829,10 @@ index 11359a55b..c861c8a03 100644
    fun provideActivityLocale(activity: Activity): Locale {
 diff --git a/app/android/src/main/java/app/campfire/android/updates/GitHubAppUpdateSource.kt b/app/android/src/main/java/app/campfire/android/updates/GitHubAppUpdateSource.kt
 new file mode 100644
-index 000000000..2e9a7dba9
+index 000000000..54a50db30
 --- /dev/null
 +++ b/app/android/src/main/java/app/campfire/android/updates/GitHubAppUpdateSource.kt
-@@ -0,0 +1,704 @@
+@@ -0,0 +1,622 @@
 +// Copyright 2026, Drew Heavner and the Campfire project contributors
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -4839,7 +4870,6 @@ index 000000000..2e9a7dba9
 +import java.util.concurrent.atomic.AtomicBoolean
 +import kotlin.time.Duration
 +import kotlin.time.Duration.Companion.hours
-+import kotlin.time.Instant
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.channels.BufferOverflow
 +import kotlinx.coroutines.flow.Flow
@@ -4849,10 +4879,8 @@ index 000000000..2e9a7dba9
 +import kotlinx.coroutines.flow.flowOn
 +import kotlinx.coroutines.withContext
 +import kotlinx.coroutines.withTimeoutOrNull
-+import okhttp3.CacheControl
 +import okhttp3.OkHttpClient
 +import okhttp3.Request
-+import org.json.JSONArray
 +
 +/**
 + * [AppUpdateSource] backed by GitHub Releases API for custom releases.
@@ -4875,6 +4903,10 @@ index 000000000..2e9a7dba9
 +      .followRedirects(true)
 +      .followSslRedirects(true)
 +      .build()
++  }
++
++  private val releaseClient by lazy {
++    GitHubReleaseClient(okHttpClient = okHttpClient)
 +  }
 +
 +  private val _changes = MutableSharedFlow<Unit>(
@@ -4971,135 +5003,69 @@ index 000000000..2e9a7dba9
 +    }
 +
 +    try {
-+      val request = Request.Builder()
-+        .url(RELEASES_API_URL)
-+        .header("Accept", "application/vnd.github+json")
-+        .header("User-Agent", applicationInfo.userAgent)
-+        .apply {
-+          if (force) {
-+            cacheControl(CacheControl.FORCE_NETWORK)
-+          }
-+        }
-+        .build()
++      val isFoss = applicationInfo.flavor == Flavor.Foss
++      val isPrereleaseBuild = applicationInfo.versionName.contains("-rc", ignoreCase = true) ||
++        applicationInfo.versionName.contains("-test", ignoreCase = true)
 +
-+      okHttpClient.newCall(request).execute().use { response ->
-+        if (!response.isSuccessful) {
-+          bark(LogPriority.WARN) { "GitHub Releases API returned HTTP ${response.code}" }
-+          return@withContext if (cached != null) {
++      val fetchResult = releaseClient.fetchBestCandidate(
++        repo = GITHUB_REPO,
++        currentVersionCode = applicationInfo.versionCode.toLong(),
++        userAgent = applicationInfo.userAgent,
++        isFoss = isFoss,
++        isPrereleaseBuild = isPrereleaseBuild,
++        force = force,
++      )
++
++      when (fetchResult) {
++        is FetchResult.HttpError -> {
++          if (cached != null) {
 +            if (force) {
 +              appStateSettings.appUpdateDismissedVersionCode = 0L
 +              _changes.tryEmit(Unit)
 +            }
 +            CheckUpdateResult.Available(cached)
 +          } else {
-+            CheckUpdateResult.Error("HTTP ${response.code}")
++            CheckUpdateResult.Error("HTTP ${fetchResult.code}")
 +          }
 +        }
 +
-+        val jsonString = response.body.string().trim()
-+        val releasesArray = JSONArray(jsonString)
-+        if (releasesArray.length() == 0) {
-+          return@withContext CheckUpdateResult.UpToDate
-+        }
-+
-+        var newestVersionCode: Long = 0L
-+        var newestVersionName: String = ""
-+        var newestDownloadUrl: String? = null
-+        var newestReleaseHtmlUrl: String? = null
-+        var newestSizeBytes: Long? = null
-+        var newestPublishedAt: Instant? = null
-+        var newestBody: String = ""
-+        val isFoss = applicationInfo.flavor == Flavor.Foss
-+        val isPrereleaseBuild = applicationInfo.versionName.contains("-rc", ignoreCase = true) ||
-+          applicationInfo.versionName.contains("-test", ignoreCase = true)
-+
-+        for (i in 0 until releasesArray.length()) {
-+          val releaseJson = releasesArray.getJSONObject(i)
-+          if (releaseJson.optBoolean("draft", false)) continue
-+          if (!isPrereleaseBuild && releaseJson.optBoolean("prerelease", false)) continue
-+
-+          val tagName = releaseJson.optString("tag_name", "")
-+          val releaseName = releaseJson.optString("name", "")
-+          val vCode = parseVersionCode(tagName) ?: parseVersionCode(releaseName) ?: continue
-+
-+          if (vCode <= applicationInfo.versionCode) continue
-+          if (vCode <= newestVersionCode) continue
-+
-+          val assetsArray = releaseJson.optJSONArray("assets") ?: continue
-+          var matchedUrl: String? = null
-+          var matchedSize: Long? = null
-+          for (j in 0 until assetsArray.length()) {
-+            val asset = assetsArray.getJSONObject(j)
-+            val assetName = asset.optString("name", "").lowercase()
-+            val downloadUrl = asset.optString("browser_download_url", "")
-+            val assetSize = asset.optLong("size", -1L).takeIf { it > 0L }
-+
-+            if (!assetName.endsWith(".apk")) continue
-+
-+            if (isFoss && assetName.contains("foss")) {
-+              matchedUrl = downloadUrl
-+              matchedSize = assetSize
-+              break
-+            } else if (!isFoss && (assetName.contains("standard") || !assetName.contains("foss"))) {
-+              matchedUrl = downloadUrl
-+              matchedSize = assetSize
-+              break
-+            }
++        is FetchResult.Success -> {
++          appStateSettings.lastAppUpdateCheckTimestamp = now
++          val candidate = fetchResult.candidate
++          if (candidate == null || candidate.versionCode <= applicationInfo.versionCode) {
++            cachedUpdate = null
++            cachedDownloadUrl = null
++            cachedReleaseHtmlUrl = null
++            appStateSettings.cachedUpdateVersionCode = 0L
++            appStateSettings.cachedUpdateVersionName = null
++            appStateSettings.cachedUpdateDownloadUrl = null
++            appStateSettings.cachedUpdateReleaseNotes = null
++            _changes.tryEmit(Unit)
++            return@withContext CheckUpdateResult.UpToDate
 +          }
 +
-+          if (matchedUrl != null) {
-+            val vName = parseVersionName(tagName).ifEmpty {
-+              parseVersionName(releaseName)
-+            }.ifEmpty {
-+              tagName.removePrefix("v")
-+            }
-+            newestVersionCode = vCode
-+            newestVersionName = vName
-+            newestDownloadUrl = matchedUrl
-+            newestReleaseHtmlUrl = releaseJson.optString("html_url", "").takeIf { it.isNotBlank() }
-+            newestSizeBytes = matchedSize
-+            newestPublishedAt = releaseJson.optString("published_at", "")
-+              .takeIf { it.isNotBlank() }
-+              ?.let { runCatching { Instant.parse(it) }.getOrNull() }
-+            newestBody = releaseJson.optString("body", "")
++          cachedDownloadUrl = candidate.downloadUrl
++          cachedReleaseHtmlUrl = candidate.htmlUrl
++          val update = AppUpdate(
++            versionName = candidate.versionName,
++            versionCode = candidate.versionCode,
++            releaseNotes = candidate.releaseNotes,
++            sizeBytes = candidate.sizeBytes,
++            publishedAt = candidate.publishedAt,
++            channel = channel,
++          )
++          cachedUpdate = update
++          appStateSettings.cachedUpdateVersionCode = candidate.versionCode
++          appStateSettings.cachedUpdateVersionName = candidate.versionName
++          appStateSettings.cachedUpdateDownloadUrl = candidate.downloadUrl
++          appStateSettings.cachedUpdateReleaseNotes = update.releaseNotes
++
++          if (force) {
++            appStateSettings.appUpdateDismissedVersionCode = 0L
 +          }
-+        }
-+
-+        appStateSettings.lastAppUpdateCheckTimestamp = now
-+
-+        if (newestVersionCode <= applicationInfo.versionCode || newestDownloadUrl == null) {
-+          cachedUpdate = null
-+          cachedDownloadUrl = null
-+          cachedReleaseHtmlUrl = null
-+          appStateSettings.cachedUpdateVersionCode = 0L
-+          appStateSettings.cachedUpdateVersionName = null
-+          appStateSettings.cachedUpdateDownloadUrl = null
-+          appStateSettings.cachedUpdateReleaseNotes = null
 +          _changes.tryEmit(Unit)
-+          return@withContext CheckUpdateResult.UpToDate
++          CheckUpdateResult.Available(update)
 +        }
-+
-+        cachedDownloadUrl = newestDownloadUrl
-+        cachedReleaseHtmlUrl = newestReleaseHtmlUrl
-+        val update = AppUpdate(
-+          versionName = newestVersionName,
-+          versionCode = newestVersionCode,
-+          releaseNotes = newestBody.ifBlank { null },
-+          sizeBytes = newestSizeBytes,
-+          publishedAt = newestPublishedAt,
-+          channel = channel,
-+        )
-+        cachedUpdate = update
-+        appStateSettings.cachedUpdateVersionCode = newestVersionCode
-+        appStateSettings.cachedUpdateVersionName = newestVersionName
-+        appStateSettings.cachedUpdateDownloadUrl = newestDownloadUrl
-+        appStateSettings.cachedUpdateReleaseNotes = update.releaseNotes
-+
-+        if (force) {
-+          appStateSettings.appUpdateDismissedVersionCode = 0L
-+        }
-+        _changes.tryEmit(Unit)
-+        CheckUpdateResult.Available(update)
 +      }
 +    } catch (e: Exception) {
 +      bark(LogPriority.WARN, throwable = e) { "Failed to check for GitHub updates" }
@@ -5486,24 +5452,7 @@ index 000000000..2e9a7dba9
 +
 +  companion object {
 +    private const val GITHUB_REPO = "Cobolt78/Campfire"
-+    private const val RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=10"
 +    private val COOLDOWN_DURATION_MS = TimeUnit.HOURS.toMillis(1)
-+
-+    private fun parseVersionCode(raw: String): Long? {
-+      val match = Regex("""(?:v)?(\d+)\.(\d+)\.(\d+)(?:[.-]rc(\d+))?""", RegexOption.IGNORE_CASE).find(raw)
-+        ?: return null
-+      val (major, minor, patch, rc) = match.destructured
-+      val rcCode = rc.toIntOrNull() ?: 99
-+      return major.toLong() * 1_000_000L +
-+        minor.toLong() * 10_000L +
-+        patch.toLong() * 100L +
-+        rcCode.toLong()
-+    }
-+
-+    private fun parseVersionName(raw: String): String {
-+      val match = Regex("""(?:v)?(\d+\.\d+\.\d+(?:[.-]rc\d+)?)""", RegexOption.IGNORE_CASE).find(raw)
-+      return match?.groupValues?.get(1) ?: ""
-+    }
 +  }
 +}
 diff --git a/app/android/src/main/java/app/campfire/android/updates/GitHubInstallReceiver.kt b/app/android/src/main/java/app/campfire/android/updates/GitHubInstallReceiver.kt
@@ -5598,6 +5547,542 @@ index 000000000..0f3a94269
 +    private fun completeSession(sessionId: Int, outcome: InstallSessionOutcome): Boolean {
 +      val deferred = pendingSessions.remove(sessionId) ?: return false
 +      return deferred.complete(outcome)
++    }
++  }
++}
+diff --git a/app/android/src/main/java/app/campfire/android/updates/GitHubReleaseClient.kt b/app/android/src/main/java/app/campfire/android/updates/GitHubReleaseClient.kt
+new file mode 100644
+index 000000000..ec9608366
+--- /dev/null
++++ b/app/android/src/main/java/app/campfire/android/updates/GitHubReleaseClient.kt
+@@ -0,0 +1,530 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.android.updates
++
++import app.campfire.core.logging.LogPriority
++import app.campfire.core.logging.bark
++import java.io.StringReader
++import javax.xml.parsers.DocumentBuilderFactory
++import kotlin.time.Instant
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.booleanOrNull
++import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.jsonArray
++import kotlinx.serialization.json.jsonObject
++import kotlinx.serialization.json.jsonPrimitive
++import kotlinx.serialization.json.longOrNull
++import okhttp3.CacheControl
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import org.w3c.dom.Element
++import org.w3c.dom.Node
++import org.xml.sax.InputSource
++
++internal data class ReleaseCandidate(
++  val versionCode: Long,
++  val versionName: String,
++  val downloadUrl: String,
++  val htmlUrl: String?,
++  val sizeBytes: Long?,
++  val publishedAt: Instant?,
++  val releaseNotes: String?,
++)
++
++internal data class ReleaseAsset(
++  val name: String,
++  val downloadUrl: String,
++  val sizeBytes: Long? = null,
++)
++
++internal data class AtomReleaseEntry(
++  val tagName: String,
++  val title: String,
++  val htmlUrl: String?,
++  val publishedAt: Instant?,
++  val releaseNotes: String?,
++)
++
++internal sealed interface FetchResult {
++  data class Success(val candidate: ReleaseCandidate?) : FetchResult
++  data class HttpError(val code: Int) : FetchResult
++}
++
++internal class GitHubReleaseClient(
++  private val okHttpClient: OkHttpClient,
++  private val apiBaseUrl: String = GITHUB_API_BASE_URL,
++  private val webBaseUrl: String = GITHUB_WEB_BASE_URL,
++) {
++
++  @Volatile
++  private var cachedReleasesEtag: String? = null
++
++  @Volatile
++  private var cachedReleasesJson: String? = null
++
++  fun fetchBestCandidate(
++    repo: String,
++    currentVersionCode: Long,
++    userAgent: String,
++    isFoss: Boolean,
++    isPrereleaseBuild: Boolean,
++    force: Boolean,
++  ): FetchResult {
++    val apiUrl = "${apiBaseUrl.trimEnd('/')}/repos/$repo/releases?per_page=10"
++    val previousJson = cachedReleasesJson
++    val previousEtag = cachedReleasesEtag
++
++    val request = Request.Builder()
++      .url(apiUrl)
++      .header("Accept", "application/vnd.github+json")
++      .header("User-Agent", userAgent)
++      .apply {
++        if (previousEtag != null && previousJson != null) {
++          header("If-None-Match", previousEtag)
++        }
++        if (force) {
++          cacheControl(CacheControl.FORCE_NETWORK)
++        }
++      }
++      .build()
++
++    return okHttpClient.newCall(request).execute().use { response ->
++      when {
++        response.code == 304 && previousJson != null -> {
++          val candidate = parseApiReleases(
++            jsonString = previousJson,
++            currentVersionCode = currentVersionCode,
++            isPrereleaseBuild = isPrereleaseBuild,
++            isFoss = isFoss,
++          )
++          FetchResult.Success(candidate)
++        }
++
++        response.isSuccessful -> {
++          val jsonString = response.body.string().trim()
++          cachedReleasesJson = jsonString
++          cachedReleasesEtag = response.header("ETag")
++          val candidate = parseApiReleases(
++            jsonString = jsonString,
++            currentVersionCode = currentVersionCode,
++            isPrereleaseBuild = isPrereleaseBuild,
++            isFoss = isFoss,
++          )
++          FetchResult.Success(candidate)
++        }
++
++        response.code == 403 || response.code == 429 -> {
++          bark(LogPriority.WARN) {
++            "GitHub Releases API returned HTTP ${response.code}; falling back to web release feed"
++          }
++          fetchCandidateFromWeb(
++            repo = repo,
++            currentVersionCode = currentVersionCode,
++            userAgent = userAgent,
++            isFoss = isFoss,
++            isPrereleaseBuild = isPrereleaseBuild,
++            force = force,
++          )
++        }
++
++        else -> {
++          bark(LogPriority.WARN) { "GitHub Releases API returned HTTP ${response.code}" }
++          FetchResult.HttpError(response.code)
++        }
++      }
++    }
++  }
++
++  private fun fetchCandidateFromWeb(
++    repo: String,
++    currentVersionCode: Long,
++    userAgent: String,
++    isFoss: Boolean,
++    isPrereleaseBuild: Boolean,
++    force: Boolean,
++  ): FetchResult {
++    val cleanWebBase = webBaseUrl.trimEnd('/')
++    if (!isPrereleaseBuild) {
++      val latestRequest = Request.Builder()
++        .url("$cleanWebBase/$repo/releases/latest")
++        .header("User-Agent", userAgent)
++        .apply {
++          if (force) {
++            cacheControl(CacheControl.FORCE_NETWORK)
++          }
++        }
++        .build()
++
++      var latestTag = ""
++      var latestHtmlUrl: String? = null
++      okHttpClient.newCall(latestRequest).execute().use { latestResponse ->
++        if (!latestResponse.isSuccessful) {
++          return FetchResult.HttpError(latestResponse.code)
++        }
++        val finalUrl = latestResponse.request.url
++        val segments = finalUrl.pathSegments
++        val tagIdx = segments.indexOf("tag")
++        if (tagIdx >= 0 && tagIdx + 1 < segments.size) {
++          latestTag = segments[tagIdx + 1].trim()
++          latestHtmlUrl = finalUrl.toString()
++        }
++      }
++
++      if (latestTag.isBlank() || isPrereleaseTag(latestTag)) {
++        return FetchResult.Success(null)
++      }
++
++      val vCode = parseVersionCode(latestTag) ?: return FetchResult.Success(null)
++      if (vCode <= currentVersionCode) {
++        return FetchResult.Success(null)
++      }
++
++      val assetsResult = fetchExpandedAssets(repo, latestTag, userAgent, force)
++        ?: return FetchResult.HttpError(502)
++      val matchedAsset = selectMatchingAsset(assetsResult, isFoss)
++        ?: return FetchResult.Success(null)
++
++      val atomEntry = runCatching { fetchAtomEntries(repo, userAgent, force) }
++        .getOrNull()
++        ?.firstOrNull { it.tagName == latestTag }
++
++      val vName = parseVersionName(latestTag).ifEmpty { latestTag.removePrefix("v") }
++      return FetchResult.Success(
++        ReleaseCandidate(
++          versionCode = vCode,
++          versionName = vName,
++          downloadUrl = matchedAsset.downloadUrl,
++          htmlUrl = atomEntry?.htmlUrl ?: latestHtmlUrl ?: "$cleanWebBase/$repo/releases/tag/$latestTag",
++          sizeBytes = matchedAsset.sizeBytes,
++          publishedAt = atomEntry?.publishedAt,
++          releaseNotes = atomEntry?.releaseNotes,
++        ),
++      )
++    }
++
++    val atomRequest = Request.Builder()
++      .url("$cleanWebBase/$repo/releases.atom")
++      .header("Accept", "application/atom+xml, application/xml")
++      .header("User-Agent", userAgent)
++      .apply {
++        if (force) {
++          cacheControl(CacheControl.FORCE_NETWORK)
++        }
++      }
++      .build()
++
++    val entries = okHttpClient.newCall(atomRequest).execute().use { atomResponse ->
++      if (!atomResponse.isSuccessful) {
++        return FetchResult.HttpError(atomResponse.code)
++      }
++      parseAtomEntries(atomResponse.body.string())
++    }
++
++    val rankedCandidates = entries.mapNotNull { entry ->
++      val vCode = parseVersionCode(entry.tagName) ?: parseVersionCode(entry.title) ?: return@mapNotNull null
++      if (vCode <= currentVersionCode) return@mapNotNull null
++      entry to vCode
++    }.sortedByDescending { it.second }
++
++    var sawAssetFetchFailure = false
++    for ((entry, vCode) in rankedCandidates) {
++      val assets = fetchExpandedAssets(repo, entry.tagName, userAgent, force)
++      if (assets == null) {
++        sawAssetFetchFailure = true
++        continue
++      }
++      val matchedAsset = selectMatchingAsset(assets, isFoss) ?: continue
++      val vName = parseVersionName(entry.tagName)
++        .ifEmpty { parseVersionName(entry.title) }
++        .ifEmpty { entry.tagName.removePrefix("v") }
++      return FetchResult.Success(
++        ReleaseCandidate(
++          versionCode = vCode,
++          versionName = vName,
++          downloadUrl = matchedAsset.downloadUrl,
++          htmlUrl = entry.htmlUrl ?: "$cleanWebBase/$repo/releases/tag/${entry.tagName}",
++          sizeBytes = matchedAsset.sizeBytes,
++          publishedAt = entry.publishedAt,
++          releaseNotes = entry.releaseNotes,
++        ),
++      )
++    }
++
++    return if (sawAssetFetchFailure) {
++      FetchResult.HttpError(502)
++    } else {
++      FetchResult.Success(null)
++    }
++  }
++
++  private fun fetchAtomEntries(
++    repo: String,
++    userAgent: String,
++    force: Boolean,
++  ): List<AtomReleaseEntry> {
++    val cleanWebBase = webBaseUrl.trimEnd('/')
++    val request = Request.Builder()
++      .url("$cleanWebBase/$repo/releases.atom")
++      .header("Accept", "application/atom+xml, application/xml")
++      .header("User-Agent", userAgent)
++      .apply {
++        if (force) {
++          cacheControl(CacheControl.FORCE_NETWORK)
++        }
++      }
++      .build()
++    return okHttpClient.newCall(request).execute().use { response ->
++      if (!response.isSuccessful) return emptyList()
++      parseAtomEntries(response.body.string())
++    }
++  }
++
++  private fun fetchExpandedAssets(
++    repo: String,
++    tagName: String,
++    userAgent: String,
++    force: Boolean,
++  ): List<ReleaseAsset>? {
++    val cleanWebBase = webBaseUrl.trimEnd('/')
++    val request = Request.Builder()
++      .url("$cleanWebBase/$repo/releases/expanded_assets/$tagName")
++      .header("User-Agent", userAgent)
++      .apply {
++        if (force) {
++          cacheControl(CacheControl.FORCE_NETWORK)
++        }
++      }
++      .build()
++    return okHttpClient.newCall(request).execute().use { response ->
++      if (!response.isSuccessful) return null
++      parseExpandedAssets(response.body.string(), cleanWebBase)
++    }
++  }
++
++  companion object {
++    const val GITHUB_API_BASE_URL = "https://api.github.com"
++    const val GITHUB_WEB_BASE_URL = "https://github.com"
++
++    private val VERSION_CODE_REGEX = Regex("""(?:v)?(\d+)\.(\d+)\.(\d+)(?:[.-]rc(\d+))?""", RegexOption.IGNORE_CASE)
++    private val VERSION_NAME_REGEX = Regex("""(?:v)?(\d+\.\d+\.\d+(?:[.-]rc\d+)?)""", RegexOption.IGNORE_CASE)
++    private val PRERELEASE_TAG_REGEX = Regex("""-(?:rc|test|alpha|beta)(?:\d+|$|\b)""", RegexOption.IGNORE_CASE)
++    private val EXPANDED_ASSET_HREF_REGEX = Regex(
++      """href="((?:https?://[^"]+)?/[^"]+/releases/download/[^"]+\.apk)"""",
++      RegexOption.IGNORE_CASE,
++    )
++
++    fun parseVersionCode(raw: String): Long? {
++      val match = VERSION_CODE_REGEX.find(raw) ?: return null
++      val (major, minor, patch, rc) = match.destructured
++      val rcCode = rc.toIntOrNull() ?: 99
++      return major.toLong() * 1_000_000L +
++        minor.toLong() * 10_000L +
++        patch.toLong() * 100L +
++        rcCode.toLong()
++    }
++
++    fun parseVersionName(raw: String): String {
++      val match = VERSION_NAME_REGEX.find(raw)
++      return match?.groupValues?.get(1) ?: ""
++    }
++
++    fun isPrereleaseTag(tagName: String): Boolean = PRERELEASE_TAG_REGEX.containsMatchIn(tagName)
++
++    fun selectMatchingAsset(assets: List<ReleaseAsset>, isFoss: Boolean): ReleaseAsset? {
++      for (asset in assets) {
++        val assetName = asset.name.lowercase()
++        if (!assetName.endsWith(".apk")) continue
++        if (isFoss && assetName.contains("foss")) {
++          return asset
++        } else if (!isFoss && (assetName.contains("standard") || !assetName.contains("foss"))) {
++          return asset
++        }
++      }
++      return null
++    }
++
++    fun parseApiReleases(
++      jsonString: String,
++      currentVersionCode: Long,
++      isPrereleaseBuild: Boolean,
++      isFoss: Boolean,
++    ): ReleaseCandidate? {
++      if (jsonString.isBlank()) return null
++      val releasesArray: JsonArray = runCatching { Json.parseToJsonElement(jsonString).jsonArray }
++        .getOrNull() ?: return null
++      if (releasesArray.isEmpty()) return null
++
++      var best: ReleaseCandidate? = null
++      for (element in releasesArray) {
++        val releaseJson = element as? JsonObject ?: continue
++        if (releaseJson["draft"]?.jsonPrimitive?.booleanOrNull == true) continue
++        if (!isPrereleaseBuild && releaseJson["prerelease"]?.jsonPrimitive?.booleanOrNull == true) continue
++
++        val tagName = releaseJson["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
++        val releaseName = releaseJson["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
++        val vCode = parseVersionCode(tagName) ?: parseVersionCode(releaseName) ?: continue
++
++        if (vCode <= currentVersionCode) continue
++        if (best != null && vCode <= best.versionCode) continue
++
++        val assetsArray = releaseJson["assets"] as? JsonArray ?: continue
++        val assets = assetsArray.mapNotNull { assetElem ->
++          val obj = assetElem as? JsonObject ?: return@mapNotNull null
++          val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
++          val downloadUrl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
++          if (name.isBlank() || downloadUrl.isBlank()) return@mapNotNull null
++          val size = obj["size"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
++          ReleaseAsset(name = name, downloadUrl = downloadUrl, sizeBytes = size)
++        }
++
++        val matched = selectMatchingAsset(assets, isFoss) ?: continue
++        val vName = parseVersionName(tagName)
++          .ifEmpty { parseVersionName(releaseName) }
++          .ifEmpty { tagName.removePrefix("v") }
++
++        best = ReleaseCandidate(
++          versionCode = vCode,
++          versionName = vName,
++          downloadUrl = matched.downloadUrl,
++          htmlUrl = releaseJson["html_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
++          sizeBytes = matched.sizeBytes,
++          publishedAt = releaseJson["published_at"]?.jsonPrimitive?.contentOrNull
++            ?.takeIf { it.isNotBlank() }
++            ?.let { runCatching { Instant.parse(it) }.getOrNull() },
++          releaseNotes = releaseJson["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
++        )
++      }
++      return best
++    }
++
++    fun parseExpandedAssets(html: String, webBaseUrl: String): List<ReleaseAsset> {
++      val cleanBase = webBaseUrl.trimEnd('/')
++      val seen = linkedSetOf<String>()
++      return buildList {
++        for (match in EXPANDED_ASSET_HREF_REGEX.findAll(html)) {
++          val rawHref = match.groupValues[1].trim()
++          val fullUrl = if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
++            rawHref
++          } else {
++            "$cleanBase$rawHref"
++          }
++          if (!seen.add(fullUrl)) continue
++          val name = fullUrl.substringAfterLast('/').substringBefore('?')
++          if (name.isNotBlank()) {
++            add(ReleaseAsset(name = name, downloadUrl = fullUrl))
++          }
++        }
++      }
++    }
++
++    fun parseAtomEntries(xml: String): List<AtomReleaseEntry> {
++      if (xml.isBlank()) return emptyList()
++      val doc = runCatching {
++        val factory = DocumentBuilderFactory.newInstance().apply {
++          isNamespaceAware = false
++          runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
++          runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
++          runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
++        }
++        factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
++      }.getOrNull() ?: return emptyList()
++
++      val entryNodes = doc.getElementsByTagName("entry")
++      return buildList {
++        for (i in 0 until entryNodes.length) {
++          val entry = entryNodes.item(i) as? Element ?: continue
++          val id = entry.firstChildText("id").orEmpty()
++          val title = entry.firstChildText("title").orEmpty()
++          val updated = entry.firstChildText("updated")
++          val content = entry.firstChildText("content")
++          val linkHref = entry.findAlternateLinkHref()
++
++          val tagName = when {
++            !linkHref.isNullOrBlank() && linkHref.contains("/releases/tag/") -> {
++              linkHref.substringAfterLast("/releases/tag/").substringBefore('?').substringBefore('#').trim()
++            }
++            id.contains('/') -> id.substringAfterLast('/').trim()
++            else -> ""
++          }
++          if (tagName.isBlank()) continue
++
++          add(
++            AtomReleaseEntry(
++              tagName = tagName,
++              title = title,
++              htmlUrl = linkHref,
++              publishedAt = updated?.let { runCatching { Instant.parse(it) }.getOrNull() },
++              releaseNotes = content?.let(::atomHtmlToPlainText)?.takeIf { it.isNotBlank() },
++            ),
++          )
++        }
++      }
++    }
++
++    fun atomHtmlToPlainText(html: String): String {
++      if (html.isBlank()) return ""
++      val withStructure = html
++        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
++        .replace(Regex("</?(?:p|div|ul|ol|h[1-6])[^>]*>", RegexOption.IGNORE_CASE), "\n")
++        .replace(Regex("<li[^>]*>", RegexOption.IGNORE_CASE), "\n• ")
++        .replace(Regex("</li>", RegexOption.IGNORE_CASE), "")
++        .replace(Regex("<[^>]+>"), "")
++      val decoded = decodeHtmlEntities(withStructure)
++      return decoded
++        .lines()
++        .map { it.trimEnd() }
++        .joinToString("\n")
++        .replace(Regex("\n{3,}"), "\n\n")
++        .trim()
++    }
++
++    private fun decodeHtmlEntities(text: String): String {
++      return text
++        .replace("&amp;", "&")
++        .replace("&lt;", "<")
++        .replace("&gt;", ">")
++        .replace("&quot;", "\"")
++        .replace("&#39;", "'")
++        .replace("&apos;", "'")
++        .replace("&nbsp;", " ")
++        .replace(Regex("&#x([0-9a-fA-F]+);")) { match ->
++          match.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: match.value
++        }
++        .replace(Regex("&#(\\d+);")) { match ->
++          match.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: match.value
++        }
++    }
++
++    private fun Element.firstChildText(tagName: String): String? {
++      for (i in 0 until childNodes.length) {
++        val node = childNodes.item(i)
++        if (node.nodeType == Node.ELEMENT_NODE && node.nodeName == tagName) {
++          return node.textContent?.trim()
++        }
++      }
++      return null
++    }
++
++    private fun Element.findAlternateLinkHref(): String? {
++      var fallbackHref: String? = null
++      for (i in 0 until childNodes.length) {
++        val node = childNodes.item(i)
++        if (node.nodeType == Node.ELEMENT_NODE && node.nodeName == "link") {
++          val elem = node as? Element ?: continue
++          val href = elem.getAttribute("href").takeIf { it.isNotBlank() } ?: continue
++          val rel = elem.getAttribute("rel")
++          if (rel.equals("alternate", ignoreCase = true) || rel.isBlank()) {
++            return href
++          }
++          if (fallbackHref == null) {
++            fallbackHref = href
++          }
++        }
++      }
++      return fallbackHref
 +    }
 +  }
 +}
@@ -5782,6 +6267,231 @@ index 9e21c752a..adea69335 100644
  class GooglePlayAppUpdateSource(
    private val application: Application,
    private val updateFlowLauncher: PlayUpdateFlowLauncher,
+diff --git a/app/android/src/test/java/app/campfire/android/updates/GitHubReleaseClientTest.kt b/app/android/src/test/java/app/campfire/android/updates/GitHubReleaseClientTest.kt
+new file mode 100644
+index 000000000..29a52a470
+--- /dev/null
++++ b/app/android/src/test/java/app/campfire/android/updates/GitHubReleaseClientTest.kt
+@@ -0,0 +1,219 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.android.updates
++
++import assertk.assertThat
++import assertk.assertions.contains
++import assertk.assertions.isEqualTo
++import assertk.assertions.isInstanceOf
++import assertk.assertions.isNotNull
++import assertk.assertions.isNull
++import com.sun.net.httpserver.HttpServer
++import java.net.InetSocketAddress
++import java.util.concurrent.atomic.AtomicInteger
++import java.util.concurrent.atomic.AtomicReference
++import kotlin.time.Instant
++import okhttp3.OkHttpClient
++import org.junit.After
++import org.junit.Before
++import org.junit.Test
++
++class GitHubReleaseClientTest {
++
++  private lateinit var server: HttpServer
++  private lateinit var baseUrl: String
++  private lateinit var client: GitHubReleaseClient
++
++  @Before
++  fun setUp() {
++    server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
++    server.start()
++    baseUrl = "http://127.0.0.1:${server.address.port}"
++    val okHttp = OkHttpClient.Builder()
++      .followRedirects(true)
++      .followSslRedirects(true)
++      .build()
++    client = GitHubReleaseClient(
++      okHttpClient = okHttp,
++      apiBaseUrl = baseUrl,
++      webBaseUrl = baseUrl,
++    )
++  }
++
++  @After
++  fun tearDown() {
++    server.stop(0)
++  }
++
++  @Test
++  fun etag304NotModified_reusesCachedReleaseWithoutError() {
++    val requestCount = AtomicInteger(0)
++    val lastIfNoneMatch = AtomicReference<String?>()
++
++    server.createContext("/repos/Cobolt78/Campfire/releases") { exchange ->
++      val call = requestCount.incrementAndGet()
++      lastIfNoneMatch.set(exchange.requestHeaders.getFirst("If-None-Match"))
++      if (call == 1) {
++        val body = """
++          [
++            {
++              "tag_name": "v1.3.1-rc4",
++              "name": "Campfire v1.3.1-rc4",
++              "draft": false,
++              "prerelease": true,
++              "html_url": "https://github.com/Cobolt78/Campfire/releases/tag/v1.3.1-rc4",
++              "published_at": "2026-12-07T02:00:00Z",
++              "body": "Changelog notes",
++              "assets": [
++                {
++                  "name": "campfire-standard-release.apk",
++                  "browser_download_url": "https://example.test/campfire-standard-release.apk",
++                  "size": 20152385
++                }
++              ]
++            }
++          ]
++        """.trimIndent().toByteArray()
++        exchange.responseHeaders.add("ETag", "\"etag-rc4\"")
++        exchange.sendResponseHeaders(200, body.size.toLong())
++        exchange.responseBody.use { it.write(body) }
++      } else {
++        exchange.sendResponseHeaders(304, -1)
++        exchange.close()
++      }
++    }
++
++    val first = client.fetchBestCandidate(
++      repo = "Cobolt78/Campfire",
++      currentVersionCode = 1030102L,
++      userAgent = "Campfire/1.3.1-rc2",
++      isFoss = false,
++      isPrereleaseBuild = true,
++      force = true,
++    )
++    assertThat(first).isInstanceOf<FetchResult.Success>()
++    assertThat((first as FetchResult.Success).candidate?.versionName).isEqualTo("1.3.1-rc4")
++
++    val second = client.fetchBestCandidate(
++      repo = "Cobolt78/Campfire",
++      currentVersionCode = 1030102L,
++      userAgent = "Campfire/1.3.1-rc2",
++      isFoss = false,
++      isPrereleaseBuild = true,
++      force = true,
++    )
++    assertThat(lastIfNoneMatch.get()).isEqualTo("\"etag-rc4\"")
++    assertThat(second).isInstanceOf<FetchResult.Success>()
++    val candidate = (second as FetchResult.Success).candidate
++    assertThat(candidate).isNotNull()
++    assertThat(candidate!!.versionCode).isEqualTo(1030104L)
++    assertThat(candidate.downloadUrl).isEqualTo("https://example.test/campfire-standard-release.apk")
++  }
++
++  @Test
++  fun http403RateLimit_fallsBackToAtomAndExpandedAssetsForRcBuilds() {
++    server.createContext("/repos/Cobolt78/Campfire/releases") { exchange ->
++      val body = """{"message":"API rate limit exceeded"}""".toByteArray()
++      exchange.sendResponseHeaders(403, body.size.toLong())
++      exchange.responseBody.use { it.write(body) }
++    }
++
++    server.createContext("/Cobolt78/Campfire/releases.atom") { exchange ->
++      val atom = """
++        <?xml version="1.0" encoding="UTF-8"?>
++        <feed xmlns="http://www.w3.org/2005/Atom">
++          <entry>
++            <id>tag:github.com,2008:Repository/1/v1.3.1-rc4</id>
++            <updated>2026-12-07T02:10:00Z</updated>
++            <link rel="alternate" type="text/html" href="$baseUrl/Cobolt78/Campfire/releases/tag/v1.3.1-rc4"/>
++            <title>Campfire v1.3.1-rc4</title>
++            <content type="html">&lt;h3&gt;Fixes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Added &amp;amp; verified fallback&lt;/li&gt;&lt;/ul&gt;</content>
++          </entry>
++          <entry>
++            <id>tag:github.com,2008:Repository/1/v1.3.1-rc3</id>
++            <updated>2026-12-07T01:32:56Z</updated>
++            <link rel="alternate" type="text/html" href="$baseUrl/Cobolt78/Campfire/releases/tag/v1.3.1-rc3"/>
++            <title>Campfire v1.3.1-rc3</title>
++            <content type="html">&lt;p&gt;Older&lt;/p&gt;</content>
++          </entry>
++        </feed>
++      """.trimIndent().toByteArray()
++      exchange.sendResponseHeaders(200, atom.size.toLong())
++      exchange.responseBody.use { it.write(atom) }
++    }
++
++    server.createContext("/Cobolt78/Campfire/releases/expanded_assets/v1.3.1-rc4") { exchange ->
++      val html = """
++        <ul>
++          <li><a href="/Cobolt78/Campfire/releases/download/v1.3.1-rc4/campfire-foss-release.apk">FOSS</a></li>
++          <li><a href="/Cobolt78/Campfire/releases/download/v1.3.1-rc4/campfire-standard-release.apk">Standard</a></li>
++          <li><a href="/Cobolt78/Campfire/releases/download/v1.3.1-rc4/custom_changes.patch">Patch</a></li>
++        </ul>
++      """.trimIndent().toByteArray()
++      exchange.sendResponseHeaders(200, html.size.toLong())
++      exchange.responseBody.use { it.write(html) }
++    }
++
++    val standardResult = client.fetchBestCandidate(
++      repo = "Cobolt78/Campfire",
++      currentVersionCode = 1030102L,
++      userAgent = "Campfire/1.3.1-rc2",
++      isFoss = false,
++      isPrereleaseBuild = true,
++      force = true,
++    )
++    assertThat(standardResult).isInstanceOf<FetchResult.Success>()
++    val standardCandidate = (standardResult as FetchResult.Success).candidate
++    assertThat(standardCandidate).isNotNull()
++    assertThat(standardCandidate!!.versionCode).isEqualTo(1030104L)
++    assertThat(standardCandidate.versionName).isEqualTo("1.3.1-rc4")
++    assertThat(standardCandidate.downloadUrl)
++      .isEqualTo("$baseUrl/Cobolt78/Campfire/releases/download/v1.3.1-rc4/campfire-standard-release.apk")
++    assertThat(standardCandidate.publishedAt).isEqualTo(Instant.parse("2026-12-07T02:10:00Z"))
++    assertThat(standardCandidate.releaseNotes.orEmpty()).contains("Added & verified fallback")
++
++    val fossResult = client.fetchBestCandidate(
++      repo = "Cobolt78/Campfire",
++      currentVersionCode = 1030102L,
++      userAgent = "Campfire/1.3.1-rc2",
++      isFoss = true,
++      isPrereleaseBuild = true,
++      force = true,
++    )
++    val fossCandidate = (fossResult as FetchResult.Success).candidate
++    assertThat(fossCandidate?.downloadUrl)
++      .isEqualTo("$baseUrl/Cobolt78/Campfire/releases/download/v1.3.1-rc4/campfire-foss-release.apk")
++  }
++
++  @Test
++  fun http429RateLimit_stableBuildUsesLatestRedirectAndIgnoresPrereleases() {
++    server.createContext("/repos/Cobolt78/Campfire/releases") { exchange ->
++      exchange.sendResponseHeaders(429, 0)
++      exchange.close()
++    }
++
++    server.createContext("/Cobolt78/Campfire/releases/latest") { exchange ->
++      exchange.responseHeaders.add("Location", "$baseUrl/Cobolt78/Campfire/releases/tag/v1.3.1-rc4")
++      exchange.sendResponseHeaders(302, -1)
++      exchange.close()
++    }
++
++    server.createContext("/Cobolt78/Campfire/releases/tag/v1.3.1-rc4") { exchange ->
++      val body = "<html>ok</html>".toByteArray()
++      exchange.sendResponseHeaders(200, body.size.toLong())
++      exchange.responseBody.use { it.write(body) }
++    }
++
++    val result = client.fetchBestCandidate(
++      repo = "Cobolt78/Campfire",
++      currentVersionCode = 1030099L,
++      userAgent = "Campfire/1.3.0",
++      isFoss = false,
++      isPrereleaseBuild = false,
++      force = true,
++    )
++    assertThat(result).isInstanceOf<FetchResult.Success>()
++    assertThat((result as FetchResult.Success).candidate).isNull()
++  }
++}
 diff --git a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt b/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
 index ba73d7327..94c8f0300 100644
 --- a/app/common/src/commonMain/kotlin/app/campfire/common/image/CoverSizingInterceptor.kt
@@ -32720,7 +33430,7 @@ index 143783214..c4b739a72 100644
    fun observeCurrentUser_isEmptyWhileTheAccountNeedsToSignInAgain() = testDb { db ->
      val signedIn = networkUser(download = true)
 diff --git a/gradle.properties b/gradle.properties
-index a538141cb..d53e63cad 100644
+index a538141cb..fd6114abb 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -32728,13 +33438,13 @@ index a538141cb..d53e63cad 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.3.0
-+campfire.version=1.3.1-rc3
++campfire.version=1.3.1-rc4
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1030099
-+campfire.versionCode=1030103
++campfire.versionCode=1030104
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in
