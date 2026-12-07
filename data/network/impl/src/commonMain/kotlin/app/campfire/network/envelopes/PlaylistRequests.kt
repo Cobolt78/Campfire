@@ -21,3 +21,8 @@ class UpdatePlaylistRequest(
   val description: String? = null,
   val items: List<PlaylistItem.Minified> = emptyList(),
 )
+
+@Serializable
+class BatchPlaylistItemsRequest(
+  val items: List<PlaylistItem.Minified>,
+)

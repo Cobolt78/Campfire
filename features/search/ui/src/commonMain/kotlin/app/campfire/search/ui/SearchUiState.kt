@@ -17,10 +17,24 @@ data class SearchUiState(
   val query: String,
   val searchResult: SearchResult,
   val offlineStates: Map<LibraryItemId, ItemDownloads>,
+  val canDownload: Boolean = false,
+  val seriesActionsTarget: Series? = null,
+  val seriesActionsBooks: List<LibraryItem>? = null,
+  val recentSearches: List<String> = emptyList(),
+  val matchingRecentSearches: List<String> = emptyList(),
+  val isSearchingRemote: Boolean = false,
   val eventSink: (SearchUiEvent) -> Unit,
 ) : CircuitUiState
 
 sealed interface SearchUiEvent : CircuitUiEvent {
+  data object OnSearchSubmitted : SearchUiEvent
+  data class OnRecentSearchClick(val query: String) : SearchUiEvent
+  data class OnDeleteRecentSearch(val query: String) : SearchUiEvent
+  data object OnClearRecentSearches : SearchUiEvent
+  data class DownloadItems(val items: List<LibraryItem>) : SearchUiEvent
+  data class DeleteDownloads(val items: List<LibraryItem>) : SearchUiEvent
+  data class SeriesLongClicked(val series: Series) : SearchUiEvent
+  data object DismissSeriesActions : SearchUiEvent
   data class OnBookClick(val book: LibraryItem) : SearchUiEvent
   data class OnNarratorClick(val narrator: BasicSearchResult) : SearchUiEvent
   data class OnAuthorClick(val author: Author) : SearchUiEvent

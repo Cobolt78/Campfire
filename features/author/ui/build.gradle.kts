@@ -11,6 +11,7 @@ kotlin {
       dependencies {
         implementation(projects.features.author.api)
         implementation(projects.features.filters.api)
+        implementation(projects.features.playlists.api)
         implementation(projects.features.user.api)
         implementation(projects.infra.offline.api)
         implementation(projects.ui.appbar)
@@ -26,6 +27,7 @@ kotlin {
       dependencies {
         implementation(projects.common.test)
         implementation(projects.data.analytics.test)
+        implementation(projects.features.user.test)
         implementation(projects.infra.offline.test)
         implementation(libs.bundles.test.common)
         implementation(libs.bundles.test.ui)

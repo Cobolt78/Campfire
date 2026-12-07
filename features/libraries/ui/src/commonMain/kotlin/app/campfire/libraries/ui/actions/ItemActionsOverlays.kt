@@ -69,6 +69,7 @@ import app.campfire.common.compose.icons.rounded.PlaylistAdd
 import app.campfire.common.compose.icons.rounded.PlaylistAddCheck
 import app.campfire.common.compose.icons.rounded.QueuePlayNext
 import app.campfire.common.compose.icons.rounded.Replay
+import app.campfire.common.compose.icons.rounded.SelectAll
 import app.campfire.common.compose.icons.rounded.StopCircle
 import app.campfire.common.compose.permission.PermissionState
 import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
@@ -126,6 +127,7 @@ import org.jetbrains.compose.resources.stringResource
 /** What was picked from an item's actions, or none when they were put away. */
 internal sealed interface ActionChoice {
   data object Dismissed : ActionChoice
+  data object SelectMultiple : ActionChoice
   data class Picked(val action: ItemAction) : ActionChoice
   data class Quick(val action: QuickAction) : ActionChoice
 }
@@ -138,6 +140,7 @@ internal suspend fun OverlayHost.showItemActionsSheet(
   item: LibraryItem,
   quickActions: @Composable (LibraryItem) -> List<QuickAction>,
   actions: List<ItemAction>,
+  hasSelectMultiple: Boolean = false,
 ): ActionChoice = show(
   AdaptiveSheetOverlay<LibraryItem, ActionChoice>(
     model = item,
@@ -154,6 +157,11 @@ internal suspend fun OverlayHost.showItemActionsSheet(
       actions = actions,
       onQuickAction = { navigator.finish(ActionChoice.Quick(it)) },
       onAction = { navigator.finish(ActionChoice.Picked(it)) },
+      onSelectMultiple = if (hasSelectMultiple) {
+        { navigator.finish(ActionChoice.SelectMultiple) }
+      } else {
+        null
+      },
     )
   },
 )
@@ -167,7 +175,8 @@ internal suspend fun OverlayHost.showItemActionsMenu(
   quickActions: @Composable (LibraryItem) -> List<QuickAction>,
   actions: List<ItemAction>,
   pointer: Offset,
-): ActionChoice = show(ItemActionsMenuOverlay(item, quickActions, actions, pointer))
+  hasSelectMultiple: Boolean = false,
+): ActionChoice = show(ItemActionsMenuOverlay(item, quickActions, actions, pointer, hasSelectMultiple))
 
 /**
  * Asks how to delete the item titled [itemTitle], starting with deleting its files chosen if
@@ -239,6 +248,7 @@ internal fun ItemActionsSheet(
   onQuickAction: (QuickAction) -> Unit,
   onAction: (ItemAction) -> Unit,
   modifier: Modifier = Modifier,
+  onSelectMultiple: (() -> Unit)? = null,
 ) {
   val isSideSheet = LocalSheetPresentation.current == SheetPresentation.Side
   Column(
@@ -263,8 +273,27 @@ internal fun ItemActionsSheet(
       )
     }
 
-    if (actions.isNotEmpty()) {
+    if (onSelectMultiple != null) {
       if (quickActions.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = 8.dp))
+      ListItem(
+        headlineContent = { Text("Select multiple") },
+        leadingContent = {
+          Icon(
+            imageVector = CampfireIcons.Rounded.SelectAll,
+            contentDescription = null,
+          )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier
+          .clickable(role = Role.Button, onClick = onSelectMultiple)
+          .testTag("action_select_multiple"),
+      )
+    }
+
+    if (actions.isNotEmpty()) {
+      if (quickActions.isNotEmpty() || onSelectMultiple != null) {
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+      }
       actions.forEachIndexed { index, action ->
         // Deleting stands apart from the rest
         if (action == ItemAction.Delete && index > 0) HorizontalDivider()
@@ -500,6 +529,7 @@ private class ItemActionsMenuOverlay(
   private val quickActions: @Composable (LibraryItem) -> List<QuickAction>,
   private val actions: List<ItemAction>,
   private val pointer: Offset,
+  private val hasSelectMultiple: Boolean = false,
 ) : Overlay<ActionChoice> {
 
   @Composable
@@ -519,7 +549,7 @@ private class ItemActionsMenuOverlay(
             actions = actions,
             onAction = { navigator.finish(ActionChoice.Picked(it)) },
             onDismissRequest = { navigator.finish(ActionChoice.Dismissed) },
-            leading = if (quick.isEmpty()) {
+            leading = if (quick.isEmpty() && !hasSelectMultiple) {
               null
             } else {
               {
@@ -529,6 +559,14 @@ private class ItemActionsMenuOverlay(
                     leadingIcon = { Icon(action.icon, contentDescription = null) },
                     onClick = { navigator.finish(ActionChoice.Quick(action)) },
                     modifier = Modifier.testTag(action.testTag),
+                  )
+                }
+                if (hasSelectMultiple) {
+                  DropdownMenuItem(
+                    text = { Text("Select multiple") },
+                    leadingIcon = { Icon(CampfireIcons.Rounded.SelectAll, contentDescription = null) },
+                    onClick = { navigator.finish(ActionChoice.SelectMultiple) },
+                    modifier = Modifier.testTag("action_select_multiple"),
                   )
                 }
               }

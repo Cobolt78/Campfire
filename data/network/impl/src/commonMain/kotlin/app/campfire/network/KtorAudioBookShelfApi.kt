@@ -13,6 +13,7 @@ import app.campfire.network.envelopes.AddBookToCollectionRequest
 import app.campfire.network.envelopes.AllLibrariesResponse
 import app.campfire.network.envelopes.AuthorResponse
 import app.campfire.network.envelopes.BatchBooksRequest
+import app.campfire.network.envelopes.BatchPlaylistItemsRequest
 import app.campfire.network.envelopes.CollectionsResponse
 import app.campfire.network.envelopes.CreateBookmarkRequest
 import app.campfire.network.envelopes.CreatePodcastMedia
@@ -699,6 +700,18 @@ class KtorAudioBookShelfApi(
       hydratedClientRequest("/api/playlists/$playlistId/item") {
         method = HttpMethod.Post
         setBody(item)
+      }
+    }
+  }
+
+  override suspend fun batchAddToPlaylist(
+    playlistId: String,
+    items: List<PlaylistItem.Minified>,
+  ): Result<PlaylistExpanded> {
+    return trySendRequest {
+      hydratedClientRequest("/api/playlists/$playlistId/batch/add") {
+        method = HttpMethod.Post
+        setBody(BatchPlaylistItemsRequest(items))
       }
     }
   }

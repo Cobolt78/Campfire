@@ -14,10 +14,13 @@ import com.slack.circuit.runtime.CircuitUiState
 data class AuthorDetailUiState(
   val authorContentState: LoadState<out Author>,
   val offlineStates: Map<LibraryItemId, ItemDownloads>,
+  val canDownload: Boolean = false,
   val eventSink: (AuthorDetailUiEvent) -> Unit,
 ) : CircuitUiState
 
 sealed interface AuthorDetailUiEvent : CircuitUiEvent {
   data object Back : AuthorDetailUiEvent
   data class LibraryItemClick(val libraryItem: LibraryItem) : AuthorDetailUiEvent
+  data class DownloadItems(val items: List<LibraryItem>) : AuthorDetailUiEvent
+  data class DeleteDownloads(val items: List<LibraryItem>) : AuthorDetailUiEvent
 }

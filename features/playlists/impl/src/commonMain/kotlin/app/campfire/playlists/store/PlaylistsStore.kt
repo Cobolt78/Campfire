@@ -123,6 +123,12 @@ object PlaylistsStore : Cork {
         val item: Playlist.Item.Minified,
       ) : Mutation("add")
 
+      data class BatchAdd(
+        override val userId: UserId,
+        val playlistId: PlaylistId,
+        val items: List<Playlist.Item.Minified>,
+      ) : Mutation("batch_add")
+
       data class Remove(
         override val userId: UserId,
         val playlistId: PlaylistId,

@@ -38,4 +38,5 @@ sealed interface SeriesDetailUiEvent : CircuitUiEvent {
   data object MarkSeriesFinished : SeriesDetailUiEvent
   data object MarkSeriesNotFinished : SeriesDetailUiEvent
   data class DownloadSeries(val items: List<LibraryItem>) : SeriesDetailUiEvent
+  data class DeleteDownloads(val items: List<LibraryItem>) : SeriesDetailUiEvent
 }

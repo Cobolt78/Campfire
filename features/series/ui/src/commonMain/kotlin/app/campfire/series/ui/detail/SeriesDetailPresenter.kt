@@ -178,8 +178,21 @@ class SeriesDetailPresenter(
         }
         is SeriesDetailUiEvent.DownloadSeries -> {
           if (!currentUser.canDownload || event.items.isEmpty()) return@SeriesDetailUiState
-          analytics.send(ActionEvent("series", "download"))
-          downloads.download(event.items.map { DownloadContent.Audiobook(it.id) })
+          val contents = event.items
+            .filterNot { it.isEbookOnly }
+            .map { DownloadContent.Audiobook(it.id) }
+          if (contents.isNotEmpty()) {
+            analytics.send(ActionEvent("series", "download"))
+            downloads.download(contents)
+          }
+        }
+        is SeriesDetailUiEvent.DeleteDownloads -> {
+          if (event.items.isEmpty()) return@SeriesDetailUiState
+          analytics.send(ActionEvent("series", "delete_download"))
+          val targetIds = event.items.map { it.id }
+          userScopeHolder.get().launch {
+            targetIds.forEach { downloads.deleteAll(it) }
+          }
         }
       }
     }

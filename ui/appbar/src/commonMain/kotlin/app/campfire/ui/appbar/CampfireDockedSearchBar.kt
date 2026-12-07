@@ -28,9 +28,11 @@ import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.campfire.common.compose.LocalWindowChromeInsets
@@ -55,14 +57,17 @@ internal fun CampfireDockedSearchBar(
   scrollBehavior: SearchBarScrollBehavior? = null,
 ) {
   val textFieldState = rememberTextFieldState()
+  var submitTrigger by remember { mutableIntStateOf(0) }
 
   CampfireDockedSearchBar(
     textFieldState = textFieldState,
+    onSubmit = { submitTrigger++ },
     scrollBehavior = scrollBehavior,
     modifier = modifier,
   ) {
     searchComponent.ResultContent(
       textFieldState = textFieldState,
+      submitTrigger = submitTrigger,
     )
   }
 }
@@ -70,6 +75,7 @@ internal fun CampfireDockedSearchBar(
 @Composable
 private fun CampfireDockedSearchBar(
   textFieldState: TextFieldState,
+  onSubmit: () -> Unit,
   modifier: Modifier = Modifier,
   scrollBehavior: SearchBarScrollBehavior? = null,
   resultContent: @Composable () -> Unit,
@@ -92,8 +98,8 @@ private fun CampfireDockedSearchBar(
     SearchBarDefaults.InputField(
       searchBarState = searchBarState,
       textFieldState = textFieldState,
-      onSearch = { query ->
-        // Do nothing
+      onSearch = {
+        onSubmit()
       },
       leadingIcon = {
         Icon(CampfireIcons.Rounded.Search, contentDescription = null)

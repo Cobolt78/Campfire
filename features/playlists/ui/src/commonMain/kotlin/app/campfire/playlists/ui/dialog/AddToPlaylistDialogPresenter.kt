@@ -11,9 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import app.campfire.core.coroutines.LoadState
-import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.Playlist
-import app.campfire.core.model.PodcastEpisode
 import app.campfire.playlists.api.PlaylistsRepository
 import app.campfire.playlists.api.dialog.PlaylistDialogResult
 import com.slack.circuit.runtime.presenter.Presenter
@@ -29,16 +27,14 @@ typealias OnDismissListener = (PlaylistDialogResult) -> Unit
 @AssistedFactory
 fun interface AddToPlaylistDialogPresenterFactory {
   operator fun invoke(
-    libraryItemId: LibraryItemId,
-    episode: PodcastEpisode?,
+    items: List<Playlist.Item.Minified>,
     onDismiss: OnDismissListener,
   ): AddToPlaylistDialogPresenter
 }
 
 @AssistedInject
 class AddToPlaylistDialogPresenter(
-  @Assisted private val libraryItemId: LibraryItemId,
-  @Assisted private val episode: PodcastEpisode?,
+  @Assisted private val items: List<Playlist.Item.Minified>,
   @Assisted private val onDismiss: OnDismissListener,
   private val playlistsRepository: PlaylistsRepository,
 ) : Presenter<AddToPlaylistViewState> {
@@ -63,16 +59,24 @@ class AddToPlaylistDialogPresenter(
       eventSink = { event ->
         when (event) {
           is AddToPlaylistViewEvent.PlaylistClicked -> {
+            if (items.isEmpty()) {
+              onDismiss(PlaylistDialogResult.None)
+              return@AddToPlaylistViewState
+            }
             loadingState = AddLoadingState.Playlist(event.playlist.id)
             scope.launch {
-              playlistsRepository.addToPlaylist(
-                playlistId = event.playlist.id,
-                item = Playlist.Item.Minified(
-                  index = -1,
-                  libraryItemId = libraryItemId,
-                  episodeId = episode?.id,
-                ),
-              ).onSuccess {
+              val result = if (items.size > 1) {
+                playlistsRepository.batchAddToPlaylist(
+                  playlistId = event.playlist.id,
+                  items = items,
+                )
+              } else {
+                playlistsRepository.addToPlaylist(
+                  playlistId = event.playlist.id,
+                  item = items.first(),
+                )
+              }
+              result.onSuccess {
                 onDismiss(
                   PlaylistDialogResult.Existing(
                     playlistId = event.playlist.id,
@@ -87,15 +91,9 @@ class AddToPlaylistDialogPresenter(
           is AddToPlaylistViewEvent.CreatePlaylist -> {
             loadingState = AddLoadingState.New
             scope.launch {
-              val newPlaylistId = playlistsRepository.createPlaylist(
+              playlistsRepository.createPlaylist(
                 name = event.playlistName,
-                items = listOf(
-                  Playlist.Item.Minified(
-                    index = -1,
-                    libraryItemId = libraryItemId,
-                    episodeId = episode?.id,
-                  ),
-                ),
+                items = items,
               ).onSuccess { newPlaylistId ->
                 onDismiss(PlaylistDialogResult.New(newPlaylistId))
               }.onFailure {

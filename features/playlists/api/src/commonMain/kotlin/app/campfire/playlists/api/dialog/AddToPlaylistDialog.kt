@@ -6,6 +6,7 @@ package app.campfire.playlists.api.dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.Playlist
 import app.campfire.core.model.PlaylistId
 import app.campfire.core.model.PodcastEpisode
 
@@ -28,6 +29,14 @@ interface AddToPlaylistDialog {
     episode: PodcastEpisode?,
   )
 
+  @Composable
+  fun Content(
+    items: List<Playlist.Item.Minified>,
+    itemTitle: String,
+    onDismiss: (PlaylistDialogResult) -> Unit,
+    modifier: Modifier,
+  )
+
   companion object NoOp : AddToPlaylistDialog {
     @Composable
     override fun Content(
@@ -36,6 +45,15 @@ interface AddToPlaylistDialog {
       onDismiss: (PlaylistDialogResult) -> Unit,
       modifier: Modifier,
       episode: PodcastEpisode?,
+    ) {
+    }
+
+    @Composable
+    override fun Content(
+      items: List<Playlist.Item.Minified>,
+      itemTitle: String,
+      onDismiss: (PlaylistDialogResult) -> Unit,
+      modifier: Modifier,
     ) {
     }
   }

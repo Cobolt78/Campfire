@@ -117,6 +117,18 @@ class PlaylistsBookKeeperFactory(
           )
       }
 
+      is Operation.Mutation.BatchAdd -> {
+        db.playlistsBookkeepingQueries
+          .insertFailedSync(
+            PlaylistsBookkeeping(
+              userId = mutation.userId,
+              playlistId = mutation.playlistId,
+              operation = mutation.key,
+              timestamp = time,
+            ),
+          )
+      }
+
       is Operation.Mutation.Remove -> {
         db.playlistsBookkeepingQueries
           .insertFailedSync(

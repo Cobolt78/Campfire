@@ -267,6 +267,7 @@ class StoreSeriesRepositoryContinueSeriesTest {
         metadata_series_sequence = 1.0,
         libraryItemId = itemId,
         metadata_series = listOf(SeriesSequence(seriesId, seriesName, 1.0)),
+        metadata_narrators = null,
       ),
     )
   }

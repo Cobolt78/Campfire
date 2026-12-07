@@ -34,7 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.campfire.common.compose.extensions.thenIfNotNull
@@ -90,6 +92,7 @@ fun ItemCollectionGridCard(
   items: List<LibraryItem>,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  onLongClick: (() -> Unit)? = null,
   subtitle: String? = null,
   sharedTransitionKey: String = name,
   coverStyle: CollectionCoverStyle = CollectionCoverStyle.Mosaic,
@@ -101,6 +104,7 @@ fun ItemCollectionGridCard(
   ),
 ) = SharedElementTransitionScope {
   val animationScope = findAnimatedScope(SharedElementTransitionScope.AnimatedScope.Navigation)
+  val hapticFeedback = LocalHapticFeedback.current
 
   ElevatedContentCard(
     modifier = modifier
@@ -116,6 +120,12 @@ fun ItemCollectionGridCard(
         )
       },
     onClick = onClick,
+    onLongClick = onLongClick?.let { callback ->
+      {
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+        callback()
+      }
+    },
     colors = colors,
     shape = shape,
   ) {

@@ -5,6 +5,7 @@ package app.campfire.common.compose.widgets
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
@@ -58,6 +59,7 @@ fun FilterBar(
   onDisplayStateClick: (() -> Unit)? = null,
   isFiltered: Boolean = false,
   onFilterClick: (() -> Unit)? = null,
+  trailingActions: @Composable RowScope.() -> Unit = {},
 ) {
   CompositionLocalProvider(
     LocalContentColor provides MaterialTheme.colorScheme.onSurface,
@@ -125,6 +127,8 @@ fun FilterBar(
           }
         }
       }
+
+      trailingActions()
     }
   }
 }

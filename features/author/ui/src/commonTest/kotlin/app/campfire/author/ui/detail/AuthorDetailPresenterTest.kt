@@ -19,6 +19,7 @@ import app.campfire.offline.Download
 import app.campfire.offline.DownloadContent
 import app.campfire.offline.ItemDownloads
 import app.campfire.offline.test.FakeDownloads
+import app.campfire.user.test.FakeUserRepository
 import app.cash.turbine.ReceiveTurbine
 import assertk.assertThat
 import assertk.assertions.isEqualTo
@@ -42,6 +43,7 @@ class AuthorDetailPresenterTest {
     navigator = navigator,
     authorRepository = FakeAuthorRepository(author),
     downloads = downloads,
+    userRepository = FakeUserRepository(),
     analytics = FakeAnalytics(),
   )
 

@@ -32,6 +32,7 @@ class PlaylistsUpdaterFactory(
           is Operation.Mutation.Create -> handleCreate(operation)
           is Operation.Mutation.Update -> handleUpdate(operation)
           is Operation.Mutation.Add -> handleAdd(operation)
+          is Operation.Mutation.BatchAdd -> handleBatchAdd(operation)
           is Operation.Mutation.Remove -> handleRemove(operation)
           is Operation.Mutation.Delete -> handleDelete(operation)
           is Operation.Mutation.FromCollection -> handleFromCollection(operation)
@@ -133,6 +134,25 @@ class PlaylistsUpdaterFactory(
     } else {
       result.exceptionOrNull()?.let { UpdaterResult.Error.Exception(it) }
         ?: UpdaterResult.Error.Message("Unable to add the item to the playlist")
+    }
+  }
+
+  private suspend fun handleBatchAdd(mutation: Operation.Mutation.BatchAdd): UpdaterResult {
+    val result = api.batchAddToPlaylist(
+      playlistId = mutation.playlistId,
+      items = mutation.items.map { item ->
+        PlaylistItem.Minified(
+          libraryItemId = item.libraryItemId,
+          episodeId = item.episodeId,
+        )
+      },
+    )
+
+    return if (result.isSuccess) {
+      UpdaterResult.Success.Typed(result.getOrThrow())
+    } else {
+      result.exceptionOrNull()?.let { UpdaterResult.Error.Exception(it) }
+        ?: UpdaterResult.Error.Message("Unable to add items to the playlist")
     }
   }
 

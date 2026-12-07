@@ -3,7 +3,12 @@
 
 package app.campfire.series.ui.detail
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,11 +25,17 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,13 +43,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import app.campfire.common.compose.back.OverlayPriorityBackHandler
 import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.rounded.Download
+import app.campfire.common.compose.icons.rounded.SelectAll
 import app.campfire.common.compose.permission.PermissionState
 import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
+import app.campfire.common.compose.widgets.BatchSelectionTopAppBar
 import app.campfire.common.compose.widgets.IconButtonTooltip
+import app.campfire.common.compose.widgets.LocalBatchSelectStarter
+import app.campfire.core.model.Playlist
+import app.campfire.playlists.api.dialog.AddToPlaylistDialog
 import app.campfire.series.ui.detail.composables.ConfirmDownloadSeriesDialog
 import campfire.features.series.ui.generated.resources.action_download_series
 import app.campfire.common.compose.CampfireWindowInsets
@@ -79,6 +94,7 @@ import org.jetbrains.compose.resources.stringResource
 fun SeriesDetail(
   screen: SeriesDetailScreen,
   state: SeriesDetailUiState,
+  addToPlaylistDialog: AddToPlaylistDialog,
   modifier: Modifier = Modifier,
 ) = SharedElementTransitionScope {
   // Capture only what callbacks read: a lambda capturing the whole state is rebuilt on every state
@@ -89,6 +105,30 @@ fun SeriesDetail(
   val scrollBehavior = adaptiveEnterAlwaysScrollBehavior()
   var confirmProgressAction by remember { mutableStateOf<SeriesProgressAction?>(null) }
   val seriesItems = state.seriesContentState.dataOrNull.orEmpty()
+
+  val selectedIds = remember { mutableStateListOf<LibraryItemId>() }
+  val isSelecting = selectedIds.isNotEmpty()
+  var showPlaylistDialog by remember { mutableStateOf(false) }
+  var showDeleteConfirmation by remember { mutableStateOf(false) }
+
+  OverlayPriorityBackHandler(enabled = isSelecting) {
+    selectedIds.clear()
+  }
+
+  val selectedItems = remember(seriesItems, selectedIds.toList()) {
+    val idSet = selectedIds.toHashSet()
+    seriesItems.filter { it.id in idSet }
+  }
+  val hasUndownloadedSelected = remember(selectedItems, offlineStates) {
+    selectedItems.any { item ->
+      !item.isEbookOnly && offlineStates[item.id]?.audiobook?.let { it.isAvailable || it.isInProgress } != true
+    }
+  }
+  val hasDownloadedSelected = remember(selectedItems, offlineStates) {
+    selectedItems.any { item ->
+      offlineStates[item.id]?.audiobook?.let { it.isAvailable || it.isInProgress } == true
+    }
+  }
 
   val unlistenedDownloadable = remember(seriesItems, state.offlineStates) {
     seriesItems.filter { item ->
@@ -119,39 +159,106 @@ fun SeriesDetail(
 
   Scaffold(
     topBar = {
-      CampfireTopAppBar(
-        title = { Text(screen.seriesName) },
-        scrollBehavior = scrollBehavior,
-        windowInsets = WindowInsets(),
-        contentPadding = WindowInsets.statusBars
-          .asPaddingValues(),
-        navigationIcon = {
-          NavigationBackButton(onClick = { eventSink(SeriesDetailUiEvent.Back) })
+      AnimatedContent(
+        targetState = isSelecting,
+        transitionSpec = {
+          if (targetState) {
+            slideIntoContainer(
+              towards = AnimatedContentTransitionScope.SlideDirection.Down,
+            ) togetherWith fadeOut(targetAlpha = 0.5f)
+          } else {
+            fadeIn(initialAlpha = 0.5f) togetherWith
+              slideOutOfContainer(
+                towards = AnimatedContentTransitionScope.SlideDirection.Up,
+              )
+          }
         },
-        actions = {
-          if (state.canDownload && seriesItems.isNotEmpty()) {
-            val downloadLabel = stringResource(Res.string.action_download_series)
-            IconButtonTooltip(text = downloadLabel) {
-              IconButton(onClick = { showDownloadDialog = true }) {
-                Icon(
-                  CampfireIcons.Rounded.Download,
-                  contentDescription = downloadLabel,
+      ) { selecting ->
+        if (selecting) {
+          BatchSelectionTopAppBar(
+            selectedCount = selectedIds.size,
+            canDownload = state.canDownload,
+            hasUndownloadedSelected = hasUndownloadedSelected,
+            hasDownloadedSelected = hasDownloadedSelected,
+            onClose = { selectedIds.clear() },
+            onSelectAll = {
+              val allIds = seriesItems.map { it.id }
+              if (selectedIds.size == allIds.size) {
+                selectedIds.clear()
+              } else {
+                selectedIds.clear()
+                selectedIds.addAll(allIds)
+              }
+            },
+            onDownloadSelected = {
+              val targets = selectedItems.filter {
+                !it.isEbookOnly && offlineStates[it.id]?.audiobook?.let { dl -> dl.isAvailable || dl.isInProgress } != true
+              }
+              if (targets.isNotEmpty()) {
+                if (postNotificationPermissionState is PermissionState.Granted) {
+                  eventSink(SeriesDetailUiEvent.DownloadSeries(targets))
+                  selectedIds.clear()
+                } else {
+                  pendingDownloadItems = targets
+                  postNotificationPermissionState.launchPermissionRequest()
+                }
+              }
+            },
+            onDeleteDownloadsSelected = { showDeleteConfirmation = true },
+            onAddToPlaylistSelected = { showPlaylistDialog = true },
+            scrollBehavior = scrollBehavior,
+          )
+        } else {
+          CampfireTopAppBar(
+            title = { Text(screen.seriesName) },
+            scrollBehavior = scrollBehavior,
+            windowInsets = WindowInsets(),
+            contentPadding = WindowInsets.statusBars
+              .asPaddingValues(),
+            navigationIcon = {
+              NavigationBackButton(onClick = { eventSink(SeriesDetailUiEvent.Back) })
+            },
+            actions = {
+              if (seriesItems.isNotEmpty()) {
+                IconButtonTooltip(text = "Select books") {
+                  IconButton(
+                    onClick = {
+                      selectedIds.clear()
+                      seriesItems.firstOrNull()?.let { selectedIds.add(it.id) }
+                    },
+                  ) {
+                    Icon(
+                      imageVector = CampfireIcons.Rounded.SelectAll,
+                      contentDescription = "Select books",
+                    )
+                  }
+                }
+              }
+              if (state.canDownload && seriesItems.isNotEmpty()) {
+                val downloadLabel = stringResource(Res.string.action_download_series)
+                IconButtonTooltip(text = downloadLabel) {
+                  IconButton(onClick = { showDownloadDialog = true }) {
+                    Icon(
+                      CampfireIcons.Rounded.Download,
+                      contentDescription = downloadLabel,
+                    )
+                  }
+                }
+              }
+              if (state.unfinishedCount > 0 || state.finishedCount > 0) {
+                SeriesProgressMenu(
+                  unfinishedCount = state.unfinishedCount,
+                  finishedCount = state.finishedCount,
+                  enabled = !state.isUpdatingProgress,
+                  canDownload = state.canDownload && seriesItems.isNotEmpty(),
+                  onDownloadClick = { showDownloadDialog = true },
+                  onActionClick = { confirmProgressAction = it },
                 )
               }
-            }
-          }
-          if (state.unfinishedCount > 0 || state.finishedCount > 0) {
-            SeriesProgressMenu(
-              unfinishedCount = state.unfinishedCount,
-              finishedCount = state.finishedCount,
-              enabled = !state.isUpdatingProgress,
-              canDownload = state.canDownload && seriesItems.isNotEmpty(),
-              onDownloadClick = { showDownloadDialog = true },
-              onActionClick = { confirmProgressAction = it },
-            )
-          }
-        },
-      )
+            },
+          )
+        }
+      }
     },
     modifier = modifier
       .sharedBounds(
@@ -174,17 +281,80 @@ fun SeriesDetail(
         modifier = Modifier.padding(paddingValues),
       )
 
-      is LoadState.Loaded -> LoadedState(
-        seriesId = screen.seriesId,
-        seriesName = screen.seriesName,
-        items = state.seriesContentState.data,
-        missingSection = state.missingSection,
-        offlineStatus = { offlineStates.statusOf(it) },
-        onLibraryItemClick = { eventSink(SeriesDetailUiEvent.LibraryItemClick(it)) },
-        onMissingBookClick = { url -> eventSink(SeriesDetailUiEvent.MissingBookClick(url)) },
-        contentPadding = paddingValues,
-      )
+      is LoadState.Loaded -> {
+        CompositionLocalProvider(
+          LocalBatchSelectStarter provides { item ->
+            if (item.id !in selectedIds) {
+              selectedIds.add(item.id)
+            }
+          },
+        ) {
+          LoadedState(
+            seriesId = screen.seriesId,
+            seriesName = screen.seriesName,
+            items = state.seriesContentState.data,
+            missingSection = state.missingSection,
+            offlineStatus = { offlineStates.statusOf(it) },
+            isSelectable = isSelecting,
+            isSelected = { it in selectedIds },
+            onLibraryItemClick = { item ->
+              if (isSelecting) {
+                if (item.id in selectedIds) {
+                  selectedIds.remove(item.id)
+                } else {
+                  selectedIds.add(item.id)
+                }
+              } else {
+                eventSink(SeriesDetailUiEvent.LibraryItemClick(item))
+              }
+            },
+            onMissingBookClick = { url -> eventSink(SeriesDetailUiEvent.MissingBookClick(url)) },
+            contentPadding = paddingValues,
+          )
+        }
+      }
     }
+  }
+
+  if (showDeleteConfirmation && selectedItems.isNotEmpty()) {
+    val downloadableCount = selectedItems.count {
+      offlineStates[it.id]?.audiobook?.let { dl -> dl.isAvailable || dl.isInProgress } == true
+    }
+    AlertDialog(
+      onDismissRequest = { showDeleteConfirmation = false },
+      title = { Text("Remove downloads?") },
+      text = {
+        Text("Remove downloaded files for $downloadableCount selected book${if (downloadableCount == 1) "" else "s"}? They will remain on your server.")
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            eventSink(SeriesDetailUiEvent.DeleteDownloads(selectedItems))
+            showDeleteConfirmation = false
+            selectedIds.clear()
+          },
+        ) {
+          Text("Remove")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDeleteConfirmation = false }) {
+          Text("Cancel")
+        }
+      },
+    )
+  }
+
+  if (showPlaylistDialog && selectedItems.isNotEmpty()) {
+    addToPlaylistDialog.Content(
+      items = selectedItems.map { Playlist.Item.Minified(-1, it.id, null) },
+      itemTitle = "${selectedItems.size} selected book${if (selectedItems.size == 1) "" else "s"}",
+      onDismiss = {
+        showPlaylistDialog = false
+        selectedIds.clear()
+      },
+      modifier = Modifier,
+    )
   }
 
   if (showDownloadDialog) {
@@ -232,6 +402,8 @@ private fun LoadedState(
   items: List<LibraryItem>,
   missingSection: MissingSection?,
   offlineStatus: (LibraryItemId) -> OfflineStatus,
+  isSelectable: Boolean,
+  isSelected: (LibraryItemId) -> Boolean,
   onLibraryItemClick: (LibraryItem) -> Unit,
   onMissingBookClick: (String) -> Unit,
   modifier: Modifier = Modifier,
@@ -280,6 +452,8 @@ private fun LoadedState(
           bookNumbered = bookNumbered,
         ),
         seriesBadge = seriesBadge,
+        isSelectable = isSelectable,
+        selected = isSelected(item.id),
         sharedTransitionKey = item.id + seriesName,
         sharedTransitionZIndex = (items.size - index) + 1f,
         offlineStatus = offlineStatus(item.id),

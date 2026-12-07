@@ -20,6 +20,7 @@ import com.slack.circuit.runtime.CircuitUiState
 data class LibraryUiState(
   val isPodcastLibrary: Boolean,
   val canAddPodcasts: Boolean,
+  val canDownload: Boolean = false,
   val lazyPagingItems: LazyPagingItems<LibraryItem>,
   val itemDisplayState: ItemDisplayState,
   val totalItemCount: Int,
@@ -47,6 +48,8 @@ sealed interface LibraryUiEvent : CircuitUiEvent {
   data class SortModeSelected(val mode: ContentSortMode) : LibraryUiEvent
   data class ItemFilterSelected(val filter: ContentFilter?) : LibraryUiEvent
   data class ItemClick(val libraryItem: LibraryItem) : LibraryUiEvent
+  data class DownloadItems(val items: List<LibraryItem>) : LibraryUiEvent
+  data class DeleteDownloads(val items: List<LibraryItem>) : LibraryUiEvent
   data object AddPodcastClick : LibraryUiEvent
   data object ServerDownloadsClick : LibraryUiEvent
 }

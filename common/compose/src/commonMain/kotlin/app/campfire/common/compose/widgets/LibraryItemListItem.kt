@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -33,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.campfire.common.compose.extensions.thenIfNotNull
+import app.campfire.common.compose.icons.CampfireIcons
+import app.campfire.common.compose.icons.rounded.CheckCircle
 import app.campfire.common.compose.theme.CampfireTheme
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.MediaProgress
@@ -72,13 +75,19 @@ fun LibraryItemListItem(
   // Whether a long press or a right click offers the item's actions, for rows that stand for the
   // item itself rather than, say, a playlist's entry, which may be one of a podcast's episodes
   offersActions: Boolean = false,
+  isSelectable: Boolean = false,
+  selected: Boolean = false,
 ) = SharedElementTransitionScope {
   val animationScope = findAnimatedScope(SharedElementTransitionScope.AnimatedScope.Navigation)
   val shape = MaterialTheme.shapes.large
-  val openActions = if (offersActions) rememberLibraryItemActionsOpener(libraryItem) else null
+  val openActions = if (offersActions && !isSelectable) rememberLibraryItemActionsOpener(libraryItem) else null
   val actionsLabel = stringResource(Res.string.item_actions_label)
   val colors = CardDefaults.elevatedCardColors(
-    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor = if (selected) {
+      MaterialTheme.colorScheme.secondaryContainer
+    } else {
+      MaterialTheme.colorScheme.surfaceContainerLow
+    },
     contentColor = MaterialTheme.colorScheme.onSurface,
   )
   val cardModifier = modifier
@@ -235,7 +244,20 @@ fun LibraryItemListItem(
         LibraryItemMetaRow(meta = meta)
       }
 
-      trailingContent()
+      if (isSelectable) {
+        Icon(
+          imageVector = CampfireIcons.Rounded.CheckCircle,
+          contentDescription = null,
+          tint = if (selected) {
+            MaterialTheme.colorScheme.primary
+          } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+          },
+          modifier = Modifier.padding(horizontal = 8.dp),
+        )
+      } else {
+        trailingContent()
+      }
 
       Spacer(Modifier.size(8.dp))
     }

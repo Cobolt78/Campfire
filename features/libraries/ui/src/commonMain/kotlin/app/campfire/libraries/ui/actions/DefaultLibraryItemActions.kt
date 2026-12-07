@@ -99,19 +99,33 @@ class DefaultLibraryItemActions(
     pointer: Offset?,
     overlayHost: OverlayHost,
     snackbarHost: SnackbarHostState,
+    onStartBatchSelect: ((LibraryItem) -> Unit)?,
   ) {
     val user = userRepository.userFlow.value
     if (!user.canActOn(item)) return
     val actions = user.itemActions(item)
+    val selectMultipleCallback = onStartBatchSelect?.let { start -> { start(item) } }
 
     val choice = if (pointer != null) {
-      overlayHost.showItemActionsMenu(item, quickActions::actionsFor, actions, pointer)
+      overlayHost.showItemActionsMenu(
+        item = item,
+        quickActions = quickActions::actionsFor,
+        actions = actions,
+        pointer = pointer,
+        hasSelectMultiple = selectMultipleCallback != null,
+      )
     } else {
-      overlayHost.showItemActionsSheet(item, quickActions::actionsFor, actions)
+      overlayHost.showItemActionsSheet(
+        item = item,
+        quickActions = quickActions::actionsFor,
+        actions = actions,
+        hasSelectMultiple = selectMultipleCallback != null,
+      )
     }
 
     when (choice) {
       ActionChoice.Dismissed -> Unit
+      ActionChoice.SelectMultiple -> selectMultipleCallback?.invoke()
       is ActionChoice.Quick -> quickActions.take(choice.action, item, navigator, overlayHost, snackbarHost)
       is ActionChoice.Picked -> manage(choice.action, item, overlayHost, snackbarHost)
     }

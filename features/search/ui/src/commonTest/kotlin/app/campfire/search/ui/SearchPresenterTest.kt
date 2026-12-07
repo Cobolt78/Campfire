@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import app.campfire.analytics.test.FakeAnalytics
 import app.campfire.common.screens.AuthorDetailScreen
 import app.campfire.common.screens.SeriesDetailScreen
+import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.model.BasicSearchResult
 import app.campfire.home.ui.author
 import app.campfire.home.ui.libraryItem
@@ -22,16 +23,25 @@ import app.campfire.offline.test.FakeDownloads
 import app.campfire.search.api.SearchRepository
 import app.campfire.search.api.SearchResult
 import app.campfire.search.api.ui.SearchResultNavEvent
+import app.campfire.series.test.FakeSeriesRepository
+import app.campfire.user.test.FakeUserRepository
+import app.campfire.user.test.fixtures.user
 import app.cash.turbine.ReceiveTurbine
 import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
 import assertk.assertions.isInstanceOf
+import assertk.assertions.isNull
+import assertk.assertions.isTrue
 import com.slack.circuit.test.test
 import kotlin.test.Test
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 class SearchPresenterTest {
@@ -39,17 +49,25 @@ class SearchPresenterTest {
   private val book = libraryItem(id = "book")
   private val repository = FakeSearchRepository(SearchResult.Empty.copy(books = listOf(book)))
   private val downloads = FakeDownloads()
+  private val userRepository = FakeUserRepository().apply {
+    currentUserFlow.tryEmit(user(id = "fake_user_id"))
+  }
+  private val seriesRepository = FakeSeriesRepository()
   private val navEvents = mutableListOf<SearchResultNavEvent>()
 
-  private fun presenter(
+  private fun TestScope.presenter(
     query: String,
     searchRepository: SearchRepository = repository,
+    userScope: CoroutineScope = backgroundScope,
   ) = SearchPresenter(
     searchRepository = searchRepository,
     textFieldState = TextFieldState(query),
     onSearchEvent = { navEvents += it },
     downloads = downloads,
     analytics = FakeAnalytics(),
+    userRepository = userRepository,
+    seriesRepository = seriesRepository,
+    coroutineScopeHolder = CoroutineScopeHolder { userScope },
   )
 
   @Test
@@ -142,6 +160,101 @@ class SearchPresenterTest {
       cancelAndIgnoreRemainingEvents()
     }
   }
+
+  @Test
+  fun recentSearches_recordedOnlyOnSubmitOrClick_andFilteredWhileTyping() = runTest {
+    val repo = FakeSearchRepository(SearchResult.Empty.copy(books = listOf(book)))
+    presenter("dune", repo).test {
+      val initial = awaitItem()
+      assertThat(repo.recorded).isEmpty()
+
+      initial.eventSink(SearchUiEvent.OnSearchSubmitted)
+      val afterSubmit = awaitItemMatching { it.recentSearches == listOf("dune") }
+      assertThat(repo.recorded).containsExactly("dune")
+
+      afterSubmit.eventSink(SearchUiEvent.OnRecentSearchClick("dune messiah"))
+      val afterMessiah = awaitItemMatching { it.recentSearches == listOf("dune messiah", "dune") }
+      assertThat(repo.recorded).containsExactly("dune", "dune messiah")
+
+      afterMessiah.eventSink(SearchUiEvent.OnRecentSearchClick("du"))
+      val matchingState = awaitItemMatching {
+        it.query == "du" && "du" in it.recentSearches && "dune messiah" in it.matchingRecentSearches
+      }
+      assertThat(matchingState.recentSearches).containsExactly("du", "dune messiah", "dune")
+      assertThat(matchingState.matchingRecentSearches).containsExactly("dune messiah", "dune")
+
+      matchingState.eventSink(SearchUiEvent.OnDeleteRecentSearch("du"))
+      val afterDelete = awaitItemMatching { it.recentSearches == listOf("dune messiah", "dune") }
+      assertThat(repo.recentSearchesFlow.value).containsExactly("dune messiah", "dune")
+
+      afterDelete.eventSink(SearchUiEvent.OnClearRecentSearches)
+      awaitItemMatching { it.recentSearches.isEmpty() }
+      assertThat(repo.recentSearchesFlow.value).isEmpty()
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun hybridSearch_emitsLocalCacheBeforeRemoteCompletes() = runTest {
+    val localBook = libraryItem(id = "local-1", media = media(metadata = mediaMetadata(title = "Dune Local")))
+    val remoteBook = libraryItem(id = "remote-1", media = media(metadata = mediaMetadata(title = "Dune Remote")))
+    val repo = FakeSearchRepository(SearchResult.Empty.copy(books = listOf(remoteBook))).apply {
+      localResult = SearchResult.Empty.copy(books = listOf(localBook))
+    }
+
+    presenter("dune", repo).test {
+      val localState = awaitItemMatching {
+        (it.searchResult as? SearchResult.Success)?.books?.firstOrNull()?.id == "local-1"
+      }
+      assertThat(localState.isSearchingRemote).isTrue()
+
+      val remoteState = awaitItemMatching {
+        (it.searchResult as? SearchResult.Success)?.books?.firstOrNull()?.id == "remote-1"
+      }
+      assertThat(remoteState.isSearchingRemote).isFalse()
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun batchDownloadAndDelete_invokesDownloadsForSelectedItems() = runTest {
+    val book2 = libraryItem(id = "book-2")
+    presenter("dune").test {
+      val state = awaitItemMatching { it.canDownload }
+      state.eventSink(SearchUiEvent.DownloadItems(listOf(book, book2)))
+      state.eventSink(SearchUiEvent.DeleteDownloads(listOf(book)))
+      testScheduler.advanceUntilIdle()
+
+      assertThat(downloads.invocations).containsExactly(
+        FakeDownloads.Invocation.Download(
+          listOf(
+            DownloadContent.Audiobook(book.id),
+            DownloadContent.Audiobook(book2.id),
+          ),
+        ),
+        FakeDownloads.Invocation.DeleteAll(book.id),
+      )
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun seriesLongClick_resolvesBooksAndDismissClearsTarget() = runTest {
+    val seriesBook = libraryItem(id = "s-book-1")
+    val targetSeries = series(id = "se_1", name = "Dune", books = listOf(seriesBook))
+    presenter("dune").test {
+      val initial = awaitItem()
+      initial.eventSink(SearchUiEvent.SeriesLongClicked(targetSeries))
+
+      val openState = awaitItemMatching { it.seriesActionsTarget == targetSeries && it.seriesActionsBooks != null }
+      assertThat(openState.seriesActionsBooks).isEqualTo(listOf(seriesBook))
+
+      openState.eventSink(SearchUiEvent.DismissSeriesActions)
+      val dismissed = awaitItemMatching { it.seriesActionsTarget == null && it.seriesActionsBooks == null }
+      assertThat(dismissed.seriesActionsBooks).isNull()
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
 }
 
 private fun SearchResultNavEvent.describe(): String {
@@ -153,6 +266,9 @@ private class FakeSearchRepository(private val result: SearchResult) : SearchRep
 
   val queries = mutableListOf<String>()
   val cached = mutableMapOf<String, SearchResult.Success>()
+  val recorded = mutableListOf<String>()
+  val recentSearchesFlow = MutableStateFlow<List<String>>(emptyList())
+  var localResult: SearchResult.Success = SearchResult.Empty
 
   override fun getCachedResult(query: String): SearchResult.Success? = cached[query.trim()]
 
@@ -161,6 +277,25 @@ private class FakeSearchRepository(private val result: SearchResult) : SearchRep
     val hit = cached[query.trim()] ?: result
     return flowOf(hit)
   }
+
+  override fun observeRecentSearches(limit: Int): Flow<List<String>> = recentSearchesFlow
+
+  override suspend fun recordRecentSearch(query: String) {
+    val trimmed = query.trim()
+    if (trimmed.isBlank()) return
+    recorded += trimmed
+    recentSearchesFlow.value = (listOf(trimmed) + recentSearchesFlow.value.filterNot { it == trimmed }).take(20)
+  }
+
+  override suspend fun removeRecentSearch(query: String) {
+    recentSearchesFlow.value = recentSearchesFlow.value.filterNot { it == query }
+  }
+
+  override suspend fun clearRecentSearches() {
+    recentSearchesFlow.value = emptyList()
+  }
+
+  override suspend fun searchLocalCache(query: String, limit: Int): SearchResult.Success = localResult
 }
 
 private suspend inline fun ReceiveTurbine<SearchUiState>.awaitItemMatching(

@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.1-rc3] - 2026-12-07
+
+### Added
+
+- Recent Search History (up to 20 per user & library): searches are saved when submitted or when tapping a result, shown on the empty search screen with individual remove and "Clear all" buttons, and surfaced as clickable suggestion chips while typing
+- Hybrid Search: instant local cache search results appear immediately while live server search runs in the background with a top linear progress indicator
+- Batch Multi-Select across Search, Library (grid & list), Series Detail, and Author Detail: enter selection mode from any book's long-press/right-click menu ("Select multiple") or via the Select All button in headers and filter bars, then batch Download, Remove Downloads (with confirmation), or Add to Playlist (using Audiobookshelf's batch playlist API)
+- Series Long-Press Actions sheet in Search and Series List: long-press any series card to open quick actions for Downloading Series items (with unlistened/completed selection) or Adding Series items to a playlist
+
+### Fixed
+
+- [Android] Fallback when Media3 foreground download service cannot be started from background restrictions
+
 ## [1.3.1-rc2] - 2026-12-07
 
 ### Fixed

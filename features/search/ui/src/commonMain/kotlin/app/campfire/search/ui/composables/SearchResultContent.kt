@@ -6,30 +6,48 @@ package app.campfire.search.ui.composables
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import app.campfire.common.compose.icons.CampfireIcons
+import app.campfire.common.compose.icons.rounded.Close
+import app.campfire.common.compose.icons.rounded.History
+import app.campfire.common.compose.icons.rounded.SelectAll
 import app.campfire.common.compose.layout.ContentLayout
 import app.campfire.common.compose.layout.LocalContentLayout
 import app.campfire.common.compose.widgets.AuthorCard
@@ -75,54 +93,174 @@ internal fun SearchResultContent(
   onGenreClick: (BasicSearchResult) -> Unit,
   onNarratorClick: (BasicSearchResult) -> Unit,
   modifier: Modifier = Modifier,
+  recentSearches: List<String> = emptyList(),
+  matchingRecentSearches: List<String> = emptyList(),
+  isSearchingRemote: Boolean = false,
+  isSelectable: Boolean = false,
+  isSelected: (LibraryItemId) -> Boolean = { false },
+  onSelectAllBooks: () -> Unit = {},
+  onSeriesLongClick: (Series) -> Unit = {},
+  onRecentSearchClick: (String) -> Unit = {},
+  onDeleteRecentSearch: (String) -> Unit = {},
+  onClearRecentSearches: () -> Unit = {},
 ) = SharedElementTransitionLayout {
-  when (results) {
-    SearchResult.Error -> EmptyState(
-      message = stringResource(resource = Res.string.search_results_error_message),
-      modifier = modifier.padding(vertical = 16.dp),
-      imageSize = SearchEmptyImageSize,
-    )
-    SearchResult.Loading -> LoadingState(modifier.fillMaxSize())
-    is SearchResult.Success -> if (results.isEmpty && query.isNotBlank()) {
-      EmptyState(
-        message = {
-          Text(
-            text = buildAnnotatedString {
-              append(stringResource(Res.string.search_results_empty_message))
-              append(" ")
-              withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                append("\"")
-                append(query)
-                append("\"")
-              }
+  Column(modifier = modifier.fillMaxSize()) {
+    if (query.isNotBlank() && isSearchingRemote) {
+      LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+
+    if (query.isNotBlank() && matchingRecentSearches.isNotEmpty()) {
+      LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        items(
+          items = matchingRecentSearches,
+          key = { it },
+        ) { suggestion ->
+          SuggestionChip(
+            onClick = { onRecentSearchClick(suggestion) },
+            icon = {
+              Icon(
+                imageVector = CampfireIcons.Rounded.History,
+                contentDescription = null,
+              )
             },
+            label = { Text(suggestion) },
+          )
+        }
+      }
+    }
+
+    when (results) {
+      SearchResult.Error -> EmptyState(
+        message = stringResource(resource = Res.string.search_results_error_message),
+        modifier = Modifier.weight(1f).padding(vertical = 16.dp),
+        imageSize = SearchEmptyImageSize,
+      )
+      SearchResult.Loading -> LoadingState(Modifier.fillMaxSize())
+      is SearchResult.Success -> if (results.isEmpty && query.isNotBlank()) {
+        EmptyState(
+          message = {
+            Text(
+              text = buildAnnotatedString {
+                append(stringResource(Res.string.search_results_empty_message))
+                append(" ")
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                  append("\"")
+                  append(query)
+                  append("\"")
+                }
+              },
+            )
+          },
+          modifier = Modifier.weight(1f).padding(vertical = 16.dp),
+          imageSize = SearchEmptyImageSize,
+        )
+      } else if (results.isEmpty && query.isBlank()) {
+        if (recentSearches.isNotEmpty()) {
+          RecentSearchesList(
+            recentSearches = recentSearches,
+            onRecentSearchClick = onRecentSearchClick,
+            onDeleteRecentSearch = onDeleteRecentSearch,
+            onClearRecentSearches = onClearRecentSearches,
+            modifier = Modifier.weight(1f),
+          )
+        } else {
+          EmptyState(
+            message = "Your next adventure is just a \nsearch away!",
+            modifier = Modifier.weight(1f).padding(vertical = 16.dp),
+            imageSize = SearchEmptyImageSize,
+          )
+        }
+      } else {
+        CompositionLocalProvider(
+          LocalContentLayout provides ContentLayout.Root,
+        ) {
+          SuccessContent(
+            result = results,
+            offlineStatus = offlineStatus,
+            isSelectable = isSelectable,
+            isSelected = isSelected,
+            onSelectAllBooks = onSelectAllBooks,
+            onBookClick = onBookClick,
+            onNarratorClick = onNarratorClick,
+            onAuthorClick = onAuthorClick,
+            onSeriesClick = onSeriesClick,
+            onSeriesLongClick = onSeriesLongClick,
+            onTagClick = onTagClick,
+            onGenreClick = onGenreClick,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun RecentSearchesList(
+  recentSearches: List<String>,
+  onRecentSearchClick: (String) -> Unit,
+  onDeleteRecentSearch: (String) -> Unit,
+  onClearRecentSearches: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  LazyColumn(
+    modifier = modifier.fillMaxWidth(),
+    contentPadding = PaddingValues(vertical = 8.dp),
+  ) {
+    item(key = "recent_header") {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "Recent searches",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onClearRecentSearches) {
+          Text("Clear all")
+        }
+      }
+    }
+
+    items(
+      items = recentSearches,
+      key = { it },
+    ) { query ->
+      ListItem(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clickable { onRecentSearchClick(query) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        leadingContent = {
+          Icon(
+            imageVector = CampfireIcons.Rounded.History,
+            contentDescription = null,
           )
         },
-        modifier = modifier.padding(vertical = 16.dp),
-        imageSize = SearchEmptyImageSize,
+        headlineContent = {
+          Text(
+            text = query,
+            maxLines = 1,
+          )
+        },
+        trailingContent = {
+          IconButton(onClick = { onDeleteRecentSearch(query) }) {
+            Icon(
+              imageVector = CampfireIcons.Rounded.Close,
+              contentDescription = "Remove recent search",
+            )
+          }
+        },
       )
-    } else if (results.isEmpty && query.isBlank()) {
-      EmptyState(
-        message = "Your next adventure is just a \nsearch away!",
-        modifier = modifier.padding(vertical = 16.dp),
-        imageSize = SearchEmptyImageSize,
-      )
-    } else {
-      CompositionLocalProvider(
-        LocalContentLayout provides ContentLayout.Root,
-      ) {
-        SuccessContent(
-          result = results,
-          offlineStatus = offlineStatus,
-          onBookClick = onBookClick,
-          onNarratorClick = onNarratorClick,
-          onAuthorClick = onAuthorClick,
-          onSeriesClick = onSeriesClick,
-          onTagClick = onTagClick,
-          onGenreClick = onGenreClick,
-          modifier = modifier,
-        )
-      }
     }
   }
 }
@@ -132,9 +270,13 @@ internal fun SearchResultContent(
 private fun SuccessContent(
   result: SearchResult.Success,
   offlineStatus: (LibraryItemId) -> OfflineStatus,
+  isSelectable: Boolean,
+  isSelected: (LibraryItemId) -> Boolean,
+  onSelectAllBooks: () -> Unit,
   onBookClick: (LibraryItem) -> Unit,
   onAuthorClick: (Author) -> Unit,
   onSeriesClick: (Series) -> Unit,
+  onSeriesLongClick: (Series) -> Unit,
   onTagClick: (BasicSearchResult) -> Unit,
   onGenreClick: (BasicSearchResult) -> Unit,
   onNarratorClick: (BasicSearchResult) -> Unit,
@@ -146,13 +288,43 @@ private fun SuccessContent(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
     contentPadding = PaddingValues(
-      horizontal = 16.dp,
-      vertical = 8.dp,
+      start = 16.dp,
+      top = 8.dp,
+      end = 16.dp,
+      bottom = if (isSelectable) 88.dp else 8.dp,
     ),
   ) {
     // Books
     result.books.ifNotEmpty { books ->
-      headerItem("books") { stringResource(Res.string.header_books) }
+      item(
+        key = "books",
+        span = { GridItemSpan(maxLineSpan) },
+        contentType = "header",
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .animateItem(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = stringResource(Res.string.header_books),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+              .weight(1f)
+              .padding(vertical = 16.dp),
+          )
+          if (!isSelectable) {
+            IconButton(onClick = onSelectAllBooks) {
+              Icon(
+                imageVector = CampfireIcons.Rounded.SelectAll,
+                contentDescription = "Select books",
+              )
+            }
+          }
+        }
+      }
       items(
         items = books,
         key = { it.id },
@@ -160,6 +332,8 @@ private fun SuccessContent(
         LibraryItemCard(
           item = book,
           offlineStatus = offlineStatus(book.id),
+          isSelectable = isSelectable,
+          selected = isSelected(book.id),
           onClick = { onBookClick(book) },
           modifier = Modifier.animateItem(),
           colors = CardDefaults.elevatedCardColors(
@@ -204,6 +378,7 @@ private fun SuccessContent(
             ?: emptyList(),
           itemSize = 100.dp,
           onClick = { onSeriesClick(s) },
+          onLongClick = { onSeriesLongClick(s) },
           colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
           ),

@@ -267,6 +267,34 @@ class StorePlaylistsRepository(
     }
   }
 
+  override suspend fun batchAddToPlaylist(
+    playlistId: PlaylistId,
+    items: List<Playlist.Item.Minified>,
+  ): Result<Unit> {
+    if (items.isEmpty()) return Result.success(Unit)
+    val currentUser = userRepository.getCurrentUser()
+
+    val operation = PlaylistsStore.Operation.Mutation.BatchAdd(
+      userId = currentUser.id,
+      playlistId = playlistId,
+      items = items,
+    )
+
+    val response = playlistsStore.write(
+      request = StoreWriteRequest.of(operation, PlaylistsStore.Output.Collection(emptyList())),
+    )
+
+    return when (response) {
+      is StoreWriteResponse.Success -> {
+        PlaylistsStore.ibark { "Items Batch Added -> $response" }
+        Result.success(Unit)
+      }
+
+      is StoreWriteResponse.Error.Message -> Result.failure(Exception(response.message))
+      is StoreWriteResponse.Error.Exception -> Result.failure(response.error)
+    }
+  }
+
   override suspend fun removeFromPlaylist(playlistId: PlaylistId, item: Playlist.Item.Minified): Result<Unit> {
     val currentUser = userRepository.getCurrentUser()
 

@@ -138,8 +138,12 @@ fun LibraryItemCard(
     }
 
   // A card that handles its own taps offers the item's actions too. An episode's card leaves them
-  // out, as they'd act on the whole podcast.
-  val openActions = if (onClick != null && episode == null) rememberLibraryItemActionsOpener(item) else null
+  // out, as they'd act on the whole podcast. Multi-select mode handles clicks itself.
+  val openActions = if (onClick != null && episode == null && !isSelectable) {
+    rememberLibraryItemActionsOpener(item)
+  } else {
+    null
+  }
 
   ElevatedContentCard(
     modifier = modifier

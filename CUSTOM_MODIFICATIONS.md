@@ -509,6 +509,11 @@ $env:ANDROID_HOME = "C:\Android\Sdk"
 | `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaItemBuilder.kt,MediaSessionCallback.kt,CoroutineSleepTimerManager.kt}` | Multi-chapter time-skip rollover, Android 12 lockscreen Play fix, sleep timer skip/end-of-chapter/state isolation, and dynamic MP3 index seeking |
 | `infra/whats-new/ui/.../{ChangelogUi.kt,ChangelogPresenter.kt,ChangelogUiState.kt}` | Expandable 4-item preview changelog sections with tap-to-expand headers and toggle rows |
 | `ui/navigation/ui/.../drawer/CampfireDrawer.kt` | Navigate directly to Updates page when drawer check finds an update and surface error reasons |
+| `features/search/{api,impl,ui}/...` & `ui/appbar/...` | Milestone 3 recent search history (persisted, chips, delete/clear) and instant local cache hybrid search + Milestone 4 search batch select & series long-press actions |
+| `common/compose/.../{FilterBar.kt,ItemCollectionCard.kt,ItemCollectionGridCard.kt,LibraryItemActions.kt,LibraryItemCard.kt,LibraryItemListItem.kt,BatchSelectionBar.kt,ConfirmDownloadSeriesDialog.kt,SeriesActionsBottomSheet.kt}` | Shared Milestone 4 batch selection bars, selectable list item/card support, FilterBar trailing actions, long-press series card triggers, and shared series download/actions UI |
+| `data/network/{api,impl,test}/...` & `features/playlists/{api,impl,ui}/...` | Batch playlist item add (`POST /api/playlists/{id}/batch/add`), `Mutation.BatchAdd`, and multi-item `AddToPlaylistDialog.Content` |
+| `features/series/{api,impl,ui}/...`, `features/author/ui/...`, `features/libraries/ui/...` | `SeriesRepository.getSeriesLibraryItems`, Option 1 `"Select multiple"` + `SelectAll` batch actions on Library/Series Detail/Author Detail, Series List long-press actions, and suppressed long-press menus during active selection |
+| `infra/audioplayer/impl/.../AndroidOfflineDownloadManager.kt` | Foreground-service exception fallback when scheduling background offline downloads |
 
 ---
 
@@ -3580,3 +3585,38 @@ Fixes stale/cached update checks when manually tapping "Check for updates" in th
 * `app/android/src/main/java/app/campfire/android/updates/GitHubAppUpdateSource.kt`
 * `ui/navigation/ui/src/commonMain/kotlin/app/campfire/ui/navigation/drawer/CampfireDrawer.kt`
 * `CUSTOM_MODIFICATIONS.md`
+
+---
+
+## 115. Milestones 3 & 4: Recent Search History, Hybrid Search, Batch Multi-Select & Series Long-Press Actions (v1.3.1-rc3)
+
+### Summary
+Ports and adapts Milestones 3 and 4 onto upstream v1.3.0 while preserving v1.3.0's single-item long-press actions sheet (Option 1 UX):
+
+1. **Recent Search History & Hybrid Search (Milestone 3)**:
+   * `StoreSearchRepository` persists recent queries in `db.recentSearchQueries` scoped per `(userId, libraryId)` (capped at 20), recorded only on search submission (`submitTrigger` in `CampfireSearchAppBar` / `CampfireDockedSearchBar`) or result click — never while merely typing.
+   * Empty search state displays recent searches with single-item remove and "Clear all"; active typing surfaces matching recent searches as clickable `SuggestionChip` pills.
+   * `SearchPresenter` emits local SQLite cache hits (`searchLocalCache`) immediately alongside a top `LinearProgressIndicator` (`isSearchingRemote = true`) while debounced remote server search finishes.
+2. **Batch Multi-Select (Milestone 4 — Option 1 Coexistence)**:
+   * Preserves `DefaultLibraryItemActions` single-book long-press / right-click menus (`ItemActionsSheet` & `ItemActionsMenuOverlay`), adding a `"Select multiple"` (`LocalBatchSelectStarter`) entry to transition seamlessly into multi-select mode; suppresses single-item long-press menus once multi-select mode is active.
+   * Adds quick `SelectAll` triggers in `LibraryUi` (`FilterBar.trailingActions` grid/list), `SeriesDetailUi` (`TopAppBar`), `AuthorDetailUi` (`Books` header), and `SearchResultContent` (`Books` header).
+   * Supports batch Download (with runtime notification permission flow), Remove Downloads (with confirmation dialog), and Add to Playlist via `BatchSelectionTopAppBar` (Author Detail, Series Detail, Library) and floating bottom `CompactBatchSelectionBar` (Search).
+   * Implemented server-backed batch playlist add (`POST /api/playlists/{playlistId}/batch/add` in `KtorAudioBookShelfApi`, `Mutation.BatchAdd` in `PlaylistsStore`/`PlaylistsUpdaterFactory`, and multi-item `AddToPlaylistDialog.Content(items, itemTitle, onDismiss, modifier)`).
+3. **Series Long-Press Actions Sheet & Background Download Resilience (Milestone 4)**:
+   * Added `onLongClick` + haptic feedback to `ItemCollectionCard` & `ItemCollectionGridCard`.
+   * Long-pressing a series card in Search or Series List opens `SeriesActionsBottomSheet` (resolving series books via `SeriesRepository.getSeriesLibraryItems` with sorted cache fallback) for `Download series` (`ConfirmDownloadSeriesDialog` splitting unlistened vs completed items) or `Add series to playlist`.
+   * Wrapped `DownloadService.sendAddDownload(..., foreground = true)` calls in `AndroidOfflineDownloadManager` with a `try/catch (IllegalStateException)` fallback (`foreground = false`).
+
+### Modified Files:
+* `gradle.properties` (`1.3.1-rc3` / `1030103`), `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
+* `features/search/api/.../{SearchRepository.kt,ui/SearchComponent.kt}`
+* `features/search/impl/.../StoreSearchRepository.kt`
+* `ui/appbar/.../{CampfireSearchAppBar.kt,CampfireDockedSearchBar.kt}`
+* `features/search/ui/.../{build.gradle.kts,SearchUiState.kt,SearchPresenter.kt,CampfireSearchComponent.kt,composables/SearchResultContent.kt,SearchPresenterTest.kt}`
+* `data/network/{api,impl,test}/.../{AudioBookShelfApi.kt,KtorAudioBookShelfApi.kt,PlaylistRequests.kt,FakeAudioBookShelfApi.kt}`
+* `features/playlists/{api,impl,ui}/.../{PlaylistsRepository.kt,StorePlaylistsRepository.kt,PlaylistsStore.kt,PlaylistsUpdaterFactory.kt,PlaylistsSourceOfTruthFactory.kt,PlaylistsBookKeeperFactory.kt,AddToPlaylistDialog.kt,AddToPlaylistDialogPresenter.kt,AddToPlaylistDialogImpl.kt}`
+* `common/compose/.../{FilterBar.kt,ItemCollectionCard.kt,ItemCollectionGridCard.kt,LibraryItemActions.kt,LibraryItemCard.kt,LibraryItemListItem.kt,BatchSelectionBar.kt,ConfirmDownloadSeriesDialog.kt,SeriesActionsBottomSheet.kt}`
+* `features/libraries/ui/.../{actions/DefaultLibraryItemActions.kt,actions/ItemActionsOverlays.kt,paged/LibraryUiState.kt,paged/LibraryPresenter.kt,paged/LibraryUi.kt}`
+* `features/series/{api,impl,ui}/.../{SeriesRepository.kt,StoreSeriesRepository.kt,StoreSeriesRepositoryContinueSeriesTest.kt,build.gradle.kts,detail/*,list/*}`
+* `features/author/ui/.../{build.gradle.kts,detail/AuthorDetailUiState.kt,detail/AuthorDetailPresenter.kt,detail/AuthorDetailUi.kt,detail/AuthorDetailPresenterTest.kt}`
+* `infra/audioplayer/impl/.../AndroidOfflineDownloadManager.kt`

@@ -98,19 +98,40 @@ class AddToPlaylistDialogImpl(
     modifier: Modifier,
     episode: PodcastEpisode?,
   ) {
+    Content(
+      items = listOf(
+        Playlist.Item.Minified(
+          index = -1,
+          libraryItemId = libraryItemId,
+          episodeId = episode?.id,
+        ),
+      ),
+      // Episode title takes priority for podcast entries; books supply the libraryItem title.
+      itemTitle = episode?.title ?: itemTitle,
+      onDismiss = onDismiss,
+      modifier = modifier,
+    )
+  }
+
+  @Composable
+  override fun Content(
+    items: List<Playlist.Item.Minified>,
+    itemTitle: String,
+    onDismiss: (PlaylistDialogResult) -> Unit,
+    modifier: Modifier,
+  ) {
     Impression {
       ScreenViewEvent("AddToPlaylist", ScreenType.Dialog)
     }
 
-    val presenter = remember(libraryItemId, episode, onDismiss) {
-      presenterFactory(libraryItemId, episode, onDismiss)
+    val presenter = remember(items, onDismiss) {
+      presenterFactory(items, onDismiss)
     }
 
     val viewState = presenter.present()
     Content(
       viewState = viewState,
-      // Episode title takes priority for podcast entries; books supply the libraryItem title.
-      itemTitle = episode?.title ?: itemTitle,
+      itemTitle = itemTitle,
       onDismiss = { onDismiss(PlaylistDialogResult.None) },
       modifier = modifier,
     )

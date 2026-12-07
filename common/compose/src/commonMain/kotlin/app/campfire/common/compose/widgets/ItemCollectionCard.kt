@@ -21,7 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
@@ -55,6 +57,7 @@ fun ItemCollectionCard(
   onClick: () -> Unit,
   items: List<LibraryItem>,
   modifier: Modifier = Modifier,
+  onLongClick: (() -> Unit)? = null,
   sharedTransitionKey: String = name,
   itemSize: Dp = Dp.Unspecified,
   colors: CardColors = CardDefaults.elevatedCardColors(
@@ -62,6 +65,7 @@ fun ItemCollectionCard(
   ),
 ) = SharedElementTransitionScope {
   val animationScope = findAnimatedScope(SharedElementTransitionScope.AnimatedScope.Navigation)
+  val hapticFeedback = LocalHapticFeedback.current
 
   ElevatedContentCard(
     modifier = modifier
@@ -78,6 +82,12 @@ fun ItemCollectionCard(
         )
       },
     onClick = onClick,
+    onLongClick = onLongClick?.let { callback ->
+      {
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+        callback()
+      }
+    },
     colors = colors,
   ) {
     Box {

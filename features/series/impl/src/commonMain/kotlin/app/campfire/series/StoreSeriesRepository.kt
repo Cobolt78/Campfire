@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNot
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -324,6 +325,18 @@ class StoreSeriesRepository(
           }
       }
       .flowOn(dispatcherProvider.databaseRead)
+  }
+
+  override suspend fun getSeriesLibraryItems(seriesId: String): List<LibraryItem> {
+    val user = userRepository.getCurrentUser()
+    val items = runCatching {
+      libraryItemStore.fresh(SeriesItems(user.id, user.selectedLibraryId, seriesId))
+    }.getOrElse {
+      observeSeriesLibraryItems(seriesId).first()
+    }
+    return items
+      .sortedBySeriesSequence(seriesId)
+      .distinctBy { it.id }
   }
 
   private val repositoryScope = CoroutineScope(

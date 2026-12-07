@@ -3,9 +3,14 @@
 
 package app.campfire.libraries.ui.paged
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,19 +25,26 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SmallExtendedFloatingActionButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
@@ -41,24 +53,31 @@ import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import app.campfire.common.compose.CampfireWindowInsets
 import app.campfire.common.compose.OverlappedNavigationBarInsets
+import app.campfire.common.compose.back.OverlayPriorityBackHandler
 import app.campfire.common.compose.extensions.plus
 import app.campfire.common.compose.icons.CampfireIcons
 import app.campfire.common.compose.icons.rounded.Podcasts
+import app.campfire.common.compose.icons.rounded.SelectAll
 import app.campfire.common.compose.layout.DefaultAdaptiveColumnSize
 import app.campfire.common.compose.layout.DenseAdaptiveColumnSize
 import app.campfire.common.compose.layout.LazyCampfireGrid
+import app.campfire.common.compose.permission.PermissionState
+import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
 import app.campfire.common.compose.util.withDensity
+import app.campfire.common.compose.widgets.BatchSelectionTopAppBar
 import app.campfire.common.compose.widgets.ContentPagingScaffold
 import app.campfire.common.compose.widgets.ContentPagingScaffoldScope
 import app.campfire.common.compose.widgets.FilterBar
 import app.campfire.common.compose.widgets.LibraryItemCard
 import app.campfire.common.compose.widgets.LibraryItemListItem
+import app.campfire.common.compose.widgets.LocalBatchSelectStarter
 import app.campfire.common.compose.widgets.ServerDownloadsBanner
 import app.campfire.core.di.UserScope
 import app.campfire.core.filter.ContentFilter
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.MediaProgress
+import app.campfire.core.model.Playlist
 import app.campfire.core.model.preview.libraryItem
 import app.campfire.core.settings.ContentSortMode
 import app.campfire.core.settings.ItemDisplayState
@@ -69,6 +88,7 @@ import app.campfire.filters.SortModeUi
 import app.campfire.libraries.api.screen.LibraryScreen
 import app.campfire.offline.ItemDownloads
 import app.campfire.offline.statusOf
+import app.campfire.playlists.api.dialog.AddToPlaylistDialog
 import app.campfire.ui.appbar.CampfireAppBar
 import app.campfire.ui.navigation.bar.AttachScrollBehaviorToLocalNavigationBar
 import app.campfire.ui.navigation.bar.CampfireNavigationBarWindowInsets
@@ -91,6 +111,7 @@ fun LibraryUi(
   campfireAppBar: CampfireAppBar,
   contentFilterUi: ContentFilterUi,
   sortModeUi: SortModeUi,
+  addToPlaylistDialog: AddToPlaylistDialog,
   modifier: Modifier = Modifier,
 ) {
   val coroutineScope = rememberCoroutineScope()
@@ -102,19 +123,97 @@ fun LibraryUi(
   val listState = rememberLazyListState()
   val gridState = rememberLazyGridState()
 
+  val selectedItemsById = remember { mutableStateMapOf<LibraryItemId, LibraryItem>() }
+  val isSelecting = selectedItemsById.isNotEmpty()
+  val selectedItems = selectedItemsById.values.toList()
+  var showPlaylistDialog by remember { mutableStateOf(false) }
+  var showDeleteConfirmation by remember { mutableStateOf(false) }
+  var pendingDownloadItems by remember { mutableStateOf<List<LibraryItem>>(emptyList()) }
+
+  val postNotificationPermissionState = rememberPostNotificationPermissionState { granted ->
+    if (granted && pendingDownloadItems.isNotEmpty()) {
+      state.eventSink(LibraryUiEvent.DownloadItems(pendingDownloadItems))
+      pendingDownloadItems = emptyList()
+      selectedItemsById.clear()
+    }
+  }
+
+  OverlayPriorityBackHandler(enabled = isSelecting) {
+    selectedItemsById.clear()
+  }
+
+  val hasUndownloadedSelected = !state.isPodcastLibrary && selectedItems.any { item ->
+    !item.isEbookOnly && state.offlineStates[item.id]?.audiobook?.let { it.isAvailable || it.isInProgress } != true
+  }
+  val hasDownloadedSelected = selectedItems.any { item ->
+    state.offlineStates[item.id]?.audiobook?.let { it.isAvailable || it.isInProgress } == true
+  }
+
   Scaffold(
     topBar = {
-      // Injected appbar that injects its own presenter to consistently load its state
-      // across multiple services.
-      campfireAppBar(
-        Modifier,
-        appBarBehavior,
-      )
+      AnimatedContent(
+        targetState = isSelecting,
+        transitionSpec = {
+          if (targetState) {
+            slideIntoContainer(
+              towards = AnimatedContentTransitionScope.SlideDirection.Down,
+            ) togetherWith fadeOut(targetAlpha = 0.5f)
+          } else {
+            fadeIn(initialAlpha = 0.5f) togetherWith
+              slideOutOfContainer(
+                towards = AnimatedContentTransitionScope.SlideDirection.Up,
+              )
+          }
+        },
+      ) { selecting ->
+        if (selecting) {
+          BatchSelectionTopAppBar(
+            selectedCount = selectedItemsById.size,
+            canDownload = state.canDownload && !state.isPodcastLibrary,
+            hasUndownloadedSelected = hasUndownloadedSelected,
+            hasDownloadedSelected = hasDownloadedSelected,
+            onClose = { selectedItemsById.clear() },
+            onSelectAll = {
+              val loadedItems = (0 until state.lazyPagingItems.itemCount).mapNotNull {
+                state.lazyPagingItems.peek(it)
+              }
+              if (loadedItems.isNotEmpty() && selectedItemsById.size >= loadedItems.size) {
+                selectedItemsById.clear()
+              } else {
+                loadedItems.forEach { selectedItemsById[it.id] = it }
+              }
+            },
+            onDownloadSelected = {
+              val targets = selectedItems.filter {
+                !it.isEbookOnly && state.offlineStates[it.id]?.audiobook?.let { dl -> dl.isAvailable || dl.isInProgress } != true
+              }
+              if (targets.isNotEmpty()) {
+                if (postNotificationPermissionState is PermissionState.Granted) {
+                  state.eventSink(LibraryUiEvent.DownloadItems(targets))
+                  selectedItemsById.clear()
+                } else {
+                  pendingDownloadItems = targets
+                  postNotificationPermissionState.launchPermissionRequest()
+                }
+              }
+            },
+            onDeleteDownloadsSelected = { showDeleteConfirmation = true },
+            onAddToPlaylistSelected = { showPlaylistDialog = true },
+          )
+        } else {
+          // Injected appbar that injects its own presenter to consistently load its state
+          // across multiple services.
+          campfireAppBar(
+            Modifier,
+            appBarBehavior,
+          )
+        }
+      }
     },
     floatingActionButton = {
       val bottomMargin = withDensity { 16.dp.roundToPx() }
       AnimatedVisibility(
-        visible = state.canAddPodcasts,
+        visible = state.canAddPodcasts && !isSelecting,
         enter = slideInVertically { it + bottomMargin },
         exit = slideOutVertically { it + bottomMargin },
       ) {
@@ -151,49 +250,113 @@ fun LibraryUi(
     val isPodcastLibrary = state.isPodcastLibrary
     val filter = state.filter
     val sort = state.sort
-    LoadedContent(
-      count = { ItemCount(totalItemCount, isPodcastLibrary) },
-      lazyPagingItems = state.lazyPagingItems,
-      offlineStates = state.offlineStates,
-      progress = state.progress,
-      unfinishedEpisodes = state.unfinishedEpisodes,
-      // Podcast libraries keep a slot for the banner even while it's hidden, see LibraryGrid
-      serverDownloadCount = state.serverDownloadCount.takeIf { state.isPodcastLibrary },
-      onServerDownloadsClick = { eventSink(LibraryUiEvent.ServerDownloadsClick) },
-      onItemClick = { eventSink(LibraryUiEvent.ItemClick(it)) },
-      itemDisplayState = state.itemDisplayState,
-      onDisplayStateClick = { eventSink(LibraryUiEvent.ToggleItemDisplayState) },
-      filter = filter,
-      onFilterClick = {
-        coroutineScope.launch {
-          val result = contentFilterUi.showContentFilterBottomSheet(
-            overlayHost = overlayHost,
-            current = filter,
-            allowedCategories = contentFilterUi.libraryItemFilterCategories,
-          )
-          if (result is ContentFilterResult.Selected) {
-            eventSink(LibraryUiEvent.ItemFilterSelected(result.filter))
+    CompositionLocalProvider(
+      LocalBatchSelectStarter provides { item ->
+        selectedItemsById[item.id] = item
+      },
+    ) {
+      LoadedContent(
+        count = { ItemCount(totalItemCount, isPodcastLibrary) },
+        lazyPagingItems = state.lazyPagingItems,
+        offlineStates = state.offlineStates,
+        progress = state.progress,
+        unfinishedEpisodes = state.unfinishedEpisodes,
+        // Podcast libraries keep a slot for the banner even while it's hidden, see LibraryGrid
+        serverDownloadCount = state.serverDownloadCount.takeIf { state.isPodcastLibrary },
+        onServerDownloadsClick = { eventSink(LibraryUiEvent.ServerDownloadsClick) },
+        isSelectable = isSelecting,
+        isSelected = { it in selectedItemsById },
+        onSelectAllClick = {
+          (0 until state.lazyPagingItems.itemCount).mapNotNull {
+            state.lazyPagingItems.peek(it)
+          }.forEach { selectedItemsById[it.id] = it }
+        },
+        onItemClick = { item ->
+          if (isSelecting) {
+            if (item.id in selectedItemsById) {
+              selectedItemsById.remove(item.id)
+            } else {
+              selectedItemsById[item.id] = item
+            }
+          } else {
+            eventSink(LibraryUiEvent.ItemClick(item))
           }
+        },
+        itemDisplayState = state.itemDisplayState,
+        onDisplayStateClick = { eventSink(LibraryUiEvent.ToggleItemDisplayState) },
+        filter = filter,
+        onFilterClick = {
+          coroutineScope.launch {
+            val result = contentFilterUi.showContentFilterBottomSheet(
+              overlayHost = overlayHost,
+              current = filter,
+              allowedCategories = contentFilterUi.libraryItemFilterCategories,
+            )
+            if (result is ContentFilterResult.Selected) {
+              eventSink(LibraryUiEvent.ItemFilterSelected(result.filter))
+            }
+          }
+        },
+        sortMode = sort.mode,
+        sortDirection = sort.direction,
+        onSortClick = {
+          coroutineScope.launch {
+            val updatedSortMode = sortModeUi.showContentSortModeBottomSheet(
+              overlayHost,
+              sort.mode,
+              sort.direction,
+              sort.config,
+            )
+            if (updatedSortMode != null) {
+              eventSink(LibraryUiEvent.SortModeSelected(updatedSortMode))
+            }
+          }
+        },
+        contentPadding = paddingValues,
+        listState = listState,
+        gridState = gridState,
+      )
+    }
+  }
+
+  if (showDeleteConfirmation && selectedItems.isNotEmpty()) {
+    val downloadableCount = selectedItems.count {
+      state.offlineStates[it.id]?.audiobook?.let { dl -> dl.isAvailable || dl.isInProgress } == true
+    }
+    AlertDialog(
+      onDismissRequest = { showDeleteConfirmation = false },
+      title = { Text("Remove downloads?") },
+      text = {
+        Text("Remove downloaded files for $downloadableCount selected book${if (downloadableCount == 1) "" else "s"}? They will remain on your server.")
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            state.eventSink(LibraryUiEvent.DeleteDownloads(selectedItems))
+            showDeleteConfirmation = false
+            selectedItemsById.clear()
+          },
+        ) {
+          Text("Remove")
         }
       },
-      sortMode = sort.mode,
-      sortDirection = sort.direction,
-      onSortClick = {
-        coroutineScope.launch {
-          val updatedSortMode = sortModeUi.showContentSortModeBottomSheet(
-            overlayHost,
-            sort.mode,
-            sort.direction,
-            sort.config,
-          )
-          if (updatedSortMode != null) {
-            eventSink(LibraryUiEvent.SortModeSelected(updatedSortMode))
-          }
+      dismissButton = {
+        TextButton(onClick = { showDeleteConfirmation = false }) {
+          Text("Cancel")
         }
       },
-      contentPadding = paddingValues,
-      listState = listState,
-      gridState = gridState,
+    )
+  }
+
+  if (showPlaylistDialog && selectedItems.isNotEmpty()) {
+    addToPlaylistDialog.Content(
+      items = selectedItems.map { Playlist.Item.Minified(-1, it.id, null) },
+      itemTitle = "${selectedItems.size} selected book${if (selectedItems.size == 1) "" else "s"}",
+      onDismiss = {
+        showPlaylistDialog = false
+        selectedItemsById.clear()
+      },
+      modifier = Modifier,
     )
   }
 }
@@ -208,6 +371,9 @@ private fun LoadedContent(
   unfinishedEpisodes: Map<LibraryItemId, Int>,
   serverDownloadCount: Int?,
   onServerDownloadsClick: () -> Unit,
+  isSelectable: Boolean,
+  isSelected: (LibraryItemId) -> Boolean,
+  onSelectAllClick: () -> Unit,
   onItemClick: (LibraryItem) -> Unit,
   itemDisplayState: ItemDisplayState,
   onDisplayStateClick: () -> Unit,
@@ -241,6 +407,9 @@ private fun LoadedContent(
         unfinishedEpisodes = unfinishedEpisodes,
         serverDownloadCount = serverDownloadCount,
         onServerDownloadsClick = onServerDownloadsClick,
+        isSelectable = isSelectable,
+        isSelected = isSelected,
+        onSelectAllClick = onSelectAllClick,
         onItemClick = onItemClick,
         itemDisplayState = itemDisplayState,
         onDisplayStateClick = onDisplayStateClick,
@@ -263,6 +432,9 @@ private fun LoadedContent(
         unfinishedEpisodes = unfinishedEpisodes,
         serverDownloadCount = serverDownloadCount,
         onServerDownloadsClick = onServerDownloadsClick,
+        isSelectable = isSelectable,
+        isSelected = isSelected,
+        onSelectAllClick = onSelectAllClick,
         onItemClick = onItemClick,
         itemDisplayState = itemDisplayState,
         onDisplayStateClick = onDisplayStateClick,
@@ -290,6 +462,9 @@ private fun ContentPagingScaffoldScope.LibraryGrid(
   unfinishedEpisodes: Map<LibraryItemId, Int>,
   serverDownloadCount: Int?,
   onServerDownloadsClick: () -> Unit,
+  isSelectable: Boolean,
+  isSelected: (LibraryItemId) -> Boolean,
+  onSelectAllClick: () -> Unit,
   onItemClick: (LibraryItem) -> Unit,
   itemDisplayState: ItemDisplayState,
   onDisplayStateClick: () -> Unit,
@@ -338,6 +513,16 @@ private fun ContentPagingScaffoldScope.LibraryGrid(
           sortMode = sortMode,
           sortDirection = sortDirection,
           onSortClick = onSortClick,
+          trailingActions = {
+            if (!isSelectable && items.itemCount > 0) {
+              IconButton(onClick = onSelectAllClick) {
+                Icon(
+                  imageVector = CampfireIcons.Rounded.SelectAll,
+                  contentDescription = "Select books",
+                )
+              }
+            }
+          },
         )
       }
     }
@@ -357,6 +542,8 @@ private fun ContentPagingScaffoldScope.LibraryGrid(
           offlineStatus = offlineStatus,
           progress = progress.progressOf(item),
           unfinishedEpisodes = unfinishedEpisodes[item.id] ?: 0,
+          isSelectable = isSelectable,
+          selected = isSelected(item.id),
           onClick = { onItemClick(item) },
           showInformation = itemDisplayState != ItemDisplayState.GridDense,
           shape = when (itemDisplayState) {
@@ -380,6 +567,9 @@ private fun ContentPagingScaffoldScope.LibraryList(
   unfinishedEpisodes: Map<LibraryItemId, Int>,
   serverDownloadCount: Int?,
   onServerDownloadsClick: () -> Unit,
+  isSelectable: Boolean,
+  isSelected: (LibraryItemId) -> Boolean,
+  onSelectAllClick: () -> Unit,
   onItemClick: (LibraryItem) -> Unit,
   itemDisplayState: ItemDisplayState,
   onDisplayStateClick: () -> Unit,
@@ -423,6 +613,16 @@ private fun ContentPagingScaffoldScope.LibraryList(
         sortMode = sortMode,
         sortDirection = sortDirection,
         onSortClick = onSortClick,
+        trailingActions = {
+          if (!isSelectable && items.itemCount > 0) {
+            IconButton(onClick = onSelectAllClick) {
+              Icon(
+                imageVector = CampfireIcons.Rounded.SelectAll,
+                contentDescription = "Select books",
+              )
+            }
+          }
+        },
         modifier = Modifier.padding(start = 16.dp, end = 16.dp),
       )
     }
@@ -447,6 +647,8 @@ private fun ContentPagingScaffoldScope.LibraryList(
           unfinishedEpisodes = unfinishedEpisodes[item.id] ?: 0,
           meta = item.listMeta(sortMode, filter),
           offersActions = true,
+          isSelectable = isSelectable,
+          selected = isSelected(item.id),
           modifier = Modifier.padding(
             horizontal = 16.dp,
           ),

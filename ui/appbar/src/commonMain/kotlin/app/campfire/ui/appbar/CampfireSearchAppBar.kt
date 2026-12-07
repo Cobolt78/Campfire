@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -127,6 +128,7 @@ private fun CampfireSearchAppBar(
   val keyboardController = LocalSoftwareKeyboardController.current
   val textFieldState = rememberTextFieldState()
   val searchBarState = rememberSearchBarState()
+  var submitTrigger by remember { mutableIntStateOf(0) }
   val inputField =
     @Composable {
       SearchBarDefaults.InputField(
@@ -134,8 +136,11 @@ private fun CampfireSearchAppBar(
         searchBarState = searchBarState,
         textFieldState = textFieldState,
         // Live search already runs as the user types, so pressing Enter on the soft keyboard
-        // should just dismiss the keyboard to reveal results instead of collapsing search.
-        onSearch = { keyboardController?.hide() },
+        // commits the query to history and dismisses the keyboard to reveal results.
+        onSearch = {
+          submitTrigger++
+          keyboardController?.hide()
+        },
         placeholder = {
           Text(
             modifier = Modifier.clearAndSetSemantics {},
@@ -226,6 +231,7 @@ private fun CampfireSearchAppBar(
     ) {
       searchComponent.ResultContent(
         textFieldState = textFieldState,
+        submitTrigger = submitTrigger,
       )
     }
   }

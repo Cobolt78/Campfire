@@ -203,6 +203,7 @@ class PlaylistsSourceOfTruthFactory(
       is PlaylistsStore.Operation.Mutation.Create -> writeCreate(operation)
       is PlaylistsStore.Operation.Mutation.Update -> writeUpdate(operation)
       is PlaylistsStore.Operation.Mutation.Add -> handleAdd(operation)
+      is PlaylistsStore.Operation.Mutation.BatchAdd -> handleBatchAdd(operation)
       is PlaylistsStore.Operation.Mutation.Remove -> handleRemove(operation)
       is PlaylistsStore.Operation.Mutation.Delete -> handleDelete(operation)
       is PlaylistsStore.Operation.Mutation.FromCollection -> {
@@ -378,6 +379,32 @@ class PlaylistsSourceOfTruthFactory(
           itemOrder = playlistCount.toInt(),
         ),
       )
+    }
+  }
+
+  private suspend fun handleBatchAdd(
+    mutation: PlaylistsStore.Operation.Mutation.BatchAdd,
+  ) = withContext(dispatcherProvider.databaseWrite) {
+    val existing = db.playlistItemJoinQueries
+      .selectForPlaylist(mutation.playlistId)
+      .awaitAsList()
+    val existingKeys = existing.map { it.libraryItemId to it.episodeId }.toHashSet()
+    var nextOrder = (existing.maxOfOrNull { it.itemOrder } ?: -1) + 1
+
+    db.transaction {
+      mutation.items.forEach { item ->
+        val episodeId = item.episodeId.orEmpty()
+        if (existingKeys.add(item.libraryItemId to episodeId)) {
+          db.playlistItemJoinQueries.insert(
+            PlaylistItemJoin(
+              playlistId = mutation.playlistId,
+              libraryItemId = item.libraryItemId,
+              episodeId = episodeId,
+              itemOrder = nextOrder++,
+            ),
+          )
+        }
+      }
     }
   }
 

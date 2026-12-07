@@ -35,6 +35,7 @@ import app.campfire.core.time.GrandFatherTime
 import app.campfire.libraries.api.LibraryRepository
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.libraries.api.screen.LibraryScreen
+import app.campfire.offline.DownloadContent
 import app.campfire.offline.Downloads
 import app.campfire.offline.observeByItem
 import app.campfire.podcasts.api.RemoteEpisodeDownloadTracker
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 internal const val INVALID_ITEM_COUNT = -1
 
@@ -231,6 +233,7 @@ class LibraryPresenter(
     return LibraryUiState(
       isPodcastLibrary = isPodcastLibrary,
       canAddPodcasts = canAddPodcasts,
+      canDownload = currentUser.canDownload,
       lazyPagingItems = lazyPagingItems,
       totalItemCount = totalItemCount,
       sort = sort,
@@ -285,6 +288,26 @@ class LibraryPresenter(
         is LibraryUiEvent.ItemClick -> {
           analytics.send(ContentSelected(ContentType.LibraryItem))
           navigator.goTo(LibraryItemScreen(event.libraryItem.id))
+        }
+
+        is LibraryUiEvent.DownloadItems -> {
+          if (!currentUser.canDownload) return@LibraryUiState
+          val contents = event.items
+            .filterNot { it.isEbookOnly }
+            .map { DownloadContent.Audiobook(it.id) }
+          if (contents.isNotEmpty()) {
+            analytics.send(ActionEvent("library_batch", "download"))
+            downloads.download(contents)
+          }
+        }
+
+        is LibraryUiEvent.DeleteDownloads -> {
+          if (event.items.isNotEmpty()) {
+            analytics.send(ActionEvent("library_batch", "delete_download"))
+            scope.launch {
+              event.items.forEach { downloads.deleteAll(it.id) }
+            }
+          }
         }
 
         LibraryUiEvent.ServerDownloadsClick -> navigator.goTo(PodcastDownloadQueueScreen)

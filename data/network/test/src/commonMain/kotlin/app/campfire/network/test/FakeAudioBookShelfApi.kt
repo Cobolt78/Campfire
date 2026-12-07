@@ -433,6 +433,13 @@ class FakeAudioBookShelfApi : AudioBookShelfApi {
     TODO("Not yet implemented")
   }
 
+  override suspend fun batchAddToPlaylist(
+    playlistId: String,
+    items: List<PlaylistItem.Minified>,
+  ): Result<PlaylistExpanded> {
+    TODO("Not yet implemented")
+  }
+
   override suspend fun removeFromPlaylist(
     playlistId: String,
     item: PlaylistItem.Minified,

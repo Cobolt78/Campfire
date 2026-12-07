@@ -138,12 +138,24 @@ class AndroidOfflineDownloadManager(
         .setData(payload)
         .build()
 
-      DownloadService.sendAddDownload(
-        application,
-        CampfireDownloadService::class.java,
-        request,
-        true,
-      )
+      try {
+        DownloadService.sendAddDownload(
+          application,
+          CampfireDownloadService::class.java,
+          request,
+          true,
+        )
+      } catch (_: IllegalStateException) {
+        // Android 12+ can refuse a foreground service start from transitional states.
+        runCatching {
+          DownloadService.sendAddDownload(
+            application,
+            CampfireDownloadService::class.java,
+            request,
+            false,
+          )
+        }
+      }
     }
   }
 
@@ -171,12 +183,23 @@ class AndroidOfflineDownloadManager(
       .setData(payload)
       .build()
 
-    DownloadService.sendAddDownload(
-      application,
-      CampfireDownloadService::class.java,
-      request,
-      true,
-    )
+    try {
+      DownloadService.sendAddDownload(
+        application,
+        CampfireDownloadService::class.java,
+        request,
+        true,
+      )
+    } catch (_: IllegalStateException) {
+      runCatching {
+        DownloadService.sendAddDownload(
+          application,
+          CampfireDownloadService::class.java,
+          request,
+          false,
+        )
+      }
+    }
   }
 
   override fun delete(item: LibraryItem) {

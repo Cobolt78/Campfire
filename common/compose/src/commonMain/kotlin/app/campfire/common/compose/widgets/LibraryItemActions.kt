@@ -49,6 +49,7 @@ interface LibraryItemActions {
     pointer: Offset?,
     overlayHost: OverlayHost,
     snackbarHost: SnackbarHostState,
+    onStartBatchSelect: ((LibraryItem) -> Unit)? = null,
   )
 }
 
@@ -58,6 +59,12 @@ fun interface LibraryItemActionsFactory {
 }
 
 val LocalLibraryItemActions = staticCompositionLocalOf<LibraryItemActions?> { null }
+
+/**
+ * Optional callback to enter batch multi-select mode pre-selecting a long-pressed item.
+ * When provided on supported screens, [LibraryItemActions] offers a "Select multiple" option.
+ */
+val LocalBatchSelectStarter = staticCompositionLocalOf<((LibraryItem) -> Unit)?> { null }
 
 /**
  * Opens [item]'s actions, with the pointer's window position for a right click and null for a long
@@ -70,10 +77,22 @@ fun rememberLibraryItemActionsOpener(item: LibraryItem): ((pointer: Offset?) -> 
 
   val overlayHost = LocalOverlayHost.current
   val snackbarHost = LocalSnackBarHost.current
+  val startBatchSelect = LocalBatchSelectStarter.current
   val scope = rememberCoroutineScope()
   val currentItem by rememberUpdatedState(item)
+  val currentStartBatchSelect by rememberUpdatedState(startBatchSelect)
   return remember(actions, overlayHost, snackbarHost, scope) {
-    { pointer -> scope.launch { actions.show(currentItem, pointer, overlayHost, snackbarHost) } }
+    { pointer ->
+      scope.launch {
+        actions.show(
+          item = currentItem,
+          pointer = pointer,
+          overlayHost = overlayHost,
+          snackbarHost = snackbarHost,
+          onStartBatchSelect = currentStartBatchSelect,
+        )
+      }
+    }
   }
 }
 

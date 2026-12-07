@@ -25,8 +25,14 @@ import app.campfire.core.di.UserScope
 import app.campfire.core.filter.ContentFilter
 import app.campfire.core.lifecycle.ForegroundResumeTracker
 import app.campfire.core.lifecycle.NoOpForegroundResumeTracker
+import app.campfire.core.model.LibraryItem
+import app.campfire.core.model.Series
+import app.campfire.core.model.sortedBySeriesSequence
 import app.campfire.core.time.FatherTime
 import app.campfire.core.time.GrandFatherTime
+import app.campfire.offline.DownloadContent
+import app.campfire.offline.Downloads
+import app.campfire.offline.observeByItem
 import app.campfire.series.api.SeriesRepository
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.UserRepository
@@ -38,6 +44,7 @@ import com.slack.circuit.runtime.Navigator
 import dev.zacsweers.metro.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 internal const val INVALID_SERIES_COUNT = -1
 
@@ -48,6 +55,7 @@ class SeriesPresenter(
   private val navigator: Navigator,
   private val userRepository: UserRepository,
   private val seriesRepository: SeriesRepository,
+  private val downloads: Downloads,
   private val libraryViewSettings: LibraryViewSettings,
   private val analytics: Analytics,
   private val foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
@@ -127,6 +135,13 @@ class SeriesPresenter(
       ).map { it ?: INVALID_SERIES_COUNT }
     }.collectAsState(INVALID_SERIES_COUNT)
 
+    val offlineStates by remember {
+      downloads.observeByItem()
+    }.collectAsState(emptyMap())
+
+    var seriesActionsTarget by remember { mutableStateOf<Series?>(null) }
+    var seriesActionsBooks by remember { mutableStateOf<List<LibraryItem>?>(null) }
+
     return SeriesUiState(
       totalCount = totalSeriesCount,
       lazyPagingItems = lazyPagingItems,
@@ -134,11 +149,43 @@ class SeriesPresenter(
       sortMode = sortMode,
       sortDirection = sortDirection,
       displayState = displayState,
+      canDownload = currentUser.canDownload,
+      offlineStates = offlineStates,
+      seriesActionsTarget = seriesActionsTarget,
+      seriesActionsBooks = seriesActionsBooks,
     ) { event ->
       when (event) {
         is SeriesUiEvent.SeriesClicked -> {
           analytics.send(ContentSelected(ContentType.Series))
           navigator.goTo(SeriesDetailScreen(event.series.id, event.series.name))
+        }
+
+        is SeriesUiEvent.SeriesLongClicked -> {
+          seriesActionsTarget = event.series
+          seriesActionsBooks = null
+          scope.launch {
+            val resolved = seriesRepository.getSeriesLibraryItems(event.series.id)
+              .ifEmpty { event.series.books?.sortedBySeriesSequence(event.series.id).orEmpty() }
+            if (seriesActionsTarget?.id == event.series.id) {
+              seriesActionsBooks = resolved
+            }
+          }
+        }
+
+        SeriesUiEvent.DismissSeriesActions -> {
+          seriesActionsTarget = null
+          seriesActionsBooks = null
+        }
+
+        is SeriesUiEvent.DownloadSeries -> {
+          if (!currentUser.canDownload || event.items.isEmpty()) return@SeriesUiState
+          val contents = event.items
+            .filterNot { it.isEbookOnly }
+            .map { DownloadContent.Audiobook(it.id) }
+          if (contents.isNotEmpty()) {
+            analytics.send(ActionEvent("series_list", "download"))
+            downloads.download(contents)
+          }
         }
 
         is SeriesUiEvent.FilterChanged -> {

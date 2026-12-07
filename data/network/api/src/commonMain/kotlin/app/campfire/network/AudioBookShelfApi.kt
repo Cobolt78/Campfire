@@ -411,6 +411,11 @@ interface AudioBookShelfApi {
     item: PlaylistItem.Minified,
   ): Result<PlaylistExpanded>
 
+  suspend fun batchAddToPlaylist(
+    playlistId: String,
+    items: List<PlaylistItem.Minified>,
+  ): Result<PlaylistExpanded>
+
   suspend fun removeFromPlaylist(
     playlistId: String,
     item: PlaylistItem.Minified,

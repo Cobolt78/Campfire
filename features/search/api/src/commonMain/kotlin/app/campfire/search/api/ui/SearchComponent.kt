@@ -17,6 +17,7 @@ interface SearchComponent {
   @Composable
   fun ResultContent(
     textFieldState: TextFieldState,
+    submitTrigger: Int,
   )
 }
 

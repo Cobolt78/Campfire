@@ -88,6 +88,11 @@ interface PlaylistsRepository {
     item: Playlist.Item.Minified,
   ): Result<Unit>
 
+  suspend fun batchAddToPlaylist(
+    playlistId: PlaylistId,
+    items: List<Playlist.Item.Minified>,
+  ): Result<Unit> = Result.success(Unit)
+
   /**
    * Remove an item from a playlist
    * @param playlistId the id of the playlist

@@ -18,7 +18,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Dp
@@ -32,14 +36,20 @@ import app.campfire.common.compose.extensions.plus
 import app.campfire.common.compose.layout.DefaultAdaptiveColumnSize
 import app.campfire.common.compose.layout.LargeAdaptiveColumnSize
 import app.campfire.common.compose.layout.LazyCampfireGrid
+import app.campfire.common.compose.permission.PermissionState
+import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
 import app.campfire.common.compose.widgets.ContentPagingScaffold
 import app.campfire.common.compose.widgets.ContentPagingScaffoldScope
 import app.campfire.common.compose.widgets.FilterBar
 import app.campfire.common.compose.widgets.ItemCollectionCard
 import app.campfire.common.compose.widgets.ItemCollectionGridCard
+import app.campfire.common.compose.widgets.dialog.ConfirmDownloadSeriesDialog
+import app.campfire.common.compose.widgets.sheets.SeriesActionsBottomSheet
 import app.campfire.common.screens.SeriesScreen
 import app.campfire.core.di.UserScope
 import app.campfire.core.filter.ContentFilter
+import app.campfire.core.model.LibraryItem
+import app.campfire.core.model.Playlist
 import app.campfire.core.model.Series
 import app.campfire.core.model.sortedBySeriesSequence
 import app.campfire.core.settings.ContentSortMode
@@ -50,6 +60,7 @@ import app.campfire.core.settings.SortDirection
 import app.campfire.filters.ContentFilterResult
 import app.campfire.filters.ContentFilterUi
 import app.campfire.filters.SortModeUi
+import app.campfire.playlists.api.dialog.AddToPlaylistDialog
 import app.campfire.ui.appbar.CampfireAppBar
 import app.campfire.ui.navigation.bar.AttachScrollBehaviorToLocalNavigationBar
 import app.campfire.ui.navigation.bar.CampfireNavigationBarWindowInsets
@@ -69,6 +80,7 @@ fun Series(
   campfireAppBar: CampfireAppBar,
   contentFilterUi: ContentFilterUi,
   sortModeUi: SortModeUi,
+  addToPlaylistDialog: AddToPlaylistDialog,
   modifier: Modifier = Modifier,
 ) {
   val scope = rememberCoroutineScope()
@@ -77,6 +89,20 @@ fun Series(
   AttachScrollBehaviorToLocalNavigationBar(appBarBehavior)
 
   val overlayHost = LocalOverlayHost.current
+  var downloadDialogBooks by remember { mutableStateOf<List<LibraryItem>?>(null) }
+  var playlistDialogTitleAndItems by remember {
+    mutableStateOf<Pair<String, List<LibraryItem>>?>(null)
+  }
+  var pendingDownloadBooks by remember { mutableStateOf<List<LibraryItem>>(emptyList()) }
+
+  val postNotificationPermissionState = rememberPostNotificationPermissionState { granted ->
+    if (granted && pendingDownloadBooks.isNotEmpty()) {
+      state.eventSink(SeriesUiEvent.DownloadSeries(pendingDownloadBooks))
+      pendingDownloadBooks = emptyList()
+      downloadDialogBooks = null
+    }
+  }
+
   Scaffold(
     topBar = {
       // Injected appbar that injects its own presenter to consistently load its state
@@ -99,6 +125,7 @@ fun Series(
       sortDirection = state.sortDirection,
       displayState = state.displayState,
       onSeriesClick = { state.eventSink(SeriesUiEvent.SeriesClicked(it)) },
+      onSeriesLongClick = { state.eventSink(SeriesUiEvent.SeriesLongClicked(it)) },
       onFilterClick = {
         scope.launch {
           val result = contentFilterUi.showContentFilterBottomSheet(
@@ -130,6 +157,56 @@ fun Series(
       contentPadding = paddingValues,
     )
   }
+
+  state.seriesActionsTarget?.let { targetSeries ->
+    SeriesActionsBottomSheet(
+      seriesName = targetSeries.name,
+      books = state.seriesActionsBooks,
+      canDownload = state.canDownload,
+      onDownloadSeries = { books ->
+        state.eventSink(SeriesUiEvent.DismissSeriesActions)
+        downloadDialogBooks = books
+      },
+      onAddSeriesToPlaylist = { books ->
+        state.eventSink(SeriesUiEvent.DismissSeriesActions)
+        playlistDialogTitleAndItems = targetSeries.name to books
+      },
+      onDismiss = { state.eventSink(SeriesUiEvent.DismissSeriesActions) },
+    )
+  }
+
+  downloadDialogBooks?.let { books ->
+    val (completedItems, unlistenedItems) = remember(books, state.offlineStates) {
+      val notDownloaded = books.filter { item ->
+        !item.isEbookOnly &&
+          state.offlineStates[item.id]?.audiobook?.let { it.isAvailable || it.isInProgress } != true
+      }
+      notDownloaded.partition { it.userMediaProgress?.isFinished == true }
+    }
+    ConfirmDownloadSeriesDialog(
+      unlistenedItems = unlistenedItems,
+      completedItems = completedItems,
+      onConfirm = { itemsToDownload ->
+        if (postNotificationPermissionState is PermissionState.Granted) {
+          state.eventSink(SeriesUiEvent.DownloadSeries(itemsToDownload))
+          downloadDialogBooks = null
+        } else {
+          pendingDownloadBooks = itemsToDownload
+          postNotificationPermissionState.launchPermissionRequest()
+        }
+      },
+      onDismissRequest = { downloadDialogBooks = null },
+    )
+  }
+
+  playlistDialogTitleAndItems?.let { (seriesTitle, books) ->
+    addToPlaylistDialog.Content(
+      items = books.map { Playlist.Item.Minified(-1, it.id, null) },
+      itemTitle = seriesTitle,
+      onDismiss = { playlistDialogTitleAndItems = null },
+      modifier = Modifier,
+    )
+  }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -142,6 +219,7 @@ private fun LoadedState(
   sortDirection: SortDirection,
   displayState: GroupDisplayState,
   onSeriesClick: (Series) -> Unit,
+  onSeriesLongClick: (Series) -> Unit,
   onFilterClick: () -> Unit,
   onSortClick: () -> Unit,
   onDisplayStateClick: () -> Unit,
@@ -186,6 +264,7 @@ private fun LoadedState(
               ?.sortedBySeriesSequence(series.id)
               ?: emptyList(),
             onClick = { onSeriesClick(series) },
+            onLongClick = { onSeriesLongClick(series) },
             modifier = Modifier
               .fillMaxWidth()
               .animateItem(),
@@ -199,6 +278,7 @@ private fun LoadedState(
               ?.sortedBySeriesSequence(series.id)
               ?: emptyList(),
             onClick = { onSeriesClick(series) },
+            onLongClick = { onSeriesLongClick(series) },
             modifier = Modifier
               .fillMaxWidth()
               .animateItem(),

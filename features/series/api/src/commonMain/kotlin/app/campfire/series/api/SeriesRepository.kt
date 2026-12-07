@@ -45,6 +45,8 @@ interface SeriesRepository {
 
   fun observeSeriesLibraryItems(seriesId: String): Flow<List<LibraryItem>>
 
+  suspend fun getSeriesLibraryItems(seriesId: String): List<LibraryItem> = emptyList()
+
   fun observeContinueSeries(): Flow<List<Series>>
 
   suspend fun refreshContinueSeries(): Result<Unit>
