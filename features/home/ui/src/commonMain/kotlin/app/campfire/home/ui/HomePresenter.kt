@@ -61,6 +61,8 @@ import app.campfire.offline.DownloadContent
 import app.campfire.offline.Downloads
 import app.campfire.offline.ItemDownloads
 import app.campfire.offline.observeByItem
+import app.campfire.series.api.SeriesRepository
+import app.campfire.series.api.resolveContinueSeries
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressKey
 import app.campfire.user.api.MediaProgressRepository
@@ -105,6 +107,7 @@ class HomePresenter(
   private val libraryViewSettings: LibraryViewSettings,
   private val analytics: Analytics,
   private val appUpdateSource: AppUpdateSource,
+  private val seriesRepository: SeriesRepository,
   private val batteryOptimization: BatteryOptimization = NoOpBatteryOptimization(),
   private val foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
   private val fatherTime: FatherTime = GrandFatherTime,
@@ -150,6 +153,7 @@ class HomePresenter(
     var retainedUserMediaProgress by rememberRetained {
       mutableStateOf<PersistentMap<MediaProgressKey, MediaProgress>>(persistentMapOf())
     }
+    var retainedContinueSeries by rememberRetained { mutableStateOf<List<Series>>(emptyList()) }
     var retainedOfflineDownloads by rememberRetained {
       mutableStateOf<PersistentMap<LibraryItemId, ItemDownloads>>(persistentMapOf())
     }
@@ -243,12 +247,18 @@ class HomePresenter(
         .onEach { retainedUserMediaProgress = it }
     }.collectAsState(retainedUserMediaProgress)
 
+    val continueSeries by remember {
+      seriesRepository.observeContinueSeries()
+        .onEach { retainedContinueSeries = it }
+    }.collectAsState(retainedContinueSeries)
+
     val feed by produceState(
       initialValue = if (retainedFeed is FeedResponse.Success) retainedFeed else domainFeed.map { persistentListOf() },
       domainFeed,
       shelfEntities,
       completedDownloadEntries,
       userMediaProgress,
+      continueSeries,
       upcomingReleases,
       downloadsSortModeRaw,
       downloadsSortAscending,
@@ -269,7 +279,14 @@ class HomePresenter(
 
           val withEnhancedContinue = enhanceContinueListeningShelf(uiShelves, completedDownloads, userMediaProgress)
           val withEnhancedListenAgain = enhanceListenAgainShelf(withEnhancedContinue, completedDownloads, userMediaProgress)
-          val withUpcoming = insertUpcomingShelf(withEnhancedListenAgain, upcomingReleases).toMutableList()
+          val hasPodcastShelf = shelves.any { it.type == ShelfType.PODCAST || it.type == ShelfType.EPISODE }
+          val withEnhancedSeries = enhanceContinueSeriesShelf(
+            shelves = withEnhancedListenAgain,
+            continueSeries = continueSeries,
+            userMediaProgress = userMediaProgress,
+            hasPodcastShelf = hasPodcastShelf,
+          )
+          val withUpcoming = insertUpcomingShelf(withEnhancedSeries, upcomingReleases).toMutableList()
 
           if (completedDownloadEntries.isNotEmpty()) {
             val sortMode = DownloadsSort.fromStorageKey(downloadsSortModeRaw)
@@ -723,4 +740,102 @@ private fun enhanceListenAgainShelf(
   }
 
   return shelves
+}
+
+private fun enhanceContinueSeriesShelf(
+  shelves: List<UiShelf<ShelfEntity>>,
+  continueSeries: List<Series>,
+  userMediaProgress: Map<MediaProgressKey, MediaProgress>,
+  hasPodcastShelf: Boolean,
+): List<UiShelf<ShelfEntity>> {
+  if (continueSeries.isEmpty()) return shelves
+
+  val itemProgress = buildMap {
+    userMediaProgress.forEach { (key, prog) ->
+      if (key.episodeId == null || !containsKey(key.libraryItemId)) {
+        put(key.libraryItemId, prog)
+      }
+    }
+  }
+  val resolved = resolveContinueSeries(continueSeries, itemProgress)
+    .sortedByDescending { it.lastReadTimestamp }
+  if (resolved.isEmpty()) return shelves
+
+  val continueSeriesIndex = shelves.indexOfFirst {
+    it.id.startsWith(ShelfIds.ContinueSeries)
+  }
+
+  if (continueSeriesIndex >= 0) {
+    val shelf = shelves[continueSeriesIndex]
+    val updatedEntitiesState: LoadState<List<ShelfEntity>> = when (val state = shelf.entities) {
+      is LoadState.Loaded<List<ShelfEntity>> -> {
+        val currentEntities = state.data
+        val isSeriesCardShelf = currentEntities.isNotEmpty() && currentEntities.all { it is Series }
+
+        if (isSeriesCardShelf) {
+          val existingSeriesIds = currentEntities.mapNotNullTo(HashSet()) { (it as? Series)?.id }
+          val missingSeries = resolved
+            .filter { it.series.id !in existingSeriesIds }
+            .map { it.series }
+          LoadState.Loaded(currentEntities + missingSeries)
+        } else {
+          val existingItemIds = currentEntities.mapNotNullTo(HashSet()) { (it as? LibraryItem)?.id }
+          val existingSeriesIds = buildSet {
+            currentEntities.forEach { entity ->
+              val item = entity as? LibraryItem ?: return@forEach
+              item.media.metadata.seriesSequence?.id?.let(::add)
+              continueSeries.forEach { s ->
+                if (s.books.orEmpty().any { it.id == item.id }) {
+                  add(s.id)
+                }
+              }
+            }
+          }
+          val missingBooks = resolved
+            .filter { entry ->
+              entry.nextUpBook.id !in existingItemIds &&
+                entry.series.id !in existingSeriesIds
+            }
+            .map { it.nextUpBook }
+          LoadState.Loaded(currentEntities + missingBooks)
+        }
+      }
+
+      is LoadState.Error -> {
+        LoadState.Loaded(resolved.map { it.nextUpBook })
+      }
+
+      else -> state
+    }
+
+    val updatedShelf = UiShelf<ShelfEntity>(
+      id = shelf.id,
+      label = shelf.label,
+      total = when (updatedEntitiesState) {
+        is LoadState.Loaded<List<ShelfEntity>> -> updatedEntitiesState.data.size
+        else -> shelf.total
+      },
+      entities = updatedEntitiesState,
+    )
+    return shelves.toMutableList().apply {
+      set(continueSeriesIndex, updatedShelf)
+    }
+  }
+
+  if (hasPodcastShelf) return shelves
+
+  val synthesizedShelf = UiShelf<ShelfEntity>(
+    id = ShelfIds.ContinueSeries,
+    label = "Continue Series",
+    total = resolved.size,
+    entities = LoadState.Loaded(resolved.map { it.nextUpBook }),
+  )
+  val anchorIndex = shelves.indexOfLast {
+    it.id.startsWith(ShelfIds.ListenAgain) || it.id.startsWith(ShelfIds.ContinueListening)
+  }
+  return if (anchorIndex >= 0) {
+    shelves.toMutableList().apply { add(anchorIndex + 1, synthesizedShelf) }
+  } else {
+    listOf(synthesizedShelf) + shelves
+  }
 }

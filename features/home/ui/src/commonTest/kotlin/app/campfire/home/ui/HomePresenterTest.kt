@@ -55,6 +55,7 @@ import assertk.assertions.prop
 import app.campfire.bookinfo.api.BookInfoRegistry
 import app.campfire.home.api.HomeRepository
 import app.campfire.libraries.test.FakeLibraryItemRepository
+import app.campfire.series.test.FakeSeriesRepository
 import app.campfire.settings.test.TestLibraryViewSettings
 import com.slack.circuit.test.FakeNavigator
 import com.slack.circuit.test.test
@@ -75,6 +76,7 @@ class HomePresenterTest {
   val downloads = FakeDownloads()
   val mediaProgressRepository = FakeMediaProgressRepository()
   val libraryItemRepository = FakeLibraryItemRepository()
+  val seriesRepository = FakeSeriesRepository()
   val libraryViewSettings = TestLibraryViewSettings()
   val fakeAppUpdateSource = object : AppUpdateSource {
     override val isSupported: Boolean = true
@@ -86,6 +88,7 @@ class HomePresenterTest {
     repository: HomeRepository,
     registry: BookInfoRegistry = FakeBookInfoRegistry(),
     updateSource: AppUpdateSource = fakeAppUpdateSource,
+    seriesRepo: app.campfire.series.api.SeriesRepository = seriesRepository,
     batteryOptimization: BatteryOptimization = NoOpBatteryOptimization(),
     foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
     itemRepository: app.campfire.libraries.api.LibraryItemRepository = libraryItemRepository,
@@ -100,6 +103,7 @@ class HomePresenterTest {
       libraryViewSettings = libraryViewSettings,
       analytics = analytics,
       appUpdateSource = updateSource,
+      seriesRepository = seriesRepo,
       batteryOptimization = batteryOptimization,
       foregroundResumeTracker = foregroundResumeTracker,
     )
@@ -729,6 +733,55 @@ class HomePresenterTest {
       reset.eventSink(HomeUiEvent.ToggleReorderShelves)
       val done = awaitItem()
       assertThat(done.isReorderingShelves).isFalse()
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun present_continueSeriesShelf_mergesLocalContinueSeriesMissingFromServer() = runTest {
+    val book1 = libraryItem(id = "book-s1-2")
+    val book2 = libraryItem(id = "book-s2-2")
+    val book3Done = libraryItem(id = "book-s3-1")
+    val book3Next = libraryItem(id = "book-s3-2")
+
+    val series1 = series(id = "s1", name = "Series 1", books = listOf(book1), inProgress = true, firstBookUnreadId = book1.id)
+    val series2 = series(id = "s2", name = "Series 2", books = listOf(book2), inProgress = true, firstBookUnreadId = book2.id)
+    val series3 = series(
+      id = "s3",
+      name = "Series 3",
+      books = listOf(book3Done, book3Next),
+      inProgress = true,
+      firstBookUnreadId = book3Next.id,
+    )
+    seriesRepository.continueSeriesFlow.tryEmit(listOf(series1, series2, series3))
+    mediaProgressRepository.allProgressFlow.tryEmit(
+      listOf(
+        mediaProgress(libraryItemId = book3Done.id, progress = 1f, isFinished = true),
+      ),
+    )
+
+    val serverShelves = listOf(shelf("continue-series_u1_l1", "Continue Series", 2))
+    val repository = FakeHomeRepository(
+      homeFeedFlowFactory = { flowOf(FeedResponse.Success(serverShelves)) },
+      mediaProgressFlowFactory = { emptyFlow() },
+      shelfEntityFlowFactory = { _, _ -> flowOf(listOf(book1, book2)) },
+    )
+    val presenter = createPresenter(repository)
+
+    presenter.test {
+      var loaded = awaitItem()
+      while (
+        (loaded.homeFeed as? FeedResponse.Success)?.data?.firstOrNull()?.let { s ->
+          (s.entities as? LoadState.Loaded)?.data?.size
+        } != 3
+      ) {
+        loaded = awaitItem()
+      }
+
+      val shelf = (loaded.homeFeed as FeedResponse.Success).data.single()
+      assertThat(shelf.total).isEqualTo(3)
+      val entityIds = ((shelf.entities as LoadState.Loaded).data as List<*>).map { (it as app.campfire.core.model.LibraryItem).id }
+      assertThat(entityIds).containsExactly(book1.id, book2.id, book3Next.id)
       cancelAndIgnoreRemainingEvents()
     }
   }

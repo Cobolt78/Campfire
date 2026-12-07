@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.1] - 2026-12-07
+
+### Added
+
+- Persistent Search batch selection across queries: books marked in Search stay remembered when clearing or changing your search query (`1 selected`, `2 selected`, ...) so you can stage books across multiple searches before downloading or adding to a playlist
+
+### Changed
+
+- Batch multi-select buttons in Search, Library, Series Detail, and Author Detail now start in selection mode with 0 items selected on first tap and select all on a second tap
+- [Android] Offline downloads now process sequentially one transfer at a time (`maxParallelDownloads = 1`) in enqueue order
+
+### Fixed
+
+- [Android] Dismissing the update notification card via X now persists cleanly instead of bouncing back (removed an internal change-listener self-trigger loop and automatic dismissal reset in `GitHubAppUpdateSource`)
+- Home screen's "Continue Series" shelf now merges locally resolved paused series with the server shelf so Home and the Continue Series screen display the same books
+
 ## [1.3.1-rc4] - 2026-12-07
 
 ### Fixed

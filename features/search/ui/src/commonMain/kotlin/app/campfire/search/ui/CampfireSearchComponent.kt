@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,6 +49,7 @@ import dev.zacsweers.metro.Inject
 class CampfireSearchComponent(
   private val searchPresenterFactory: SearchPresenterFactory,
   private val addToPlaylistDialog: AddToPlaylistDialog,
+  private val batchSelectionHolder: SearchBatchSelectionHolder,
 ) : SearchComponent {
 
   @Composable
@@ -78,36 +78,33 @@ class CampfireSearchComponent(
     state: SearchUiState,
   ) = SharedElementTransitionLayout {
     val eventSink = state.eventSink
-    val selectedIds = remember { mutableStateListOf<LibraryItemId>() }
-    val isSelecting = selectedIds.isNotEmpty()
+    val isSelecting = batchSelectionHolder.isSelectionMode
+    val selectedItems = batchSelectionHolder.selectedItems.values.toList()
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var pendingDownloadItems by remember { mutableStateOf<List<LibraryItem>>(emptyList()) }
+    var pendingDownloadFromBatch by remember { mutableStateOf(false) }
     var seriesDownloadBooks by remember { mutableStateOf<List<LibraryItem>?>(null) }
     var seriesPlaylistTarget by remember { mutableStateOf<Pair<String, List<LibraryItem>>?>(null) }
 
-    LaunchedEffect(state.query) {
-      selectedIds.clear()
-    }
-
     OverlayPriorityBackHandler(enabled = isSelecting) {
-      selectedIds.clear()
+      batchSelectionHolder.clearAndExit()
     }
 
     val postNotificationPermissionState = rememberPostNotificationPermissionState { granted ->
       if (granted && pendingDownloadItems.isNotEmpty()) {
         eventSink(SearchUiEvent.DownloadItems(pendingDownloadItems))
         pendingDownloadItems = emptyList()
-        selectedIds.clear()
-        seriesDownloadBooks = null
+        if (pendingDownloadFromBatch) {
+          batchSelectionHolder.clearAndExit()
+          pendingDownloadFromBatch = false
+        } else {
+          seriesDownloadBooks = null
+        }
       }
     }
 
     val resultBooks = (state.searchResult as? SearchResult.Success)?.books.orEmpty()
-    val selectedItems = remember(resultBooks, selectedIds.toList()) {
-      val idSet = selectedIds.toHashSet()
-      resultBooks.filter { it.id in idSet }
-    }
     val hasUndownloadedSelected = remember(selectedItems, state.offlineStates) {
       selectedItems.any { item ->
         !item.isEbookOnly &&
@@ -123,9 +120,7 @@ class CampfireSearchComponent(
     Box(modifier = Modifier.fillMaxSize()) {
       CompositionLocalProvider(
         LocalBatchSelectStarter provides { item ->
-          if (item.id !in selectedIds) {
-            selectedIds.add(item.id)
-          }
+          batchSelectionHolder.startSelectionWith(item)
         },
       ) {
         SearchResultContent(
@@ -136,13 +131,9 @@ class CampfireSearchComponent(
           matchingRecentSearches = state.matchingRecentSearches,
           isSearchingRemote = state.isSearchingRemote,
           isSelectable = isSelecting,
-          isSelected = { it in selectedIds },
+          isSelected = { it in batchSelectionHolder.selectedItems },
           onSelectAllBooks = {
-            resultBooks.forEach { book ->
-              if (book.id !in selectedIds) {
-                selectedIds.add(book.id)
-              }
-            }
+            batchSelectionHolder.onHeaderSelectClick(resultBooks)
           },
           onSeriesLongClick = { series -> eventSink(SearchUiEvent.SeriesLongClicked(series)) },
           onRecentSearchClick = { eventSink(SearchUiEvent.OnRecentSearchClick(it)) },
@@ -150,11 +141,7 @@ class CampfireSearchComponent(
           onClearRecentSearches = { eventSink(SearchUiEvent.OnClearRecentSearches) },
           onBookClick = { book ->
             if (isSelecting) {
-              if (book.id in selectedIds) {
-                selectedIds.remove(book.id)
-              } else {
-                selectedIds.add(book.id)
-              }
+              batchSelectionHolder.toggleItem(book)
             } else {
               eventSink(SearchUiEvent.OnBookClick(book))
             }
@@ -178,15 +165,9 @@ class CampfireSearchComponent(
           canDownload = state.canDownload,
           hasUndownloadedSelected = hasUndownloadedSelected,
           hasDownloadedSelected = hasDownloadedSelected,
-          onClose = { selectedIds.clear() },
+          onClose = { batchSelectionHolder.clearAndExit() },
           onSelectAll = {
-            val allIds = resultBooks.map { it.id }
-            if (selectedIds.size == allIds.size) {
-              selectedIds.clear()
-            } else {
-              selectedIds.clear()
-              selectedIds.addAll(allIds)
-            }
+            batchSelectionHolder.toggleSelectAll(resultBooks)
           },
           onDownloadSelected = {
             val targets = selectedItems.filter {
@@ -196,8 +177,9 @@ class CampfireSearchComponent(
             if (targets.isNotEmpty()) {
               if (postNotificationPermissionState is PermissionState.Granted) {
                 eventSink(SearchUiEvent.DownloadItems(targets))
-                selectedIds.clear()
+                batchSelectionHolder.clearAndExit()
               } else {
+                pendingDownloadFromBatch = true
                 pendingDownloadItems = targets
                 postNotificationPermissionState.launchPermissionRequest()
               }
@@ -224,7 +206,7 @@ class CampfireSearchComponent(
             onClick = {
               eventSink(SearchUiEvent.DeleteDownloads(selectedItems))
               showDeleteConfirmation = false
-              selectedIds.clear()
+              batchSelectionHolder.clearAndExit()
             },
           ) {
             Text("Remove")
@@ -244,7 +226,7 @@ class CampfireSearchComponent(
         itemTitle = "${selectedItems.size} selected book${if (selectedItems.size == 1) "" else "s"}",
         onDismiss = {
           showPlaylistDialog = false
-          selectedIds.clear()
+          batchSelectionHolder.clearAndExit()
         },
         modifier = Modifier,
       )
@@ -283,6 +265,7 @@ class CampfireSearchComponent(
             eventSink(SearchUiEvent.DownloadItems(itemsToDownload))
             seriesDownloadBooks = null
           } else {
+            pendingDownloadFromBatch = false
             pendingDownloadItems = itemsToDownload
             postNotificationPermissionState.launchPermissionRequest()
           }

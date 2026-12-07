@@ -120,7 +120,7 @@ interface ExoPlayerAppComponent {
       httpDataSourceFactory,
       Executors.newFixedThreadPool(numCpus),
     ).apply {
-      maxParallelDownloads = numCpus
+      maxParallelDownloads = 1
       // Set on the manager's own thread; later changes go through DownloadRequirementsObserver
       requirements = downloadRequirements(wifiOnly = mobileDataSettings.downloadOnWifiOnly)
       if (workOffline.isOffline()) pauseDownloads()

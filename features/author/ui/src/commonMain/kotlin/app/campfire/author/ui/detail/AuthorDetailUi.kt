@@ -94,7 +94,8 @@ fun AuthorDetail(
   val allItems = (state.authorContentState as? LoadState.Loaded)?.data?.libraryItems.orEmpty()
 
   val selectedIds = remember { mutableStateListOf<LibraryItemId>() }
-  val isSelecting = selectedIds.isNotEmpty()
+  var isSelectionMode by remember { mutableStateOf(false) }
+  val isSelecting = isSelectionMode || selectedIds.isNotEmpty()
   var showPlaylistDialog by remember { mutableStateOf(false) }
   var showDeleteConfirmation by remember { mutableStateOf(false) }
   var pendingDownloadItems by remember { mutableStateOf<List<LibraryItem>>(emptyList()) }
@@ -104,11 +105,13 @@ fun AuthorDetail(
       eventSink(AuthorDetailUiEvent.DownloadItems(pendingDownloadItems))
       pendingDownloadItems = emptyList()
       selectedIds.clear()
+      isSelectionMode = false
     }
   }
 
   OverlayPriorityBackHandler(enabled = isSelecting) {
     selectedIds.clear()
+    isSelectionMode = false
   }
 
   val selectedItems = remember(allItems, selectedIds.toList()) {
@@ -150,7 +153,10 @@ fun AuthorDetail(
             canDownload = state.canDownload,
             hasUndownloadedSelected = hasUndownloaded,
             hasDownloadedSelected = hasDownloaded,
-            onClose = { selectedIds.clear() },
+            onClose = {
+              selectedIds.clear()
+              isSelectionMode = false
+            },
             onSelectAll = {
               val allIds = allItems.map { it.id }
               if (selectedIds.size == allIds.size) {
@@ -168,6 +174,7 @@ fun AuthorDetail(
                 if (postNotificationPermissionState is PermissionState.Granted) {
                   eventSink(AuthorDetailUiEvent.DownloadItems(targets))
                   selectedIds.clear()
+                  isSelectionMode = false
                 } else {
                   pendingDownloadItems = targets
                   postNotificationPermissionState.launchPermissionRequest()
@@ -193,7 +200,7 @@ fun AuthorDetail(
                   IconButton(
                     onClick = {
                       selectedIds.clear()
-                      allItems.firstOrNull()?.let { selectedIds.add(it.id) }
+                      isSelectionMode = true
                     },
                   ) {
                     Icon(
@@ -231,6 +238,7 @@ fun AuthorDetail(
       is LoadState.Loaded -> {
         CompositionLocalProvider(
           LocalBatchSelectStarter provides { item ->
+            isSelectionMode = true
             if (item.id !in selectedIds) {
               selectedIds.add(item.id)
             }
@@ -275,6 +283,7 @@ fun AuthorDetail(
             eventSink(AuthorDetailUiEvent.DeleteDownloads(selectedItems))
             showDeleteConfirmation = false
             selectedIds.clear()
+            isSelectionMode = false
           },
         ) {
           Text("Remove")
@@ -295,6 +304,7 @@ fun AuthorDetail(
       onDismiss = {
         showPlaylistDialog = false
         selectedIds.clear()
+        isSelectionMode = false
       },
       modifier = Modifier,
     )

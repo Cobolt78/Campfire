@@ -124,7 +124,8 @@ fun LibraryUi(
   val gridState = rememberLazyGridState()
 
   val selectedItemsById = remember { mutableStateMapOf<LibraryItemId, LibraryItem>() }
-  val isSelecting = selectedItemsById.isNotEmpty()
+  var isSelectionMode by remember { mutableStateOf(false) }
+  val isSelecting = isSelectionMode || selectedItemsById.isNotEmpty()
   val selectedItems = selectedItemsById.values.toList()
   var showPlaylistDialog by remember { mutableStateOf(false) }
   var showDeleteConfirmation by remember { mutableStateOf(false) }
@@ -135,11 +136,13 @@ fun LibraryUi(
       state.eventSink(LibraryUiEvent.DownloadItems(pendingDownloadItems))
       pendingDownloadItems = emptyList()
       selectedItemsById.clear()
+      isSelectionMode = false
     }
   }
 
   OverlayPriorityBackHandler(enabled = isSelecting) {
     selectedItemsById.clear()
+    isSelectionMode = false
   }
 
   val hasUndownloadedSelected = !state.isPodcastLibrary && selectedItems.any { item ->
@@ -172,7 +175,10 @@ fun LibraryUi(
             canDownload = state.canDownload && !state.isPodcastLibrary,
             hasUndownloadedSelected = hasUndownloadedSelected,
             hasDownloadedSelected = hasDownloadedSelected,
-            onClose = { selectedItemsById.clear() },
+            onClose = {
+              selectedItemsById.clear()
+              isSelectionMode = false
+            },
             onSelectAll = {
               val loadedItems = (0 until state.lazyPagingItems.itemCount).mapNotNull {
                 state.lazyPagingItems.peek(it)
@@ -191,6 +197,7 @@ fun LibraryUi(
                 if (postNotificationPermissionState is PermissionState.Granted) {
                   state.eventSink(LibraryUiEvent.DownloadItems(targets))
                   selectedItemsById.clear()
+                  isSelectionMode = false
                 } else {
                   pendingDownloadItems = targets
                   postNotificationPermissionState.launchPermissionRequest()
@@ -252,6 +259,7 @@ fun LibraryUi(
     val sort = state.sort
     CompositionLocalProvider(
       LocalBatchSelectStarter provides { item ->
+        isSelectionMode = true
         selectedItemsById[item.id] = item
       },
     ) {
@@ -267,9 +275,18 @@ fun LibraryUi(
         isSelectable = isSelecting,
         isSelected = { it in selectedItemsById },
         onSelectAllClick = {
-          (0 until state.lazyPagingItems.itemCount).mapNotNull {
-            state.lazyPagingItems.peek(it)
-          }.forEach { selectedItemsById[it.id] = it }
+          if (!isSelectionMode) {
+            isSelectionMode = true
+          } else {
+            val loadedItems = (0 until state.lazyPagingItems.itemCount).mapNotNull {
+              state.lazyPagingItems.peek(it)
+            }
+            if (loadedItems.isNotEmpty() && selectedItemsById.size >= loadedItems.size) {
+              selectedItemsById.clear()
+            } else {
+              loadedItems.forEach { selectedItemsById[it.id] = it }
+            }
+          }
         },
         onItemClick = { item ->
           if (isSelecting) {
@@ -335,6 +352,7 @@ fun LibraryUi(
             state.eventSink(LibraryUiEvent.DeleteDownloads(selectedItems))
             showDeleteConfirmation = false
             selectedItemsById.clear()
+            isSelectionMode = false
           },
         ) {
           Text("Remove")
@@ -355,6 +373,7 @@ fun LibraryUi(
       onDismiss = {
         showPlaylistDialog = false
         selectedItemsById.clear()
+        isSelectionMode = false
       },
       modifier = Modifier,
     )
@@ -514,7 +533,7 @@ private fun ContentPagingScaffoldScope.LibraryGrid(
           sortDirection = sortDirection,
           onSortClick = onSortClick,
           trailingActions = {
-            if (!isSelectable && items.itemCount > 0) {
+            if (items.itemCount > 0) {
               IconButton(onClick = onSelectAllClick) {
                 Icon(
                   imageVector = CampfireIcons.Rounded.SelectAll,
@@ -614,7 +633,7 @@ private fun ContentPagingScaffoldScope.LibraryList(
         sortDirection = sortDirection,
         onSortClick = onSortClick,
         trailingActions = {
-          if (!isSelectable && items.itemCount > 0) {
+          if (items.itemCount > 0) {
             IconButton(onClick = onSelectAllClick) {
               Icon(
                 imageVector = CampfireIcons.Rounded.SelectAll,

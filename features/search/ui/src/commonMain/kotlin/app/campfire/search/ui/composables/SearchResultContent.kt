@@ -315,13 +315,11 @@ private fun SuccessContent(
               .weight(1f)
               .padding(vertical = 16.dp),
           )
-          if (!isSelectable) {
-            IconButton(onClick = onSelectAllBooks) {
-              Icon(
-                imageVector = CampfireIcons.Rounded.SelectAll,
-                contentDescription = "Select books",
-              )
-            }
+          IconButton(onClick = onSelectAllBooks) {
+            Icon(
+              imageVector = CampfireIcons.Rounded.SelectAll,
+              contentDescription = "Select books",
+            )
           }
         }
       }

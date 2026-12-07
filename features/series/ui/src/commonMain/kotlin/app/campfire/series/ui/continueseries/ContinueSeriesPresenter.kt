@@ -28,6 +28,7 @@ import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.offline.Downloads
 import app.campfire.offline.observeByItem
 import app.campfire.series.api.SeriesRepository
+import app.campfire.series.api.resolveContinueSeries
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressRepository
 import com.slack.circuit.codegen.annotations.CircuitInject
@@ -111,47 +112,14 @@ class ContinueSeriesPresenter(
         seriesRepository.observeContinueSeries(),
         mediaProgressRepository.observeAllProgress().map { it.associateBy { p -> p.libraryItemId } },
       ) { seriesList, progressMap ->
-        seriesList.mapNotNull { series ->
-          val books = series.books?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-          val total = books.size
-          val completedCount = books.count { book -> progressMap[book.id]?.isFinished == true }
-
-          val hasStartedAny = series.inProgress || books.any { book ->
-            val p = progressMap[book.id]
-            p != null && (p.isFinished || p.progress > 0 || p.currentTime > 0)
-          }
-          val hasActiveBook = books.any { book ->
-            val p = progressMap[book.id]
-            p != null && !p.isFinished && (p.progress > 0 || p.currentTime > 0)
-          } || progressMap.values.any { p ->
-            !p.isFinished && (p.progress > 0 || p.currentTime > 0) &&
-              books.any { it.id == p.libraryItemId }
-          }
-
-          if (!hasStartedAny || (completedCount >= total && series.firstBookUnreadId == null) || hasActiveBook) {
-            return@mapNotNull null
-          }
-
-          val nextUp = (series.firstBookUnreadId?.let { unreadId -> books.firstOrNull { it.id == unreadId } })
-            ?: books.firstOrNull { book ->
-              val p = progressMap[book.id]
-              p == null || !p.isFinished
-            } ?: books.first()
-
-          val nextUpProgress = progressMap[nextUp.id]
-          val lastReadTime = maxOf(
-            series.bookInProgressLastUpdate ?: 0L,
-            books.maxOfOrNull { progressMap[it.id]?.lastUpdate ?: 0L } ?: 0L,
-            series.updatedAt,
-          )
-
+        resolveContinueSeries(seriesList, progressMap).map { resolved ->
           ContinueSeriesItem(
-            series = series,
-            nextUpBook = nextUp,
-            nextUpBookProgress = nextUpProgress,
-            totalBooks = total,
-            completedBooks = completedCount,
-            lastReadTimestamp = lastReadTime,
+            series = resolved.series,
+            nextUpBook = resolved.nextUpBook,
+            nextUpBookProgress = resolved.nextUpBookProgress,
+            totalBooks = resolved.totalBooks,
+            completedBooks = resolved.completedBooks,
+            lastReadTimestamp = resolved.lastReadTimestamp,
           )
         }.let { list ->
           val comparator = when (sortMode) {

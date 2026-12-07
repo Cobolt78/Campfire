@@ -107,12 +107,14 @@ fun SeriesDetail(
   val seriesItems = state.seriesContentState.dataOrNull.orEmpty()
 
   val selectedIds = remember { mutableStateListOf<LibraryItemId>() }
-  val isSelecting = selectedIds.isNotEmpty()
+  var isSelectionMode by remember { mutableStateOf(false) }
+  val isSelecting = isSelectionMode || selectedIds.isNotEmpty()
   var showPlaylistDialog by remember { mutableStateOf(false) }
   var showDeleteConfirmation by remember { mutableStateOf(false) }
 
   OverlayPriorityBackHandler(enabled = isSelecting) {
     selectedIds.clear()
+    isSelectionMode = false
   }
 
   val selectedItems = remember(seriesItems, selectedIds.toList()) {
@@ -180,7 +182,10 @@ fun SeriesDetail(
             canDownload = state.canDownload,
             hasUndownloadedSelected = hasUndownloadedSelected,
             hasDownloadedSelected = hasDownloadedSelected,
-            onClose = { selectedIds.clear() },
+            onClose = {
+              selectedIds.clear()
+              isSelectionMode = false
+            },
             onSelectAll = {
               val allIds = seriesItems.map { it.id }
               if (selectedIds.size == allIds.size) {
@@ -198,6 +203,7 @@ fun SeriesDetail(
                 if (postNotificationPermissionState is PermissionState.Granted) {
                   eventSink(SeriesDetailUiEvent.DownloadSeries(targets))
                   selectedIds.clear()
+                  isSelectionMode = false
                 } else {
                   pendingDownloadItems = targets
                   postNotificationPermissionState.launchPermissionRequest()
@@ -224,7 +230,7 @@ fun SeriesDetail(
                   IconButton(
                     onClick = {
                       selectedIds.clear()
-                      seriesItems.firstOrNull()?.let { selectedIds.add(it.id) }
+                      isSelectionMode = true
                     },
                   ) {
                     Icon(
@@ -284,6 +290,7 @@ fun SeriesDetail(
       is LoadState.Loaded -> {
         CompositionLocalProvider(
           LocalBatchSelectStarter provides { item ->
+            isSelectionMode = true
             if (item.id !in selectedIds) {
               selectedIds.add(item.id)
             }
@@ -332,6 +339,7 @@ fun SeriesDetail(
             eventSink(SeriesDetailUiEvent.DeleteDownloads(selectedItems))
             showDeleteConfirmation = false
             selectedIds.clear()
+            isSelectionMode = false
           },
         ) {
           Text("Remove")
@@ -352,6 +360,7 @@ fun SeriesDetail(
       onDismiss = {
         showPlaylistDialog = false
         selectedIds.clear()
+        isSelectionMode = false
       },
       modifier = Modifier,
     )

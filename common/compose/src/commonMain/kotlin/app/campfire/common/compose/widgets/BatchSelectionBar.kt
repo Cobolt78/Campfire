@@ -95,12 +95,14 @@ fun BatchSelectionTopAppBar(
           }
         }
       }
-      IconButtonTooltip(text = "Add to playlist") {
-        IconButton(onClick = onAddToPlaylistSelected) {
-          Icon(
-            imageVector = CampfireIcons.Rounded.PlaylistAdd,
-            contentDescription = "Add to playlist",
-          )
+      if (selectedCount > 0) {
+        IconButtonTooltip(text = "Add to playlist") {
+          IconButton(onClick = onAddToPlaylistSelected) {
+            Icon(
+              imageVector = CampfireIcons.Rounded.PlaylistAdd,
+              contentDescription = "Add to playlist",
+            )
+          }
         }
       }
     },
@@ -176,11 +178,13 @@ fun CompactBatchSelectionBar(
           )
         }
       }
-      IconButton(onClick = onAddToPlaylistSelected) {
-        Icon(
-          imageVector = CampfireIcons.Rounded.PlaylistAdd,
-          contentDescription = "Add to playlist",
-        )
+      if (selectedCount > 0) {
+        IconButton(onClick = onAddToPlaylistSelected) {
+          Icon(
+            imageVector = CampfireIcons.Rounded.PlaylistAdd,
+            contentDescription = "Add to playlist",
+          )
+        }
       }
     }
   }

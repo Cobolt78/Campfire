@@ -501,18 +501,18 @@ $env:ANDROID_HOME = "C:\Android\Sdk"
 | `features/settings/ui/.../panes/HeadsetControlsPane.kt` | Added battery optimization tip under Bluetooth playback controls |
 | `data/db/core/.../{authorBookJoin.sq,recentSearch.sq,13.sqm}` | Added `authorBookJoin` mapping, `recentSearch` schema table, and cached search queries for Milestone 2+ |
 | `features/downloads/ui/.../{DownloadsUi.kt,DownloadRow.kt}` | Added Option 1 toggleable custom-reorder banner, instant drag handles, and gesture/menu isolation |
-| `features/home/ui/.../{HomeUi.kt,HomePresenter.kt}` | Hoisted `LazyListState` and retained Home feed state via `rememberRetained` to prevent bottom-shelf scroll jumps |
+| `features/home/ui/.../{HomeUi.kt,HomePresenter.kt}` | Hoisted `LazyListState`, retained Home feed state via `rememberRetained` to prevent bottom-shelf scroll jumps, and enhanced Home Continue Series shelf via shared `resolveContinueSeries` |
 | `features/author/impl/.../AuthorDetailStoreModule.kt` | Populated/read `authorBookJoin`, preserved `numBooks`, backfilled missing author names, and emitted flow errors |
 | `data/network/.../{HttpClientModule.kt,LibraryItemMinified.kt,Media.kt}` | Enabled `coerceInputValues = true` with safe defaults for lenient Audiobookshelf JSON decoding |
 | `app/android/.../updates/{GitHubAppUpdateSource.kt,GitHubReleaseClient.kt,PackageReplacedReceiver.kt}` | Android 12 installer reliability (`Installing` progress, timeout/error mapping, fallback installer, RC pre-release guard, update banner/notification) plus `ETag` `304` and HTTP `403`/`429` Atom/web fallback |
 | `features/sessions/ui/.../{BookmarksBottomSheet.kt,PlaybackPresenter.kt}` | Whole-second bookmark snap, tightened editor settle check, and inactive-player bookmark seek launch |
-| `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaItemBuilder.kt,MediaSessionCallback.kt,CoroutineSleepTimerManager.kt}` | Multi-chapter time-skip rollover, Android 12 lockscreen Play fix, sleep timer skip/end-of-chapter/state isolation, and dynamic MP3 index seeking |
+| `infra/audioplayer/impl/.../{ExoPlayerAudioPlayer.kt,SeekRollover.kt,MediaItemBuilder.kt,MediaSessionCallback.kt,CoroutineSleepTimerManager.kt,di/ExoPlayerAppComponent.kt}` | Multi-chapter time-skip rollover, Android 12 lockscreen Play fix, sleep timer skip/end-of-chapter/state isolation, dynamic MP3 index seeking, and sequential offline downloads (`maxParallelDownloads = 1`) |
 | `infra/whats-new/ui/.../{ChangelogUi.kt,ChangelogPresenter.kt,ChangelogUiState.kt}` | Expandable 4-item preview changelog sections with tap-to-expand headers and toggle rows |
 | `ui/navigation/ui/.../drawer/CampfireDrawer.kt` | Navigate directly to Updates page when drawer check finds an update and surface error reasons |
-| `features/search/{api,impl,ui}/...` & `ui/appbar/...` | Milestone 3 recent search history (persisted, chips, delete/clear) and instant local cache hybrid search + Milestone 4 search batch select & series long-press actions |
+| `features/search/{api,impl,ui}/...` & `ui/appbar/...` | Milestone 3 recent search history (persisted, chips, delete/clear) and instant local cache hybrid search + Milestone 4 search batch select (`SearchBatchSelectionHolder` cross-query persistence) & series long-press actions |
 | `common/compose/.../{FilterBar.kt,ItemCollectionCard.kt,ItemCollectionGridCard.kt,LibraryItemActions.kt,LibraryItemCard.kt,LibraryItemListItem.kt,BatchSelectionBar.kt,ConfirmDownloadSeriesDialog.kt,SeriesActionsBottomSheet.kt}` | Shared Milestone 4 batch selection bars, selectable list item/card support, FilterBar trailing actions, long-press series card triggers, and shared series download/actions UI |
 | `data/network/{api,impl,test}/...` & `features/playlists/{api,impl,ui}/...` | Batch playlist item add (`POST /api/playlists/{id}/batch/add`), `Mutation.BatchAdd`, and multi-item `AddToPlaylistDialog.Content` |
-| `features/series/{api,impl,ui}/...`, `features/author/ui/...`, `features/libraries/ui/...` | `SeriesRepository.getSeriesLibraryItems`, Option 1 `"Select multiple"` + `SelectAll` batch actions on Library/Series Detail/Author Detail, Series List long-press actions, and suppressed long-press menus during active selection |
+| `features/series/{api,impl,ui}/...`, `features/author/ui/...`, `features/libraries/ui/...` | `SeriesRepository.getSeriesLibraryItems`, `ContinueSeriesResolver`, Option 1 `"Select multiple"` + 0-selected entry / double-tap `SelectAll` batch actions on Library/Series Detail/Author Detail, Series List long-press actions, and suppressed long-press menus during active selection |
 | `infra/audioplayer/impl/.../AndroidOfflineDownloadManager.kt` | Foreground-service exception fallback when scheduling background offline downloads |
 
 ---
@@ -3640,3 +3640,36 @@ Eliminates `Update check failed (HTTP 403)` errors caused by GitHub's unauthenti
 * `app/android/build.gradle.kts`
 * `app/android/src/main/java/app/campfire/android/updates/{GitHubAppUpdateSource.kt,GitHubReleaseClient.kt}`
 * `app/android/src/test/java/app/campfire/android/updates/GitHubReleaseClientTest.kt`
+
+---
+
+## 117. Update Card Dismiss Fix, 0-Selected & Cross-Query Batch Select, Sequential Downloads & Continue Series Sync (v1.3.1)
+
+### Summary
+Fixes remaining UX/sync bugs reported in RC testing and cuts the full `v1.3.1` release:
+
+1. **Update Notification Dismiss (`X`) Fix**:
+   * Removed `_changes.tryEmit(Unit)` and unconditional `appUpdateDismissedVersionCode = 0L` resets from `GitHubAppUpdateSource.checkForUpdates(...)`, ending a runaway `AppUpdateChecker.changes()` self-trigger loop so dismissing the update card persists cleanly across foreground resumes and refreshes until a newer `versionCode` ships.
+   * Added a 2-second monotonic dedup guard (`lastNetworkCheckElapsedMs`) in `getAvailableUpdate()` so manual drawer checks don't double-fetch GitHub.
+   * Added regression test in `AppUpdateCheckerTest`.
+2. **0-Selected Batch Entry, Tap-Again Select All & Cross-Query Search Persistence**:
+   * Added `SearchBatchSelectionHolder` (`@SingleIn(UserScope::class)`) so Search batch selections survive clearing/changing search queries (`1 selected` → search another book → `2 selected`, etc.) and search bar close/re-open transitions until cleared or executed.
+   * Updated multi-select buttons on Search, Library, Series Detail, and Author Detail to enter selection mode with `0 selected` on first tap and select all on second tap, while long-press → `"Select multiple"` still enters with that item pre-selected (`1 selected`).
+   * Gated `BatchSelectionTopAppBar` / `CompactBatchSelectionBar` Add-to-Playlist action on `selectedCount > 0`.
+3. **Sequential Offline Downloads**:
+   * Set Media3 `DownloadManager.maxParallelDownloads = 1` in `ExoPlayerAppComponent.kt` so batched audiobooks and multi-track files download strictly sequentially in enqueue order.
+4. **Home "Continue Series" Shelf Consistency**:
+   * Extracted shared `resolveContinueSeries(...)` into `features/series/api/ContinueSeriesResolver.kt` used by both `ContinueSeriesPresenter` and `HomePresenter.enhanceContinueSeriesShelf(...)` so Home always displays locally resolved paused series matching the Continue Series detail screen.
+
+### Modified Files:
+* `gradle.properties` (`1.3.1` / `1030199`), `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
+* `app/android/src/main/java/app/campfire/android/updates/GitHubAppUpdateSource.kt`
+* `infra/updates/impl/src/commonTest/kotlin/app/campfire/updates/AppUpdateCheckerTest.kt`
+* `features/search/ui/src/commonMain/kotlin/app/campfire/search/ui/{SearchBatchSelectionHolder.kt,CampfireSearchComponent.kt,composables/SearchResultContent.kt}` & `SearchBatchSelectionHolderTest.kt`
+* `features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/paged/LibraryUi.kt`
+* `features/series/api/src/commonMain/kotlin/app/campfire/series/api/ContinueSeriesResolver.kt`
+* `features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/{detail/SeriesDetailUi.kt,continueseries/ContinueSeriesPresenter.kt}`
+* `features/author/ui/src/commonMain/kotlin/app/campfire/author/ui/detail/AuthorDetailUi.kt`
+* `common/compose/src/commonMain/kotlin/app/campfire/common/compose/widgets/BatchSelectionBar.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt`
+* `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/HomePresenter.kt` & `HomePresenterTest.kt`

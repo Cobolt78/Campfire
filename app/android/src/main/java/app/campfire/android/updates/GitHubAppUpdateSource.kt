@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import app.campfire.core.app.ApplicationInfo
@@ -95,6 +96,9 @@ class GitHubAppUpdateSource(
   @Volatile
   private var cachedReleaseHtmlUrl: String? = null
 
+  @Volatile
+  private var lastNetworkCheckElapsedMs: Long = Long.MIN_VALUE
+
   init {
     application.registerActivityLifecycleCallbacks(
       object : Application.ActivityLifecycleCallbacks {
@@ -145,8 +149,12 @@ class GitHubAppUpdateSource(
     get() = if (applicationInfo.flavor == Flavor.Foss) "foss" else "standard"
 
   override suspend fun getAvailableUpdate(): AppUpdate? {
-    // AppUpdateChecker already enforces its own 1-hour throttle for automatic foreground
-    // checks; explicit refresh() calls ("Check now") must bypass the source cooldown cleanly.
+    // Dedup back-to-back calls (e.g. CampfireDrawer checkForUpdates(true) + appUpdates.refresh()),
+    // while keeping Settings "Check now" live and avoiding any dismissal reset or _changes loop.
+    val elapsed = SystemClock.elapsedRealtime() - lastNetworkCheckElapsedMs
+    if (lastNetworkCheckElapsedMs != Long.MIN_VALUE && elapsed in 0 until RECENT_CHECK_DEDUP_MS) {
+      return cachedUpdate ?: getPersistedUpdate().also { cachedUpdate = it }
+    }
     return when (val result = checkForUpdates(force = true)) {
       is CheckUpdateResult.Available -> result.update
       is CheckUpdateResult.UpToDate -> null
@@ -160,7 +168,6 @@ class GitHubAppUpdateSource(
     val cached = cachedUpdate ?: getPersistedUpdate().also { cachedUpdate = it }
 
     if (!force && cached != null && (now - lastCheck) in 0 until COOLDOWN_DURATION_MS) {
-      _changes.tryEmit(Unit)
       return@withContext CheckUpdateResult.Available(cached)
     }
     if (!force && cached == null && (now - lastCheck) in 0 until COOLDOWN_DURATION_MS) {
@@ -184,10 +191,6 @@ class GitHubAppUpdateSource(
       when (fetchResult) {
         is FetchResult.HttpError -> {
           if (cached != null) {
-            if (force) {
-              appStateSettings.appUpdateDismissedVersionCode = 0L
-              _changes.tryEmit(Unit)
-            }
             CheckUpdateResult.Available(cached)
           } else {
             CheckUpdateResult.Error("HTTP ${fetchResult.code}")
@@ -196,6 +199,7 @@ class GitHubAppUpdateSource(
 
         is FetchResult.Success -> {
           appStateSettings.lastAppUpdateCheckTimestamp = now
+          lastNetworkCheckElapsedMs = SystemClock.elapsedRealtime()
           val candidate = fetchResult.candidate
           if (candidate == null || candidate.versionCode <= applicationInfo.versionCode) {
             cachedUpdate = null
@@ -205,7 +209,6 @@ class GitHubAppUpdateSource(
             appStateSettings.cachedUpdateVersionName = null
             appStateSettings.cachedUpdateDownloadUrl = null
             appStateSettings.cachedUpdateReleaseNotes = null
-            _changes.tryEmit(Unit)
             return@withContext CheckUpdateResult.UpToDate
           }
 
@@ -225,20 +228,12 @@ class GitHubAppUpdateSource(
           appStateSettings.cachedUpdateDownloadUrl = candidate.downloadUrl
           appStateSettings.cachedUpdateReleaseNotes = update.releaseNotes
 
-          if (force) {
-            appStateSettings.appUpdateDismissedVersionCode = 0L
-          }
-          _changes.tryEmit(Unit)
           CheckUpdateResult.Available(update)
         }
       }
     } catch (e: Exception) {
       bark(LogPriority.WARN, throwable = e) { "Failed to check for GitHub updates" }
       if (cached != null) {
-        if (force) {
-          appStateSettings.appUpdateDismissedVersionCode = 0L
-          _changes.tryEmit(Unit)
-        }
         CheckUpdateResult.Available(cached)
       } else {
         CheckUpdateResult.Error(e.message ?: "Failed to connect to GitHub")
@@ -618,5 +613,6 @@ class GitHubAppUpdateSource(
   companion object {
     private const val GITHUB_REPO = "Cobolt78/Campfire"
     private val COOLDOWN_DURATION_MS = TimeUnit.HOURS.toMillis(1)
+    private const val RECENT_CHECK_DEDUP_MS = 2_000L
   }
 }

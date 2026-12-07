@@ -354,6 +354,30 @@ class AppUpdateCheckerTest {
     assertThat(checker.openedBuild.value).isNull()
   }
 
+  @Test
+  fun `dismissed update stays dismissed across refresh and changes until newer version arrives`() = runTest {
+    val source = CountingAppUpdateSource().apply { available = UPDATE }
+    val checker = checker(source)
+    foreground()
+    assertThat(checker.undismissedUpdate.value).isEqualTo(UPDATE)
+
+    checker.dismiss(UPDATE)
+    runCurrent()
+    assertThat(checker.undismissedUpdate.value).isNull()
+
+    checker.refresh()
+    runCurrent()
+    source.changes.tryEmit(Unit)
+    runCurrent()
+    assertThat(checker.undismissedUpdate.value).isNull()
+
+    val newerUpdate = UPDATE.copy(versionName = "1.3.1", versionCode = UPDATE.versionCode + 1)
+    source.available = newerUpdate
+    checker.refresh()
+    runCurrent()
+    assertThat(checker.undismissedUpdate.value).isEqualTo(newerUpdate)
+  }
+
   private companion object {
     val UPDATE = AppUpdate(versionName = "1.3.0", versionCode = 1_003_099L)
     const val BUILD_ID = "aB3dE6gH"
