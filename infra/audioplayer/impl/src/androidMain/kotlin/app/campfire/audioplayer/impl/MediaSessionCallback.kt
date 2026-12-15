@@ -70,9 +70,6 @@ internal class MediaSessionCallback(
   private var isHeadsetHookLongPress = false
   private var consumedPlayOnDown = false
 
-  private fun KeyEvent.isSyntheticNotificationEvent(): Boolean =
-    downTime == 0L && eventTime == 0L
-
   fun bindSession(mediaSession: MediaSession) {
     player.setRemoteFeedbackHandlers(
       onRemoteSkip = { forward ->
@@ -302,7 +299,7 @@ internal class MediaSessionCallback(
     val keyEvent = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
 
     bark(LogPriority.INFO) {
-      "MediaSessionCallback.onMediaButtonEvent: keyCode=${keyEvent?.keyCode}, action=${keyEvent?.action}, repeat=${keyEvent?.repeatCount}, pkg=${controllerInfo.packageName}"
+      "MediaSessionCallback.onMediaButtonEvent: keyCode=${keyEvent?.keyCode}, action=${keyEvent?.action}, repeat=${keyEvent?.repeatCount}, downTime=${keyEvent?.downTime}, eventTime=${keyEvent?.eventTime}, data=${intent.data}, pkg=${controllerInfo.packageName}"
     }
 
     if (keyEvent?.action == KeyEvent.ACTION_DOWN) {
@@ -325,7 +322,11 @@ internal class MediaSessionCallback(
     // Media3 routes media button key events through this callback before processing them,
     // allowing us to intercept and redirect next/prev to seek when the setting is disabled.
     val isAuto = session.isAutoController(controllerInfo)
-    val playChime = session.shouldPlayRemoteChime(controllerInfo)
+    val isNotificationAction = isNotificationMediaButtonIntent(
+      intentDataScheme = intent.data?.scheme,
+      intentDataAuthority = intent.data?.authority,
+    )
+    val playChime = session.shouldPlayRemoteChime(controllerInfo) && !isNotificationAction
 
     if (keyEvent != null) {
       when (keyEvent.keyCode) {
@@ -359,9 +360,9 @@ internal class MediaSessionCallback(
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
           if (!isAuto) {
             if (keyEvent.action == KeyEvent.ACTION_DOWN) {
-              if (keyEvent.isSyntheticNotificationEvent()) {
-                // Android 12 SystemUI notification/lockscreen buttons fire synthetic ACTION_DOWN
-                // PendingIntents (downTime == 0 && eventTime == 0) with no matching ACTION_UP.
+              if (isNotificationAction) {
+                // Media3 DefaultActionFactory / PlaybackPendingIntentBuilder notification PendingIntents
+                // carry androidx://media3.session/<id> and fire a single ACTION_DOWN with no matching ACTION_UP.
                 if (keyEvent.repeatCount == 0) {
                   headsetHookClickCount = 0
                   headsetHookJob?.cancel()
@@ -383,6 +384,7 @@ internal class MediaSessionCallback(
                 handleHeadsetPlayPause()
                 return true
               }
+              consumedPlayOnDown = false
               lastHeadsetHookDownTime = keyEvent.eventTime
               return true
             } else if (keyEvent.action == KeyEvent.ACTION_UP) {
@@ -439,7 +441,7 @@ internal class MediaSessionCallback(
         KeyEvent.KEYCODE_MEDIA_NEXT -> {
           // For Android Auto and notification controls, skip to next chapter because their UIs have dedicated buttons.
           // For Bluetooth headsets, wired remotes, and car stereos, dispatch configured action:
-          if (!isAuto && !keyEvent.isSyntheticNotificationEvent()) {
+          if (!isAuto && !isNotificationAction) {
             if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
               dispatchRemoteAction(component.playbackSettings.nextButtonAction)
             }
@@ -447,7 +449,7 @@ internal class MediaSessionCallback(
           }
         }
         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-          if (!isAuto && !keyEvent.isSyntheticNotificationEvent()) {
+          if (!isAuto && !isNotificationAction) {
             if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
               dispatchRemoteAction(component.playbackSettings.previousButtonAction)
             }
@@ -734,7 +736,15 @@ internal class MediaSessionCallback(
     }
   }
 
-  private companion object {
+  internal companion object {
     private const val HEADSET_MULTI_CLICK_TIMEOUT_MS = 350L
+    private const val MEDIA3_SESSION_SCHEME = "androidx"
+    private const val MEDIA3_SESSION_AUTHORITY = "media3.session"
+
+    internal fun isNotificationMediaButtonIntent(
+      intentDataScheme: String?,
+      intentDataAuthority: String?,
+    ): Boolean = intentDataScheme == MEDIA3_SESSION_SCHEME &&
+      intentDataAuthority == MEDIA3_SESSION_AUTHORITY
   }
 }

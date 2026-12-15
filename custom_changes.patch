@@ -11,14 +11,22 @@ index 1e69a3a0b..52e51f41c 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 84398c9e4..ba756fc1e 100644
+index 84398c9e4..5f54b9855 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -17,7 +17,800 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+@@ -17,7 +17,808 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ### Fixed
  
 -### Other Notes & Contributions
++## [1.3.2] - 2026-12-15
++
++### Fixed
++
++- [Android] Bluetooth headphones now honor custom "Next Track" and "Previous Track" commands instead of skipping chapters (fixed `MediaSessionCallback` misclassifying Bluetooth AVRCP zero-timestamp `KeyEvent`s as Android 12 notification intents)
++- [Android] Fixed Bluetooth Play/Pause double-toggling and restored Bluetooth single-button multi-press actions while preserving Android 12 lockscreen Play/Pause responsiveness
++- [Android] Fixed swapped chapter directions ("Next Track" -> Previous Chapter and "Previous Track" -> Next Chapter) and remote chime guards in `RemoteControlForwardingPlayer` and `ChapterWindowForwardingPlayer`
++
 +## [1.3.1] - 2026-12-07
 +
 +### Added
@@ -818,10 +826,10 @@ index 84398c9e4..ba756fc1e 100644
  
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 000000000..d27e13c88
+index 000000000..bc6cb68b8
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3675 @@
+@@ -0,0 +1,3699 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -1338,6 +1346,7 @@ index 000000000..d27e13c88
 +| `data/network/{api,impl,test}/...` & `features/playlists/{api,impl,ui}/...` | Batch playlist item add (`POST /api/playlists/{id}/batch/add`), `Mutation.BatchAdd`, and multi-item `AddToPlaylistDialog.Content` |
 +| `features/series/{api,impl,ui}/...`, `features/author/ui/...`, `features/libraries/ui/...` | `SeriesRepository.getSeriesLibraryItems`, `ContinueSeriesResolver`, Option 1 `"Select multiple"` + 0-selected entry / double-tap `SelectAll` batch actions on Library/Series Detail/Author Detail, Series List long-press actions, and suppressed long-press menus during active selection |
 +| `infra/audioplayer/impl/.../AndroidOfflineDownloadManager.kt` | Foreground-service exception fallback when scheduling background offline downloads |
++| `infra/audioplayer/impl/.../{MediaSessionCallback.kt,RemoteControlForwardingPlayer.kt,ChapterWindowForwardingPlayer.kt,MediaButtonRoutingTest.kt}` | URI-based Media3 notification PendingIntent detection restoring Bluetooth AVRCP Next/Previous & Play/Pause routing, swapped chapter direction fixes, remote chime guards, and routing unit tests |
 +
 +---
 +
@@ -4497,6 +4506,29 @@ index 000000000..d27e13c88
 +* `common/compose/src/commonMain/kotlin/app/campfire/common/compose/widgets/BatchSelectionBar.kt`
 +* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt`
 +* `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/HomePresenter.kt` & `HomePresenterTest.kt`
++
++---
++
++## 118. Bluetooth Media Button Routing Fix & Forwarding Player Chapter Direction Fix (v1.3.2)
++
++### Summary
++Fixes a regression introduced in `v1.3.1-rc1` (`63dd0b846`) where Bluetooth headphones ignored custom "Next Track" / "Previous Track" settings (skipping chapters instead of seeking/executing the configured command) and could double-toggle Play/Pause or skip multi-click actions, plus fixes swapped chapter directions and chime checks in the forwarding players:
++
++1. **URI-Based Notification Media Button Detection (`MediaSessionCallback.kt`)**:
++   * Replaced the broken `KeyEvent.isSyntheticNotificationEvent()` (`downTime == 0L && eventTime == 0L`) check—which falsely matched Bluetooth AVRCP `KeyEvent`s—with `MediaSessionCallback.isNotificationMediaButtonIntent(intent.data?.scheme, intent.data?.authority)`, matching Media3 `DefaultActionFactory` / `PlaybackPendingIntentBuilder` notification `PendingIntent`s (`androidx://media3.session/<id>`).
++   * Restores custom `nextButtonAction`, `previousButtonAction`, and single-button multi-press (`2x`/`3x`/`4x`) routing for Bluetooth AVRCP devices while preserving immediate Android 12 lockscreen/notification `ACTION_DOWN` Play/Pause handling and suppressing spurious notification chimes.
++   * Added defensive `consumedPlayOnDown = false` reset on playing `ACTION_DOWN` and enriched `onMediaButtonEvent` diagnostic logging (`downTime`, `eventTime`, `data`).
++2. **Swapped Chapter Directions & Chime Guards (`RemoteControlForwardingPlayer.kt`, `ChapterWindowForwardingPlayer.kt`)**:
++   * Split `handleRemoteNextCommand` / `handleRemotePrevCommand` in `RemoteControlForwardingPlayer` so `RemoteControlAction.PREVIOUS_CHAPTER` under Next skips to the previous chapter and `RemoteControlAction.NEXT_CHAPTER` under Previous skips to the next chapter.
++   * Added explicit `NEXT_CHAPTER` and `PREVIOUS_CHAPTER` handling and `if (session.shouldPlayRemoteChime())` guards for remote `seekForward`/`seekBackward` chimes inside `ChapterWindowForwardingPlayer.handleSeek`.
++3. **Unit Tests (`MediaButtonRoutingTest.kt`)**:
++   * Added host unit tests covering `isNotificationMediaButtonIntent` URI matching, `RemoteControlForwardingPlayer` action routing (including `SKIP_BACKWARD_TIME` on Next, swapped chapter directions, `ADD_BOOKMARK`, `NONE`), and non-remote controller passthrough.
++
++### Modified Files:
++* `gradle.properties` (`1.3.2` / `1030299`), `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/{RemoteControlForwardingPlayer.kt,ChapterWindowForwardingPlayer.kt}`
++* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/MediaButtonRoutingTest.kt`
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 000000000..387259bd6
@@ -33865,7 +33897,7 @@ index 143783214..c4b739a72 100644
    fun observeCurrentUser_isEmptyWhileTheAccountNeedsToSignInAgain() = testDb { db ->
      val signedIn = networkUser(download = true)
 diff --git a/gradle.properties b/gradle.properties
-index a538141cb..0133679d6 100644
+index a538141cb..4a2f5b2d6 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -33873,13 +33905,13 @@ index a538141cb..0133679d6 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.3.0
-+campfire.version=1.3.1
++campfire.version=1.3.2
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1030099
-+campfire.versionCode=1030199
++campfire.versionCode=1030299
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in
@@ -34012,6 +34044,195 @@ index b496f330a..318cee83f 100644
 +    released++
 +  }
  }
+diff --git a/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/MediaButtonRoutingTest.kt b/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/MediaButtonRoutingTest.kt
+new file mode 100644
+index 000000000..996fd96cc
+--- /dev/null
++++ b/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/MediaButtonRoutingTest.kt
+@@ -0,0 +1,183 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.audioplayer.impl
++
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import app.campfire.audioplayer.impl.forwarding.RemoteControlForwardingPlayer
++import app.campfire.settings.api.RemoteControlAction
++import app.campfire.settings.test.FakePlaybackSettings
++import assertk.assertThat
++import assertk.assertions.containsExactly
++import assertk.assertions.isEmpty
++import assertk.assertions.isEqualTo
++import assertk.assertions.isFalse
++import assertk.assertions.isTrue
++import java.lang.reflect.Proxy
++import kotlin.test.Test
++
++@UnstableApi
++class MediaButtonRoutingTest {
++
++  private val settings = FakePlaybackSettings()
++  private val calls = mutableListOf<String>()
++  private val delegate = RecordingPlayerProxy(calls)
++  private var isRemote = true
++  private var bookmarkCalls = 0
++  private var seekForwardCalls = 0
++  private var seekBackwardCalls = 0
++
++  private val player = RemoteControlForwardingPlayer(
++    player = delegate.proxy,
++    settings = settings,
++    appPackageName = "app.campfire.android",
++  ).apply {
++    isRemoteControllerOverride = { isRemote }
++    onRemoteAddBookmark = { bookmarkCalls++ }
++    onSeekForward = { seekForwardCalls++ }
++    onSeekBackward = { seekBackwardCalls++ }
++  }
++
++  @Test
++  fun `isNotificationMediaButtonIntent matches only androidx media3 session URIs`() {
++    // Media3 DefaultActionFactory / PlaybackPendingIntentBuilder notification PendingIntents
++    assertThat(
++      MediaSessionCallback.isNotificationMediaButtonIntent(
++        intentDataScheme = "androidx",
++        intentDataAuthority = "media3.session",
++      ),
++    ).isTrue()
++
++    // Bluetooth AVRCP (downTime=0, eventTime=0), wired headsets, and manifest MediaButtonReceiver
++    assertThat(
++      MediaSessionCallback.isNotificationMediaButtonIntent(
++        intentDataScheme = null,
++        intentDataAuthority = null,
++      ),
++    ).isFalse()
++
++    assertThat(
++      MediaSessionCallback.isNotificationMediaButtonIntent(
++        intentDataScheme = "androidx",
++        intentDataAuthority = "other",
++      ),
++    ).isFalse()
++
++    assertThat(
++      MediaSessionCallback.isNotificationMediaButtonIntent(
++        intentDataScheme = "https",
++        intentDataAuthority = "media3.session",
++      ),
++    ).isFalse()
++  }
++
++  @Test
++  fun `remote next with SKIP_BACKWARD_TIME calls onSeekBackward`() {
++    settings.nextButtonAction = RemoteControlAction.SKIP_BACKWARD_TIME
++
++    player.seekToNext()
++    player.seekToNextMediaItem()
++
++    assertThat(seekBackwardCalls).isEqualTo(2)
++    assertThat(seekForwardCalls).isEqualTo(0)
++    assertThat(calls).isEmpty()
++  }
++
++  @Test
++  fun `remote next with SKIP_FORWARD_TIME calls onSeekForward`() {
++    settings.nextButtonAction = RemoteControlAction.SKIP_FORWARD_TIME
++
++    player.seekToNext()
++    player.seekToNextMediaItem()
++
++    assertThat(seekForwardCalls).isEqualTo(2)
++    assertThat(seekBackwardCalls).isEqualTo(0)
++    assertThat(calls).isEmpty()
++  }
++
++  @Test
++  fun `remote next with PREVIOUS_CHAPTER delegates to previous chapter`() {
++    settings.nextButtonAction = RemoteControlAction.PREVIOUS_CHAPTER
++
++    player.seekToNext()
++    player.seekToNextMediaItem()
++
++    assertThat(calls).containsExactly("seekToPrevious", "seekToPreviousMediaItem")
++  }
++
++  @Test
++  fun `remote previous with NEXT_CHAPTER delegates to next chapter`() {
++    settings.previousButtonAction = RemoteControlAction.NEXT_CHAPTER
++
++    player.seekToPrevious()
++    player.seekToPreviousMediaItem()
++
++    assertThat(calls).containsExactly("seekToNext", "seekToNextMediaItem")
++  }
++
++  @Test
++  fun `remote next and previous honor ADD_BOOKMARK and NONE`() {
++    settings.nextButtonAction = RemoteControlAction.ADD_BOOKMARK
++    settings.previousButtonAction = RemoteControlAction.NONE
++
++    player.seekToNext()
++    player.seekToPrevious()
++
++    assertThat(bookmarkCalls).isEqualTo(1)
++    assertThat(calls).isEmpty()
++    assertThat(seekForwardCalls).isEqualTo(0)
++    assertThat(seekBackwardCalls).isEqualTo(0)
++  }
++
++  @Test
++  fun `non-remote controller always skips chapters regardless of remote actions`() {
++    isRemote = false
++    settings.nextButtonAction = RemoteControlAction.SKIP_BACKWARD_TIME
++    settings.previousButtonAction = RemoteControlAction.NEXT_CHAPTER
++
++    player.seekToNext()
++    player.seekToNextMediaItem()
++    player.seekToPrevious()
++    player.seekToPreviousMediaItem()
++
++    assertThat(calls).containsExactly(
++      "seekToNext",
++      "seekToNextMediaItem",
++      "seekToPrevious",
++      "seekToPreviousMediaItem",
++    )
++    assertThat(seekForwardCalls).isEqualTo(0)
++    assertThat(seekBackwardCalls).isEqualTo(0)
++    assertThat(bookmarkCalls).isEqualTo(0)
++  }
++
++  private class RecordingPlayerProxy(
++    private val calls: MutableList<String>,
++  ) {
++    val proxy: Player = Proxy.newProxyInstance(
++      Player::class.java.classLoader,
++      arrayOf(Player::class.java),
++    ) { _, method, _ ->
++      when (method.name) {
++        "seekToNext",
++        "seekToNextMediaItem",
++        "seekToPrevious",
++        "seekToPreviousMediaItem",
++        "seekForward",
++        "seekBack",
++        -> {
++          calls += method.name
++          null
++        }
++        else -> when (method.returnType) {
++          java.lang.Boolean.TYPE -> false
++          java.lang.Integer.TYPE -> 0
++          java.lang.Long.TYPE -> 0L
++          java.lang.Float.TYPE -> 0f
++          else -> null
++        }
++      }
++    } as Player
++  }
++}
 diff --git a/infra/audioplayer/impl/src/androidMain/AndroidManifest.xml b/infra/audioplayer/impl/src/androidMain/AndroidManifest.xml
 index 8c91c0a0b..e03c0efd0 100644
 --- a/infra/audioplayer/impl/src/androidMain/AndroidManifest.xml
@@ -34780,7 +35001,7 @@ index 21246ae62..27d1c68ec 100644
              .setDurationMs(metadata.durationMs)
              .build(),
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt
-index a22d7695e..066410d65 100644
+index a22d7695e..abe8b8f76 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt
 @@ -8,6 +8,10 @@ import android.content.Context
@@ -34821,7 +35042,7 @@ index a22d7695e..066410d65 100644
  
  @SuppressLint("UnsafeOptInUsageError")
  internal class MediaSessionCallback(
-@@ -41,11 +55,143 @@ internal class MediaSessionCallback(
+@@ -41,11 +55,140 @@ internal class MediaSessionCallback(
    private val player: ExoPlayerAudioPlayer,
    private val component: AudioPlayerComponent,
    private val userComponent: AudioPlayerUserComponent,
@@ -34839,9 +35060,6 @@ index a22d7695e..066410d65 100644
 +  private var lastHeadsetHookDownTime = 0L
 +  private var isHeadsetHookLongPress = false
 +  private var consumedPlayOnDown = false
-+
-+  private fun KeyEvent.isSyntheticNotificationEvent(): Boolean =
-+    downTime == 0L && eventTime == 0L
 +
 +  fun bindSession(mediaSession: MediaSession) {
 +    player.setRemoteFeedbackHandlers(
@@ -34965,7 +35183,7 @@ index a22d7695e..066410d65 100644
  
    override fun onConnect(
      session: MediaSession,
-@@ -57,29 +203,16 @@ internal class MediaSessionCallback(
+@@ -57,29 +200,16 @@ internal class MediaSessionCallback(
        .add(cycleSpeedCommand)
        .add(sleepTimerCommand)
        .add(clearSleepTimerCommand)
@@ -34998,7 +35216,7 @@ index a22d7695e..066410d65 100644
          .build()
      } else {
        return AcceptedResultBuilder(session)
-@@ -98,11 +231,12 @@ internal class MediaSessionCallback(
+@@ -98,11 +228,12 @@ internal class MediaSessionCallback(
  
      when (customCommand.customAction) {
        WidgetSessionCommand.CYCLE_SPEED -> {
@@ -35016,7 +35234,7 @@ index a22d7695e..066410d65 100644
          return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
        }
        WidgetSessionCommand.SET_SLEEP_TIMER -> {
-@@ -114,6 +248,10 @@ internal class MediaSessionCallback(
+@@ -114,6 +245,10 @@ internal class MediaSessionCallback(
          player.clearTimer()
          return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
        }
@@ -35027,7 +35245,7 @@ index a22d7695e..066410d65 100644
        else -> return super.onCustomCommand(session, controller, customCommand, args)
      }
    }
-@@ -132,6 +270,9 @@ internal class MediaSessionCallback(
+@@ -132,6 +267,9 @@ internal class MediaSessionCallback(
      // an exception escaping here would leave the freshly started foreground service without a
      // notification and Android would kill the process.
      try {
@@ -35037,7 +35255,7 @@ index a22d7695e..066410d65 100644
        userComponent.sessionsRepository.getCurrentSession()?.let { session ->
          userComponent.playbackSessionManager.startSession(
            libraryItemId = session.libraryItem.id,
-@@ -139,6 +280,9 @@ internal class MediaSessionCallback(
+@@ -139,6 +277,9 @@ internal class MediaSessionCallback(
            episodeId = session.episodeId,
          )
        }
@@ -35047,12 +35265,12 @@ index a22d7695e..066410d65 100644
      } catch (e: CancellationException) {
        throw e
      } catch (e: Exception) {
-@@ -157,7 +301,12 @@ internal class MediaSessionCallback(
+@@ -157,7 +298,12 @@ internal class MediaSessionCallback(
    ): Boolean {
      val keyEvent = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
  
 +    bark(LogPriority.INFO) {
-+      "MediaSessionCallback.onMediaButtonEvent: keyCode=${keyEvent?.keyCode}, action=${keyEvent?.action}, repeat=${keyEvent?.repeatCount}, pkg=${controllerInfo.packageName}"
++      "MediaSessionCallback.onMediaButtonEvent: keyCode=${keyEvent?.keyCode}, action=${keyEvent?.action}, repeat=${keyEvent?.repeatCount}, downTime=${keyEvent?.downTime}, eventTime=${keyEvent?.eventTime}, data=${intent.data}, pkg=${controllerInfo.packageName}"
 +    }
 +
      if (keyEvent?.action == KeyEvent.ACTION_DOWN) {
@@ -35060,7 +35278,7 @@ index a22d7695e..066410d65 100644
        AudioPlayerDebugHooks.Holder.hooks.onMediaButtonEvent(controllerInfo.packageName, keyEvent.keyCode)
      }
  
-@@ -172,20 +321,136 @@ internal class MediaSessionCallback(
+@@ -172,20 +318,141 @@ internal class MediaSessionCallback(
        component.devSettings.recordMediaButtonPackage(controllerInfo.packageName)
      }
  
@@ -35077,7 +35295,11 @@ index a22d7695e..066410d65 100644
 -          KeyEvent.KEYCODE_MEDIA_NEXT -> {
 -            player.seekForward()
 +    val isAuto = session.isAutoController(controllerInfo)
-+    val playChime = session.shouldPlayRemoteChime(controllerInfo)
++    val isNotificationAction = isNotificationMediaButtonIntent(
++      intentDataScheme = intent.data?.scheme,
++      intentDataAuthority = intent.data?.authority,
++    )
++    val playChime = session.shouldPlayRemoteChime(controllerInfo) && !isNotificationAction
 +
 +    if (keyEvent != null) {
 +      when (keyEvent.keyCode) {
@@ -35104,16 +35326,18 @@ index a22d7695e..066410d65 100644
 +              headsetHookJob?.cancel()
 +              handleHeadsetPlayPause()
 +            }
-+            return true
-+          }
+             return true
+           }
+-          KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+-            player.seekBackward()
 +        }
 +        KeyEvent.KEYCODE_HEADSETHOOK,
 +        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
 +          if (!isAuto) {
 +            if (keyEvent.action == KeyEvent.ACTION_DOWN) {
-+              if (keyEvent.isSyntheticNotificationEvent()) {
-+                // Android 12 SystemUI notification/lockscreen buttons fire synthetic ACTION_DOWN
-+                // PendingIntents (downTime == 0 && eventTime == 0) with no matching ACTION_UP.
++              if (isNotificationAction) {
++                // Media3 DefaultActionFactory / PlaybackPendingIntentBuilder notification PendingIntents
++                // carry androidx://media3.session/<id> and fire a single ACTION_DOWN with no matching ACTION_UP.
 +                if (keyEvent.repeatCount == 0) {
 +                  headsetHookClickCount = 0
 +                  headsetHookJob?.cancel()
@@ -35135,6 +35359,7 @@ index a22d7695e..066410d65 100644
 +                handleHeadsetPlayPause()
 +                return true
 +              }
++              consumedPlayOnDown = false
 +              lastHeadsetHookDownTime = keyEvent.eventTime
 +              return true
 +            } else if (keyEvent.action == KeyEvent.ACTION_UP) {
@@ -35191,24 +35416,22 @@ index a22d7695e..066410d65 100644
 +        KeyEvent.KEYCODE_MEDIA_NEXT -> {
 +          // For Android Auto and notification controls, skip to next chapter because their UIs have dedicated buttons.
 +          // For Bluetooth headsets, wired remotes, and car stereos, dispatch configured action:
-+          if (!isAuto && !keyEvent.isSyntheticNotificationEvent()) {
++          if (!isAuto && !isNotificationAction) {
 +            if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
 +              dispatchRemoteAction(component.playbackSettings.nextButtonAction)
 +            }
-             return true
-           }
--          KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
--            player.seekBackward()
++            return true
++          }
 +        }
 +        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-+          if (!isAuto && !keyEvent.isSyntheticNotificationEvent()) {
++          if (!isAuto && !isNotificationAction) {
 +            if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
 +              dispatchRemoteAction(component.playbackSettings.previousButtonAction)
 +            }
              return true
            }
          }
-@@ -194,6 +459,104 @@ internal class MediaSessionCallback(
+@@ -194,6 +461,104 @@ internal class MediaSessionCallback(
      return super.onMediaButtonEvent(session, controllerInfo, intent)
    }
  
@@ -35313,7 +35536,7 @@ index a22d7695e..066410d65 100644
    override fun onGetLibraryRoot(
      session: MediaLibrarySession,
      browser: MediaSession.ControllerInfo,
-@@ -276,17 +639,71 @@ internal class MediaSessionCallback(
+@@ -276,17 +641,71 @@ internal class MediaSessionCallback(
      startIndex: Int,
      startPositionMs: Long,
    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
@@ -35346,14 +35569,14 @@ index a22d7695e..066410d65 100644
 +          null
 +        }
 +        val query = searchQuery ?: searchPrefix
- 
--        // Return an error from this response as we've take responsibility for starting playback and
++
 +        if (query != null) {
 +          bark(LogPriority.INFO) { "MediaSessionCallback: Voice search query received: '$query'" }
 +          val results = userComponent.mediaTree.search(query)
 +          val playableItem = results.firstOrNull { it.mediaMetadata.isPlayable == true }
 +            ?: results.firstOrNull()
-+
+ 
+-        // Return an error from this response as we've take responsibility for starting playback and
 +          if (playableItem != null) {
 +            val browseId = BrowseMediaId.decode(playableItem.mediaId)
 +            userComponent.playbackSessionManager.startSession(
@@ -35394,7 +35617,7 @@ index a22d7695e..066410d65 100644
          // resolving / setting the media item(s).
          error("Deliberately not return here")
        }
-@@ -317,49 +734,7 @@ internal class MediaSessionCallback(
+@@ -317,49 +736,15 @@ internal class MediaSessionCallback(
      }
    }
  
@@ -35427,8 +35650,12 @@ index a22d7695e..066410d65 100644
 -        .build(),
 -    )
 -  }
--
-   private companion object {
++  internal companion object {
++    private const val HEADSET_MULTI_CLICK_TIMEOUT_MS = 350L
++    private const val MEDIA3_SESSION_SCHEME = "androidx"
++    private const val MEDIA3_SESSION_AUTHORITY = "media3.session"
+ 
+-  private companion object {
 -    /**
 -     * List of known package names used by bluetooth devices
 -     */
@@ -35442,7 +35669,11 @@ index a22d7695e..066410d65 100644
 -      // Android Auto sometimes sends the media events to the device.
 -      "com.google.android.projection.gearhead",
 -    )
-+    private const val HEADSET_MULTI_CLICK_TIMEOUT_MS = 350L
++    internal fun isNotificationMediaButtonIntent(
++      intentDataScheme: String?,
++      intentDataAuthority: String?,
++    ): Boolean = intentDataScheme == MEDIA3_SESSION_SCHEME &&
++      intentDataAuthority == MEDIA3_SESSION_AUTHORITY
    }
  }
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedIconMapper.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/PlaybackSpeedIconMapper.kt
@@ -35894,7 +36125,7 @@ index d68641343..4c549ace8 100644
  
      return DefaultMediaSourceFactory(application, extractorsFactory)
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt
-index 3933cdd1a..922f8ece9 100644
+index 3933cdd1a..effdc5f74 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt
 @@ -9,9 +9,11 @@ import androidx.media3.common.MediaItem
@@ -35982,7 +36213,7 @@ index 3933cdd1a..922f8ece9 100644
      val chapters = host.activeChapters()
        ?: return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
      if (chapters.isEmpty()) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
-@@ -123,15 +169,45 @@ class ChapterWindowForwardingPlayer(
+@@ -123,15 +169,55 @@ class ChapterWindowForwardingPlayer(
        Player.COMMAND_SEEK_TO_NEXT,
        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
        -> {
@@ -35993,15 +36224,20 @@ index 3933cdd1a..922f8ece9 100644
 +          when (settings.nextButtonAction) {
 +            RemoteControlAction.SKIP_FORWARD_TIME -> {
 +              host.seekForward()
-+              onRemoteSkip(true)
++              if (session.shouldPlayRemoteChime()) {
++                onRemoteSkip(true)
++              }
 +            }
 +            RemoteControlAction.SKIP_BACKWARD_TIME -> {
 +              host.seekBackward()
-+              onRemoteSkip(false)
++              if (session.shouldPlayRemoteChime()) {
++                onRemoteSkip(false)
++              }
 +            }
++            RemoteControlAction.NEXT_CHAPTER -> host.skipToNextChapter()
++            RemoteControlAction.PREVIOUS_CHAPTER -> host.skipToPreviousChapter()
 +            RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
 +            RemoteControlAction.NONE -> Unit
-+            else -> host.skipToNextChapter()
 +          }
 +        } else {
 +          host.skipToNextChapter()
@@ -36016,15 +36252,20 @@ index 3933cdd1a..922f8ece9 100644
 +          when (settings.previousButtonAction) {
 +            RemoteControlAction.SKIP_FORWARD_TIME -> {
 +              host.seekForward()
-+              onRemoteSkip(true)
++              if (session.shouldPlayRemoteChime()) {
++                onRemoteSkip(true)
++              }
 +            }
 +            RemoteControlAction.SKIP_BACKWARD_TIME -> {
 +              host.seekBackward()
-+              onRemoteSkip(false)
++              if (session.shouldPlayRemoteChime()) {
++                onRemoteSkip(false)
++              }
 +            }
++            RemoteControlAction.NEXT_CHAPTER -> host.skipToNextChapter()
++            RemoteControlAction.PREVIOUS_CHAPTER -> host.skipToPreviousChapter()
 +            RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
 +            RemoteControlAction.NONE -> Unit
-+            else -> host.skipToPreviousChapter()
 +          }
 +        } else {
 +          host.skipToPreviousChapter()
@@ -36032,7 +36273,7 @@ index 3933cdd1a..922f8ece9 100644
        }
  
        else -> return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
-@@ -152,16 +228,33 @@ class ChapterWindowForwardingPlayer(
+@@ -152,16 +238,33 @@ class ChapterWindowForwardingPlayer(
    }
  
    private fun chapterPlaylist(chapters: List<Chapter>, baseItem: MediaItem): List<MediaItemData> {
@@ -36069,7 +36310,7 @@ index 3933cdd1a..922f8ece9 100644
                  .setDurationMs(chapter.durationMs)
                  .build(),
              )
-@@ -172,6 +265,8 @@ class ChapterWindowForwardingPlayer(
+@@ -172,6 +275,8 @@ class ChapterWindowForwardingPlayer(
          .build()
      }.also {
        cachedChapters = chapters
@@ -36079,7 +36320,7 @@ index 3933cdd1a..922f8ece9 100644
      }
    }
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/RemoteControlForwardingPlayer.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/RemoteControlForwardingPlayer.kt
-index da6ec9726..946a525d9 100644
+index da6ec9726..87b835d25 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/RemoteControlForwardingPlayer.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/RemoteControlForwardingPlayer.kt
 @@ -7,7 +7,9 @@ import androidx.media3.common.ForwardingPlayer
@@ -36092,7 +36333,7 @@ index da6ec9726..946a525d9 100644
  
  /**
   * A [androidx.media3.common.ForwardingPlayer] that intercepts next/previous media item commands from external controllers
-@@ -33,6 +35,10 @@ class RemoteControlForwardingPlayer(
+@@ -33,6 +35,11 @@ class RemoteControlForwardingPlayer(
     * Used to identify the source of commands via [androidx.media3.session.MediaSession.controllerForCurrentRequest].
     */
    var session: MediaSession? = null
@@ -36100,11 +36341,16 @@ index da6ec9726..946a525d9 100644
 +  var onRemoteAddBookmark: () -> Unit = {}
 +  var onSeekForward: (() -> Unit)? = null
 +  var onSeekBackward: (() -> Unit)? = null
++  internal var isRemoteControllerOverride: (() -> Boolean)? = null
  
    /**
     * Determines if the current command is from a remote controller.
-@@ -47,60 +53,115 @@ class RemoteControlForwardingPlayer(
-     return session.isRemoteControllerRequest(appPackageName)
+@@ -44,63 +51,136 @@ class RemoteControlForwardingPlayer(
+    * Media notification and Android Auto are NOT remote because they have custom seek buttons.
+    */
+   private fun isRemoteController(): Boolean {
+-    return session.isRemoteControllerRequest(appPackageName)
++    return isRemoteControllerOverride?.invoke() ?: session.isRemoteControllerRequest(appPackageName)
    }
  
 -  /**
@@ -36115,18 +36361,21 @@ index da6ec9726..946a525d9 100644
 -    if (isRemoteController() && !settings.remoteNextPrevSkipsChapters) {
 -      seekAction()
 -      return true
-+  private inline fun handleRemoteNextCommand(defaultAction: () -> Unit) {
++  private inline fun handleRemoteNextCommand(
++    nextChapterAction: () -> Unit,
++    prevChapterAction: () -> Unit,
++  ) {
 +    if (isRemoteController()) {
 +      when (settings.nextButtonAction) {
 +        RemoteControlAction.SKIP_FORWARD_TIME -> seekForward()
 +        RemoteControlAction.SKIP_BACKWARD_TIME -> seekBack()
-+        RemoteControlAction.NEXT_CHAPTER -> defaultAction()
-+        RemoteControlAction.PREVIOUS_CHAPTER -> defaultAction()
++        RemoteControlAction.NEXT_CHAPTER -> nextChapterAction()
++        RemoteControlAction.PREVIOUS_CHAPTER -> prevChapterAction()
 +        RemoteControlAction.NONE -> Unit
 +        RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
 +      }
 +    } else {
-+      defaultAction()
++      nextChapterAction()
      }
 -    return false
    }
@@ -36134,18 +36383,21 @@ index da6ec9726..946a525d9 100644
 -  override fun seekToNextMediaItem() {
 -    if (!handleRemoteNextPrevCommand { seekForward() }) {
 -      super.seekToNextMediaItem()
-+  private inline fun handleRemotePrevCommand(defaultAction: () -> Unit) {
++  private inline fun handleRemotePrevCommand(
++    nextChapterAction: () -> Unit,
++    prevChapterAction: () -> Unit,
++  ) {
 +    if (isRemoteController()) {
 +      when (settings.previousButtonAction) {
 +        RemoteControlAction.SKIP_FORWARD_TIME -> seekForward()
 +        RemoteControlAction.SKIP_BACKWARD_TIME -> seekBack()
-+        RemoteControlAction.NEXT_CHAPTER -> defaultAction()
-+        RemoteControlAction.PREVIOUS_CHAPTER -> defaultAction()
++        RemoteControlAction.NEXT_CHAPTER -> nextChapterAction()
++        RemoteControlAction.PREVIOUS_CHAPTER -> prevChapterAction()
 +        RemoteControlAction.NONE -> Unit
 +        RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
 +      }
 +    } else {
-+      defaultAction()
++      prevChapterAction()
      }
    }
  
@@ -36170,22 +36422,34 @@ index da6ec9726..946a525d9 100644
    }
  
 +  override fun seekToNextMediaItem() {
-+    handleRemoteNextCommand { super.seekToNextMediaItem() }
++    handleRemoteNextCommand(
++      nextChapterAction = { super.seekToNextMediaItem() },
++      prevChapterAction = { super.seekToPreviousMediaItem() },
++    )
 +  }
 +
 +  override fun seekToPreviousMediaItem() {
-+    handleRemotePrevCommand { super.seekToPreviousMediaItem() }
++    handleRemotePrevCommand(
++      nextChapterAction = { super.seekToNextMediaItem() },
++      prevChapterAction = { super.seekToPreviousMediaItem() },
++    )
 +  }
 +
 +  override fun seekToNext() {
-+    handleRemoteNextCommand { super.seekToNext() }
++    handleRemoteNextCommand(
++      nextChapterAction = { super.seekToNext() },
++      prevChapterAction = { super.seekToPrevious() },
++    )
 +  }
 +
    override fun seekToPrevious() {
 -    if (!handleRemoteNextPrevCommand { seekBack() }) {
 -      super.seekToPrevious()
 -    }
-+    handleRemotePrevCommand { super.seekToPrevious() }
++    handleRemotePrevCommand(
++      nextChapterAction = { super.seekToNext() },
++      prevChapterAction = { super.seekToPrevious() },
++    )
    }
  }
  

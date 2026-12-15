@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.2] - 2026-12-15
+
+### Fixed
+
+- [Android] Bluetooth headphones now honor custom "Next Track" and "Previous Track" commands instead of skipping chapters (fixed `MediaSessionCallback` misclassifying Bluetooth AVRCP zero-timestamp `KeyEvent`s as Android 12 notification intents)
+- [Android] Fixed Bluetooth Play/Pause double-toggling and restored Bluetooth single-button multi-press actions while preserving Android 12 lockscreen Play/Pause responsiveness
+- [Android] Fixed swapped chapter directions ("Next Track" -> Previous Chapter and "Previous Track" -> Next Chapter) and remote chime guards in `RemoteControlForwardingPlayer` and `ChapterWindowForwardingPlayer`
+
 ## [1.3.1] - 2026-12-07
 
 ### Added

@@ -39,6 +39,7 @@ class RemoteControlForwardingPlayer(
   var onRemoteAddBookmark: () -> Unit = {}
   var onSeekForward: (() -> Unit)? = null
   var onSeekBackward: (() -> Unit)? = null
+  internal var isRemoteControllerOverride: (() -> Boolean)? = null
 
   /**
    * Determines if the current command is from a remote controller.
@@ -50,36 +51,42 @@ class RemoteControlForwardingPlayer(
    * Media notification and Android Auto are NOT remote because they have custom seek buttons.
    */
   private fun isRemoteController(): Boolean {
-    return session.isRemoteControllerRequest(appPackageName)
+    return isRemoteControllerOverride?.invoke() ?: session.isRemoteControllerRequest(appPackageName)
   }
 
-  private inline fun handleRemoteNextCommand(defaultAction: () -> Unit) {
+  private inline fun handleRemoteNextCommand(
+    nextChapterAction: () -> Unit,
+    prevChapterAction: () -> Unit,
+  ) {
     if (isRemoteController()) {
       when (settings.nextButtonAction) {
         RemoteControlAction.SKIP_FORWARD_TIME -> seekForward()
         RemoteControlAction.SKIP_BACKWARD_TIME -> seekBack()
-        RemoteControlAction.NEXT_CHAPTER -> defaultAction()
-        RemoteControlAction.PREVIOUS_CHAPTER -> defaultAction()
+        RemoteControlAction.NEXT_CHAPTER -> nextChapterAction()
+        RemoteControlAction.PREVIOUS_CHAPTER -> prevChapterAction()
         RemoteControlAction.NONE -> Unit
         RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
       }
     } else {
-      defaultAction()
+      nextChapterAction()
     }
   }
 
-  private inline fun handleRemotePrevCommand(defaultAction: () -> Unit) {
+  private inline fun handleRemotePrevCommand(
+    nextChapterAction: () -> Unit,
+    prevChapterAction: () -> Unit,
+  ) {
     if (isRemoteController()) {
       when (settings.previousButtonAction) {
         RemoteControlAction.SKIP_FORWARD_TIME -> seekForward()
         RemoteControlAction.SKIP_BACKWARD_TIME -> seekBack()
-        RemoteControlAction.NEXT_CHAPTER -> defaultAction()
-        RemoteControlAction.PREVIOUS_CHAPTER -> defaultAction()
+        RemoteControlAction.NEXT_CHAPTER -> nextChapterAction()
+        RemoteControlAction.PREVIOUS_CHAPTER -> prevChapterAction()
         RemoteControlAction.NONE -> Unit
         RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
       }
     } else {
-      defaultAction()
+      prevChapterAction()
     }
   }
 
@@ -98,19 +105,31 @@ class RemoteControlForwardingPlayer(
   }
 
   override fun seekToNextMediaItem() {
-    handleRemoteNextCommand { super.seekToNextMediaItem() }
+    handleRemoteNextCommand(
+      nextChapterAction = { super.seekToNextMediaItem() },
+      prevChapterAction = { super.seekToPreviousMediaItem() },
+    )
   }
 
   override fun seekToPreviousMediaItem() {
-    handleRemotePrevCommand { super.seekToPreviousMediaItem() }
+    handleRemotePrevCommand(
+      nextChapterAction = { super.seekToNextMediaItem() },
+      prevChapterAction = { super.seekToPreviousMediaItem() },
+    )
   }
 
   override fun seekToNext() {
-    handleRemoteNextCommand { super.seekToNext() }
+    handleRemoteNextCommand(
+      nextChapterAction = { super.seekToNext() },
+      prevChapterAction = { super.seekToPrevious() },
+    )
   }
 
   override fun seekToPrevious() {
-    handleRemotePrevCommand { super.seekToPrevious() }
+    handleRemotePrevCommand(
+      nextChapterAction = { super.seekToNext() },
+      prevChapterAction = { super.seekToPrevious() },
+    )
   }
 }
 

@@ -173,15 +173,20 @@ class ChapterWindowForwardingPlayer(
           when (settings.nextButtonAction) {
             RemoteControlAction.SKIP_FORWARD_TIME -> {
               host.seekForward()
-              onRemoteSkip(true)
+              if (session.shouldPlayRemoteChime()) {
+                onRemoteSkip(true)
+              }
             }
             RemoteControlAction.SKIP_BACKWARD_TIME -> {
               host.seekBackward()
-              onRemoteSkip(false)
+              if (session.shouldPlayRemoteChime()) {
+                onRemoteSkip(false)
+              }
             }
+            RemoteControlAction.NEXT_CHAPTER -> host.skipToNextChapter()
+            RemoteControlAction.PREVIOUS_CHAPTER -> host.skipToPreviousChapter()
             RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
             RemoteControlAction.NONE -> Unit
-            else -> host.skipToNextChapter()
           }
         } else {
           host.skipToNextChapter()
@@ -195,15 +200,20 @@ class ChapterWindowForwardingPlayer(
           when (settings.previousButtonAction) {
             RemoteControlAction.SKIP_FORWARD_TIME -> {
               host.seekForward()
-              onRemoteSkip(true)
+              if (session.shouldPlayRemoteChime()) {
+                onRemoteSkip(true)
+              }
             }
             RemoteControlAction.SKIP_BACKWARD_TIME -> {
               host.seekBackward()
-              onRemoteSkip(false)
+              if (session.shouldPlayRemoteChime()) {
+                onRemoteSkip(false)
+              }
             }
+            RemoteControlAction.NEXT_CHAPTER -> host.skipToNextChapter()
+            RemoteControlAction.PREVIOUS_CHAPTER -> host.skipToPreviousChapter()
             RemoteControlAction.ADD_BOOKMARK -> onRemoteAddBookmark()
             RemoteControlAction.NONE -> Unit
-            else -> host.skipToPreviousChapter()
           }
         } else {
           host.skipToPreviousChapter()

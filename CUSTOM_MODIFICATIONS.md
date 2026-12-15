@@ -514,6 +514,7 @@ $env:ANDROID_HOME = "C:\Android\Sdk"
 | `data/network/{api,impl,test}/...` & `features/playlists/{api,impl,ui}/...` | Batch playlist item add (`POST /api/playlists/{id}/batch/add`), `Mutation.BatchAdd`, and multi-item `AddToPlaylistDialog.Content` |
 | `features/series/{api,impl,ui}/...`, `features/author/ui/...`, `features/libraries/ui/...` | `SeriesRepository.getSeriesLibraryItems`, `ContinueSeriesResolver`, Option 1 `"Select multiple"` + 0-selected entry / double-tap `SelectAll` batch actions on Library/Series Detail/Author Detail, Series List long-press actions, and suppressed long-press menus during active selection |
 | `infra/audioplayer/impl/.../AndroidOfflineDownloadManager.kt` | Foreground-service exception fallback when scheduling background offline downloads |
+| `infra/audioplayer/impl/.../{MediaSessionCallback.kt,RemoteControlForwardingPlayer.kt,ChapterWindowForwardingPlayer.kt,MediaButtonRoutingTest.kt}` | URI-based Media3 notification PendingIntent detection restoring Bluetooth AVRCP Next/Previous & Play/Pause routing, swapped chapter direction fixes, remote chime guards, and routing unit tests |
 
 ---
 
@@ -3673,3 +3674,26 @@ Fixes remaining UX/sync bugs reported in RC testing and cuts the full `v1.3.1` r
 * `common/compose/src/commonMain/kotlin/app/campfire/common/compose/widgets/BatchSelectionBar.kt`
 * `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt`
 * `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/HomePresenter.kt` & `HomePresenterTest.kt`
+
+---
+
+## 118. Bluetooth Media Button Routing Fix & Forwarding Player Chapter Direction Fix (v1.3.2)
+
+### Summary
+Fixes a regression introduced in `v1.3.1-rc1` (`63dd0b846`) where Bluetooth headphones ignored custom "Next Track" / "Previous Track" settings (skipping chapters instead of seeking/executing the configured command) and could double-toggle Play/Pause or skip multi-click actions, plus fixes swapped chapter directions and chime checks in the forwarding players:
+
+1. **URI-Based Notification Media Button Detection (`MediaSessionCallback.kt`)**:
+   * Replaced the broken `KeyEvent.isSyntheticNotificationEvent()` (`downTime == 0L && eventTime == 0L`) check—which falsely matched Bluetooth AVRCP `KeyEvent`s—with `MediaSessionCallback.isNotificationMediaButtonIntent(intent.data?.scheme, intent.data?.authority)`, matching Media3 `DefaultActionFactory` / `PlaybackPendingIntentBuilder` notification `PendingIntent`s (`androidx://media3.session/<id>`).
+   * Restores custom `nextButtonAction`, `previousButtonAction`, and single-button multi-press (`2x`/`3x`/`4x`) routing for Bluetooth AVRCP devices while preserving immediate Android 12 lockscreen/notification `ACTION_DOWN` Play/Pause handling and suppressing spurious notification chimes.
+   * Added defensive `consumedPlayOnDown = false` reset on playing `ACTION_DOWN` and enriched `onMediaButtonEvent` diagnostic logging (`downTime`, `eventTime`, `data`).
+2. **Swapped Chapter Directions & Chime Guards (`RemoteControlForwardingPlayer.kt`, `ChapterWindowForwardingPlayer.kt`)**:
+   * Split `handleRemoteNextCommand` / `handleRemotePrevCommand` in `RemoteControlForwardingPlayer` so `RemoteControlAction.PREVIOUS_CHAPTER` under Next skips to the previous chapter and `RemoteControlAction.NEXT_CHAPTER` under Previous skips to the next chapter.
+   * Added explicit `NEXT_CHAPTER` and `PREVIOUS_CHAPTER` handling and `if (session.shouldPlayRemoteChime())` guards for remote `seekForward`/`seekBackward` chimes inside `ChapterWindowForwardingPlayer.handleSeek`.
+3. **Unit Tests (`MediaButtonRoutingTest.kt`)**:
+   * Added host unit tests covering `isNotificationMediaButtonIntent` URI matching, `RemoteControlForwardingPlayer` action routing (including `SKIP_BACKWARD_TIME` on Next, swapped chapter directions, `ADD_BOOKMARK`, `NONE`), and non-remote controller passthrough.
+
+### Modified Files:
+* `gradle.properties` (`1.3.2` / `1030299`), `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/{RemoteControlForwardingPlayer.kt,ChapterWindowForwardingPlayer.kt}`
+* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/MediaButtonRoutingTest.kt`
