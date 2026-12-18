@@ -28,4 +28,7 @@
   <string name="update_sheet_downloaded">Download completed!</string>
   <string name="update_sheet_failed">Update failed!</string>
   <string name="update_sheet_canceled">Update canceled</string>
+  <string name="update_sheet_system_installer">System installer</string>
+  <string name="update_sheet_open_in_browser">Open in browser</string>
+  <string name="update_sheet_close_notice">Campfire will close briefly while Android installs the update.</string>
 </resources>

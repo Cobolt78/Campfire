@@ -216,7 +216,14 @@ class DownloadTracker(
       totalContentLength += download.contentLength
     }
 
-    val currentProgress = (totalPercentage / downloadTaskCount)
+    val isCompleted = states.isNotEmpty() && states.all { it == Download.STATE_COMPLETED }
+    val currentProgress = when {
+      downloadTaskCount > 0 -> totalPercentage / downloadTaskCount
+      isCompleted -> 100f
+      totalContentLength > 0L -> (downloadedBytes.toFloat() / totalContentLength.toFloat()) * 100f
+      else -> 0f
+    }
+    val safePercent = if (currentProgress.isFinite()) (currentProgress / 100f).coerceIn(0f, 1f) else 0f
     val isIndeterminate = !haveDownloadingTasks ||
       contentLength <= 0L ||
       (allDownloadPercentagesUnknown && downloadedBytes > 0L)
@@ -229,7 +236,7 @@ class DownloadTracker(
         states.contains(Download.STATE_STOPPED) -> OfflineDownload.State.Stopped
         states.contains(Download.STATE_DOWNLOADING) -> OfflineDownload.State.Downloading
         states.contains(Download.STATE_QUEUED) -> OfflineDownload.State.Queued
-        states.isNotEmpty() && states.all { it == Download.STATE_COMPLETED } -> OfflineDownload.State.Completed
+        isCompleted -> OfflineDownload.State.Completed
         else -> OfflineDownload.State.None
       },
       startTimeMs = startTimeMs,
@@ -237,7 +244,7 @@ class DownloadTracker(
       contentLength = contentLength,
       progress = OfflineDownload.Progress(
         bytes = downloadedBytes,
-        percent = (currentProgress / 100f).coerceIn(0f, 1f),
+        percent = safePercent,
         indeterminate = isIndeterminate,
       ),
     )

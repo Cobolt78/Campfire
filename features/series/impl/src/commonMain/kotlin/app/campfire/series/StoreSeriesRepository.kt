@@ -5,8 +5,10 @@ package app.campfire.series
 
 import app.campfire.CampfireDatabase
 import app.campfire.account.api.UrlHydrator
+import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.coroutines.DispatcherProvider
 import app.campfire.core.di.UserScope
+import app.campfire.core.di.qualifier.ForScope
 import app.campfire.core.extensions.with
 import app.campfire.core.filter.ContentFilter
 import app.campfire.core.logging.LogPriority
@@ -52,9 +54,7 @@ import dev.zacsweers.metro.SingleIn
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.time.Duration.Companion.minutes
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -92,6 +92,7 @@ class StoreSeriesRepository(
   private val dispatcherProvider: DispatcherProvider,
   private val seriesStoreFactory: SeriesStore.Factory,
   private val seriesPagerFactory: SeriesPagerFactory,
+  @ForScope(UserScope::class) private val coroutineScopeHolder: CoroutineScopeHolder,
 ) : SeriesRepository {
 
   private val serverUrl by lazy {
@@ -339,9 +340,8 @@ class StoreSeriesRepository(
       .distinctBy { it.id }
   }
 
-  private val repositoryScope = CoroutineScope(
-    SupervisorJob() + dispatcherProvider.databaseRead,
-  )
+  private val repositoryScope
+    get() = coroutineScopeHolder.get()
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private val continueSeriesFlow: Flow<List<Series>> by lazy {

@@ -73,11 +73,16 @@ class FakeAudioPlayer : AudioPlayer {
 
   override fun seekTo(timestamp: Duration) {
     invocations += Invocation.SeekTo(timestamp)
+    overallTime.value = timestamp
+    state.value = AudioPlayer.State.Playing
   }
 
   override fun seekTo(timestamp: Duration, play: Boolean) {
     invocations += Invocation.SeekToWithPlay(timestamp, play)
     overallTime.value = timestamp
+    if (play) {
+      state.value = AudioPlayer.State.Playing
+    }
   }
 
   override fun skipToNext() {

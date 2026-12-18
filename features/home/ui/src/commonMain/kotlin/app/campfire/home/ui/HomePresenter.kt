@@ -304,7 +304,7 @@ class HomePresenter(
             withUpcoming.add(
               UiShelf(
                 id = "downloads",
-                label = "Downloads",
+                label = "",
                 total = sortedDownloads.size,
                 entities = LoadState.Loaded(sortedDownloads),
               ),
@@ -493,7 +493,32 @@ class HomePresenter(
   }
 }
 
-internal fun canonicalShelfKey(shelfId: String): String = shelfId.substringBefore('_')
+private val KNOWN_CANONICAL_SHELF_KEYS = listOf(
+  ShelfIds.ContinueListening,
+  ShelfIds.ContinueSeries,
+  ShelfIds.ListenAgain,
+  ShelfIds.EpisodesRecentlyAdded,
+  ShelfIds.Recommended,
+  ShelfIds.RecentlyAdded,
+  ShelfIds.RecentSeries,
+  ShelfIds.Discover,
+  ShelfIds.NewestAuthors,
+  ShelfIds.UpcomingReleases,
+  "downloads",
+)
+
+internal fun canonicalShelfKey(shelfId: String): String {
+  KNOWN_CANONICAL_SHELF_KEYS.firstOrNull { key ->
+    shelfId == key || shelfId.startsWith("${key}_")
+  }?.let { return it }
+
+  val parts = shelfId.split('_')
+  return if (parts.size >= 3) {
+    parts.dropLast(2).joinToString("_")
+  } else {
+    shelfId.substringBefore('_')
+  }
+}
 
 /**
  * Weaves the cached upcoming shelf into the server's feed — after the
@@ -646,7 +671,7 @@ private fun enhanceContinueListeningShelf(
     val sortedDownloads = activeDownloadedItems.sortedByDescending { getEntityLastUpdate(it) }
     val synthesizedShelf = UiShelf<ShelfEntity>(
       id = ShelfIds.ContinueListening,
-      label = "Continue Listening",
+      label = "",
       total = sortedDownloads.size,
       entities = LoadState.Loaded(sortedDownloads),
     )
@@ -723,7 +748,7 @@ private fun enhanceListenAgainShelf(
     val sortedFinished = finishedDownloadedItems.sortedByDescending { getEntityLastUpdate(it) }
     val synthesizedShelf = UiShelf<ShelfEntity>(
       id = ShelfIds.ListenAgain,
-      label = "Listen Again",
+      label = "",
       total = sortedFinished.size,
       entities = LoadState.Loaded(sortedFinished),
     )
@@ -826,7 +851,7 @@ private fun enhanceContinueSeriesShelf(
 
   val synthesizedShelf = UiShelf<ShelfEntity>(
     id = ShelfIds.ContinueSeries,
-    label = "Continue Series",
+    label = "",
     total = resolved.size,
     entities = LoadState.Loaded(resolved.map { it.nextUpBook }),
   )

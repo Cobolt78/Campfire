@@ -35,3 +35,7 @@ DELETE FROM playlistItemJoin
 WHERE playlistId = :playlistId
 AND libraryItemId = :libraryItemId
 AND episodeId = :episodeId;
+
+deleteOrphaned:
+DELETE FROM playlistItemJoin
+WHERE playlistId NOT IN (SELECT id FROM playlists);

@@ -64,7 +64,7 @@ class ShelfSourceOfTruthFactory(
       .selectForShelf(shelfId, ::mapToLibraryItem)
       .asFlow()
       .mapToList(dispatcherProvider.databaseRead)
-      .mapLatest { items -> items.map { libraryItemDao.hydrateItem(it) } }
+      .mapLatest { items -> items.map { it.asDomainModel(urlHydrator) } }
       .mapLatest { items -> items.dropDuplicates(shelfId) { it.id } }
   }
 

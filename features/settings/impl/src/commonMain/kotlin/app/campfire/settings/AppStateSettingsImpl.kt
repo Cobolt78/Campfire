@@ -58,6 +58,19 @@ class AppStateSettingsImpl(
   override var cachedUpdateReleaseNotes: String? by cachedUpdateReleaseNotesProperty
   override fun observeCachedUpdateReleaseNotes(): StateFlow<String?> = cachedUpdateReleaseNotesProperty.observe()
 
+  private val cachedUpdateSizeBytesProperty = longSetting(KEY_CACHED_UPDATE_SIZE_BYTES, 0L)
+  override var cachedUpdateSizeBytes: Long by cachedUpdateSizeBytesProperty
+  override fun observeCachedUpdateSizeBytes(): StateFlow<Long> = cachedUpdateSizeBytesProperty.observe()
+
+  private val cachedUpdatePublishedAtEpochMsProperty = longSetting(KEY_CACHED_UPDATE_PUBLISHED_AT_MS, 0L)
+  override var cachedUpdatePublishedAtEpochMs: Long by cachedUpdatePublishedAtEpochMsProperty
+  override fun observeCachedUpdatePublishedAtEpochMs(): StateFlow<Long> =
+    cachedUpdatePublishedAtEpochMsProperty.observe()
+
+  private val cachedUpdateSha256Property = stringOrNullSetting(KEY_CACHED_UPDATE_SHA256)
+  override var cachedUpdateSha256: String? by cachedUpdateSha256Property
+  override fun observeCachedUpdateSha256(): StateFlow<String?> = cachedUpdateSha256Property.observe()
+
   private val pendingInstalledUpdateVersionCodeProperty =
     longSetting(KEY_PENDING_INSTALLED_UPDATE_VERSION_CODE, 0L)
   override var pendingInstalledUpdateVersionCode: Long by pendingInstalledUpdateVersionCodeProperty
@@ -79,5 +92,8 @@ internal const val KEY_CACHED_UPDATE_VERSION_CODE = "pref_cached_update_version_
 internal const val KEY_CACHED_UPDATE_VERSION_NAME = "pref_cached_update_version_name"
 internal const val KEY_CACHED_UPDATE_DOWNLOAD_URL = "pref_cached_update_download_url"
 internal const val KEY_CACHED_UPDATE_RELEASE_NOTES = "pref_cached_update_release_notes"
+internal const val KEY_CACHED_UPDATE_SIZE_BYTES = "pref_cached_update_size_bytes"
+internal const val KEY_CACHED_UPDATE_PUBLISHED_AT_MS = "pref_cached_update_published_at_ms"
+internal const val KEY_CACHED_UPDATE_SHA256 = "pref_cached_update_sha256"
 internal const val KEY_PENDING_INSTALLED_UPDATE_VERSION_CODE = "pref_pending_installed_update_version_code"
 internal const val KEY_PENDING_INSTALLED_UPDATE_VERSION_NAME = "pref_pending_installed_update_version_name"

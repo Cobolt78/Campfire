@@ -22,6 +22,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentLength
+import io.ktor.http.encodeURLPathPart
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
@@ -84,7 +85,7 @@ class EbookFiles(
   ) = withContext(dispatcherProvider.io) {
     val userId = userSession.requiredUserId
     val serverUrl = userSession.requireServerUrl
-    val url = "${serverUrl.trimEnd('/')}/api/items/$itemId/ebook"
+    val url = "${serverUrl.trimEnd('/')}/api/items/${itemId.encodeURLPathPart()}/ebook"
     SystemFileSystem.createDirectories(file.parent!!)
     val partFile = Path("$file.part")
 
@@ -143,11 +144,19 @@ class EbookFiles(
   private fun filesIn(directory: String, itemId: LibraryItemId): List<Path> {
     val dir = Path(directory)
     if (!SystemFileSystem.exists(dir)) return emptyList()
-    return SystemFileSystem.list(dir).filter { it.name.startsWith("$itemId.") }
+    val safeId = itemId.asSafeFileName()
+    return SystemFileSystem.list(dir).filter { it.name.startsWith("$safeId.") }
   }
 }
 
-private fun fileName(itemId: LibraryItemId, format: String) = "$itemId.$format"
+internal fun fileName(itemId: LibraryItemId, format: String) =
+  "${itemId.asSafeFileName()}.${format.asSafeFormat()}"
+
+private fun String.asSafeFileName(): String =
+  replace(Regex("[^A-Za-z0-9_-]"), "_").ifEmpty { "_" }
+
+private fun String.asSafeFormat(): String =
+  removePrefix(".").filter { it.isLetterOrDigit() }.take(12).ifEmpty { "bin" }
 
 internal fun Path.size(): Long = SystemFileSystem.metadataOrNull(this)?.size ?: 0L
 

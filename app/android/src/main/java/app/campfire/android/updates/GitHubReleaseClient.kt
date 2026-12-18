@@ -32,12 +32,14 @@ internal data class ReleaseCandidate(
   val sizeBytes: Long?,
   val publishedAt: Instant?,
   val releaseNotes: String?,
+  val sha256Digest: String? = null,
 )
 
 internal data class ReleaseAsset(
   val name: String,
   val downloadUrl: String,
   val sizeBytes: Long? = null,
+  val sha256Digest: String? = null,
 )
 
 internal data class AtomReleaseEntry(
@@ -308,21 +310,32 @@ internal class GitHubReleaseClient(
     const val GITHUB_API_BASE_URL = "https://api.github.com"
     const val GITHUB_WEB_BASE_URL = "https://github.com"
 
-    private val VERSION_CODE_REGEX = Regex("""(?:v)?(\d+)\.(\d+)\.(\d+)(?:[.-]rc(\d+))?""", RegexOption.IGNORE_CASE)
-    private val VERSION_NAME_REGEX = Regex("""(?:v)?(\d+\.\d+\.\d+(?:[.-]rc\d+)?)""", RegexOption.IGNORE_CASE)
+    private val VERSION_CODE_REGEX = Regex(
+      """(?:^|[^\w.-])v?(\d+)\.(\d+)\.(\d+)(?:[.-]rc(\d+))?(?=$|[^\w.-])""",
+      RegexOption.IGNORE_CASE,
+    )
+    private val VERSION_NAME_REGEX = Regex(
+      """(?:^|[^\w.-])v?(\d+\.\d+\.\d+(?:[.-]rc\d+)?)(?=$|[^\w.-])""",
+      RegexOption.IGNORE_CASE,
+    )
     private val PRERELEASE_TAG_REGEX = Regex("""-(?:rc|test|alpha|beta)(?:\d+|$|\b)""", RegexOption.IGNORE_CASE)
     private val EXPANDED_ASSET_HREF_REGEX = Regex(
-      """href="((?:https?://[^"]+)?/[^"]+/releases/download/[^"]+\.apk)"""",
+      """href="((?:https://[^"]+)?/[^"]+/releases/download/[^"]+\.apk)"""",
       RegexOption.IGNORE_CASE,
     )
 
     fun parseVersionCode(raw: String): Long? {
       val match = VERSION_CODE_REGEX.find(raw) ?: return null
       val (major, minor, patch, rc) = match.destructured
-      val rcCode = rc.toIntOrNull() ?: 99
-      return major.toLong() * 1_000_000L +
-        minor.toLong() * 10_000L +
-        patch.toLong() * 100L +
+      val majorInt = major.toIntOrNull() ?: return null
+      val minorInt = minor.toIntOrNull() ?: return null
+      val patchInt = patch.toIntOrNull() ?: return null
+      if (minorInt !in 0..99 || patchInt !in 0..99) return null
+      val rcCode = if (rc.isEmpty()) 99 else rc.toIntOrNull() ?: return null
+      if (rcCode !in 1..99) return null
+      return majorInt.toLong() * 1_000_000L +
+        minorInt.toLong() * 10_000L +
+        patchInt.toLong() * 100L +
         rcCode.toLong()
     }
 
@@ -361,10 +374,14 @@ internal class GitHubReleaseClient(
       for (element in releasesArray) {
         val releaseJson = element as? JsonObject ?: continue
         if (releaseJson["draft"]?.jsonPrimitive?.booleanOrNull == true) continue
-        if (!isPrereleaseBuild && releaseJson["prerelease"]?.jsonPrimitive?.booleanOrNull == true) continue
-
         val tagName = releaseJson["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val releaseName = releaseJson["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (
+          !isPrereleaseBuild &&
+          (releaseJson["prerelease"]?.jsonPrimitive?.booleanOrNull == true || isPrereleaseTag(tagName))
+        ) {
+          continue
+        }
         val vCode = parseVersionCode(tagName) ?: parseVersionCode(releaseName) ?: continue
 
         if (vCode <= currentVersionCode) continue
@@ -377,7 +394,11 @@ internal class GitHubReleaseClient(
           val downloadUrl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
           if (name.isBlank() || downloadUrl.isBlank()) return@mapNotNull null
           val size = obj["size"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
-          ReleaseAsset(name = name, downloadUrl = downloadUrl, sizeBytes = size)
+          val sha256 = obj["digest"]?.jsonPrimitive?.contentOrNull
+            ?.removePrefix("sha256:")
+            ?.lowercase()
+            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+          ReleaseAsset(name = name, downloadUrl = downloadUrl, sizeBytes = size, sha256Digest = sha256)
         }
 
         val matched = selectMatchingAsset(assets, isFoss) ?: continue
@@ -395,6 +416,7 @@ internal class GitHubReleaseClient(
             ?.takeIf { it.isNotBlank() }
             ?.let { runCatching { Instant.parse(it) }.getOrNull() },
           releaseNotes = releaseJson["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+          sha256Digest = matched.sha256Digest,
         )
       }
       return best
@@ -406,7 +428,7 @@ internal class GitHubReleaseClient(
       return buildList {
         for (match in EXPANDED_ASSET_HREF_REGEX.findAll(html)) {
           val rawHref = match.groupValues[1].trim()
-          val fullUrl = if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
+          val fullUrl = if (rawHref.startsWith("https://")) {
             rawHref
           } else {
             "$cleanBase$rawHref"

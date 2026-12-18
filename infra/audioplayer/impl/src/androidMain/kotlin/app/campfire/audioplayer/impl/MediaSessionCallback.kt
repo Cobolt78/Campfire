@@ -6,7 +6,9 @@ package app.campfire.audioplayer.impl
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.os.Process
 import android.view.KeyEvent
 import android.view.ViewConfiguration
 import android.widget.Toast
@@ -54,7 +56,7 @@ internal class MediaSessionCallback(
   private val serviceScope: CoroutineScope,
   private val player: ExoPlayerAudioPlayer,
   private val component: AudioPlayerComponent,
-  private val userComponent: AudioPlayerUserComponent,
+  private val userComponentProvider: () -> AudioPlayerUserComponent?,
   private val onEnsureSessionActive: () -> Unit = {},
 ) : SuspendingMediaLibrarySessionCallback(serviceScope) {
 
@@ -194,6 +196,13 @@ internal class MediaSessionCallback(
     session: MediaSession,
     controller: MediaSession.ControllerInfo,
   ): ConnectionResult {
+    if (!isTrustedMediaController(session, controller)) {
+      bark(LogPriority.WARN) {
+        "Rejecting untrusted MediaSession controller: ${controller.packageName} (uid=${controller.uid})"
+      }
+      return ConnectionResult.reject()
+    }
+
     AudioPlayerDebugHooks.Holder.hooks.onControllerConnected(session, controller)
 
     val availableCommands = ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
@@ -267,11 +276,16 @@ internal class MediaSessionCallback(
     // an exception escaping here would leave the freshly started foreground service without a
     // notification and Android would kill the process.
     try {
+      val currentUserComponent = userComponentProvider()
+      if (currentUserComponent == null) {
+        bark(LogPriority.WARN) { "onPlaybackResumptionInternal: no active user session" }
+        error("Deliberately not return here")
+      }
       withContext(Dispatchers.Main) {
         onEnsureSessionActive()
       }
-      userComponent.sessionsRepository.getCurrentSession()?.let { session ->
-        userComponent.playbackSessionManager.startSession(
+      currentUserComponent.sessionsRepository.getCurrentSession()?.let { session ->
+        currentUserComponent.playbackSessionManager.startSession(
           libraryItemId = session.libraryItem.id,
           playImmediately = isForPlayback,
           episodeId = session.episodeId,
@@ -490,8 +504,9 @@ internal class MediaSessionCallback(
   private fun createRemoteBookmark(playChime: Boolean = true) {
     serviceScope.launch {
       try {
+        val currentUserComponent = userComponentProvider() ?: return@launch
         val currentSession = player.preparedSession
-          ?: userComponent.sessionsRepository.getCurrentSession()
+          ?: currentUserComponent.sessionsRepository.getCurrentSession()
         val itemId = currentSession?.libraryItem?.id
         if (itemId != null) {
           val timestamp = player.overallTime.value
@@ -500,7 +515,7 @@ internal class MediaSessionCallback(
             chapterTitle = currentSession.chapterAt(timestamp)?.title,
             formattedTimestamp = formattedTime,
           )
-          userComponent.bookmarkRepository.createBookmark(
+          currentUserComponent.bookmarkRepository.createBookmark(
             libraryItemId = itemId,
             timestamp = timestamp,
             title = title,
@@ -512,7 +527,11 @@ internal class MediaSessionCallback(
             feedbackPlayer.vibrateBookmarkConfirmation()
           }
           withContext(Dispatchers.Main) {
-            Toast.makeText(context, "Bookmark added: $title", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+              context,
+              context.getString(R.string.bookmark_added_toast, title),
+              Toast.LENGTH_SHORT,
+            ).show()
           }
         }
       } catch (e: Exception) {
@@ -542,8 +561,9 @@ internal class MediaSessionCallback(
     } else {
       serviceScope.launch {
         try {
-          userComponent.sessionsRepository.getCurrentSession()?.let { session ->
-            userComponent.playbackSessionManager.startSession(
+          val currentUserComponent = userComponentProvider() ?: return@launch
+          currentUserComponent.sessionsRepository.getCurrentSession()?.let { session ->
+            currentUserComponent.playbackSessionManager.startSession(
               libraryItemId = session.libraryItem.id,
               playImmediately = true,
               episodeId = session.episodeId,
@@ -568,7 +588,9 @@ internal class MediaSessionCallback(
     // the main thread on this result (see SuspendingMediaLibrarySessionCallback). The root
     // is a static item, so it can be built synchronously.
     return try {
-      Futures.immediateFuture(LibraryResult.ofItem(userComponent.mediaTree.root, params))
+      val currentUserComponent = userComponentProvider()
+        ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+      Futures.immediateFuture(LibraryResult.ofItem(currentUserComponent.mediaTree.root, params))
     } catch (e: Exception) {
       bark(LogPriority.ERROR, throwable = e) { "onGetLibraryRoot: ${browser.uid}" }
       Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
@@ -583,7 +605,9 @@ internal class MediaSessionCallback(
     pageSize: Int,
     params: LibraryParams?,
   ): LibraryResult<ImmutableList<MediaItem>> {
-    val children = userComponent.mediaTree.getChildren(parentId, page, pageSize)
+    val currentUserComponent = userComponentProvider()
+      ?: return LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED)
+    val children = currentUserComponent.mediaTree.getChildren(parentId, page, pageSize)
     // An empty page past the first is a valid end-of-pagination signal, not an error.
     if (children.isNotEmpty() || page > 0) {
       return LibraryResult.ofItemList(children, params)
@@ -596,7 +620,9 @@ internal class MediaSessionCallback(
     browser: MediaSession.ControllerInfo,
     mediaId: String,
   ): LibraryResult<MediaItem> {
-    userComponent.mediaTree.getItem(mediaId)?.let {
+    val currentUserComponent = userComponentProvider()
+      ?: return LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED)
+    currentUserComponent.mediaTree.getItem(mediaId)?.let {
       return LibraryResult.ofItem(it, null)
     }
     return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
@@ -608,7 +634,9 @@ internal class MediaSessionCallback(
     query: String,
     params: LibraryParams?,
   ): LibraryResult<Void> {
-    val results = userComponent.mediaTree.search(query)
+    val currentUserComponent = userComponentProvider()
+      ?: return LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED)
+    val results = currentUserComponent.mediaTree.search(query)
     session.notifySearchResultChanged(browser, query, results.size, params)
     return LibraryResult.ofVoid()
   }
@@ -621,7 +649,9 @@ internal class MediaSessionCallback(
     pageSize: Int,
     params: LibraryParams?,
   ): LibraryResult<ImmutableList<MediaItem>> {
-    return userComponent.mediaTree.getSearchResults(query, page, pageSize).let {
+    val currentUserComponent = userComponentProvider()
+      ?: return LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED)
+    return currentUserComponent.mediaTree.getSearchResults(query, page, pageSize).let {
       LibraryResult.ofItemList(it, params)
     }
   }
@@ -643,8 +673,9 @@ internal class MediaSessionCallback(
   ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
     if (mediaItems.isEmpty()) {
       return serviceScope.future {
-        userComponent.sessionsRepository.getCurrentSession()?.let { session ->
-          userComponent.playbackSessionManager.startSession(
+        val currentUserComponent = userComponentProvider() ?: error("No active user session")
+        currentUserComponent.sessionsRepository.getCurrentSession()?.let { session ->
+          currentUserComponent.playbackSessionManager.startSession(
             libraryItemId = session.libraryItem.id,
             playImmediately = true,
             episodeId = session.episodeId,
@@ -654,6 +685,7 @@ internal class MediaSessionCallback(
       }
     } else if (mediaItems.size == 1) {
       return serviceScope.future {
+        val currentUserComponent = userComponentProvider() ?: error("No active user session")
         val item = mediaItems.first()
         val searchQuery = item.requestMetadata.searchQuery?.takeIf { it.isNotBlank() }
         val searchPrefix = if (item.mediaId.startsWith("search:")) {
@@ -665,21 +697,21 @@ internal class MediaSessionCallback(
 
         if (query != null) {
           bark(LogPriority.INFO) { "MediaSessionCallback: Voice search query received: '$query'" }
-          val results = userComponent.mediaTree.search(query)
+          val results = currentUserComponent.mediaTree.search(query)
           val playableItem = results.firstOrNull { it.mediaMetadata.isPlayable == true }
             ?: results.firstOrNull()
 
           if (playableItem != null) {
             val browseId = BrowseMediaId.decode(playableItem.mediaId)
-            userComponent.playbackSessionManager.startSession(
+            currentUserComponent.playbackSessionManager.startSession(
               libraryItemId = browseId.libraryItemId,
               playImmediately = true,
               episodeId = browseId.episodeId,
             )
           } else {
             bark(LogPriority.WARN) { "MediaSessionCallback: No results for voice query '$query', resuming current" }
-            userComponent.sessionsRepository.getCurrentSession()?.let { session ->
-              userComponent.playbackSessionManager.startSession(
+            currentUserComponent.sessionsRepository.getCurrentSession()?.let { session ->
+              currentUserComponent.playbackSessionManager.startSession(
                 libraryItemId = session.libraryItem.id,
                 playImmediately = true,
                 episodeId = session.episodeId,
@@ -687,8 +719,8 @@ internal class MediaSessionCallback(
             }
           }
         } else if (item.mediaId.isBlank() || item.mediaId == "root-campfire" || item.mediaId == "home-campfire") {
-          userComponent.sessionsRepository.getCurrentSession()?.let { session ->
-            userComponent.playbackSessionManager.startSession(
+          currentUserComponent.sessionsRepository.getCurrentSession()?.let { session ->
+            currentUserComponent.playbackSessionManager.startSession(
               libraryItemId = session.libraryItem.id,
               playImmediately = true,
               episodeId = session.episodeId,
@@ -698,7 +730,7 @@ internal class MediaSessionCallback(
           // Podcast episode entries from the media tree encode their episode id into the
           // mediaId, so decode it to start the session against the right episode.
           val browseId = BrowseMediaId.decode(item.mediaId)
-          userComponent.playbackSessionManager.startSession(
+          currentUserComponent.playbackSessionManager.startSession(
             libraryItemId = browseId.libraryItemId,
             playImmediately = true,
             episodeId = browseId.episodeId,
@@ -721,9 +753,10 @@ internal class MediaSessionCallback(
     startIndex: Int,
     startPositionMs: Long,
   ): MediaSession.MediaItemsWithStartPosition {
+    val currentUserComponent = userComponentProvider() ?: error("No active user session")
     val resolvedItems = mediaItems.flatMap { item ->
       if (item.localConfiguration == null) {
-        userComponent.mediaTree.resolveMediaItem(item.mediaId)
+        currentUserComponent.mediaTree.resolveMediaItem(item.mediaId)
       } else {
         listOf(item)
       }
@@ -736,10 +769,40 @@ internal class MediaSessionCallback(
     }
   }
 
+  private fun isTrustedMediaController(
+    session: MediaSession,
+    controller: MediaSession.ControllerInfo,
+  ): Boolean {
+    if (controller.uid == Process.myUid() || controller.uid == Process.SYSTEM_UID) return true
+    if (controller.isTrusted) return true
+    if (
+      session.isMediaNotificationController(controller) ||
+      session.isAutoController(controller) ||
+      session.isAutomotiveController(controller)
+    ) {
+      return true
+    }
+    if (controller.packageName in KNOWN_SYSTEM_MEDIA_PACKAGES) {
+      return isSystemPackage(controller.packageName)
+    }
+    return false
+  }
+
+  private fun isSystemPackage(packageName: String): Boolean {
+    return runCatching {
+      val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
+      (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+    }.getOrDefault(false)
+  }
+
   internal companion object {
     private const val HEADSET_MULTI_CLICK_TIMEOUT_MS = 350L
     private const val MEDIA3_SESSION_SCHEME = "androidx"
     private const val MEDIA3_SESSION_AUTHORITY = "media3.session"
+    private val KNOWN_SYSTEM_MEDIA_PACKAGES = setOf(
+      "com.google.android.googlequicksearchbox",
+      "com.android.bluetooth",
+    )
 
     internal fun isNotificationMediaButtonIntent(
       intentDataScheme: String?,

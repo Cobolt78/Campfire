@@ -162,7 +162,7 @@ class CoroutineSleepTimerManagerTest {
   }
 
   @Test
-  fun `auto rewind applies once the fade of an auto sleep timer completes`() = runTest {
+  fun `auto rewind applies once the fade of an auto sleep timer completes and stays paused`() = runTest {
     settings.autoSleepTimerEnabled = true
     settings.autoRewindEnabled = true
     settings.autoRewindAmount = 5.minutes
@@ -172,11 +172,33 @@ class CoroutineSleepTimerManagerTest {
 
     manager.setTimer(PlaybackTimer.Epoch(1_000L, isAutoSleepTimer = true))
     advanceTimeBy(1_001L)
-    assertThat(player.invocations.filterIsInstance<Invocation.SeekTo>()).isEmpty()
+    assertThat(player.invocations.filterIsInstance<Invocation.SeekToWithPlay>()).isEmpty()
 
+    player.state.value = State.Paused
     player.fadeJobs.single().complete()
-    val seek = player.invocations.filterIsInstance<Invocation.SeekTo>().single()
-    assertThat(seek.value).isEqualTo(25.minutes)
+    val seek = player.invocations.filterIsInstance<Invocation.SeekToWithPlay>().single()
+    assertThat(seek.timestamp).isEqualTo(25.minutes)
+    assertThat(seek.play).isFalse()
+    assertThat(player.state.value).isEqualTo(State.Paused)
+  }
+
+  @Test
+  fun `auto rewind for end of chapter auto sleep timer stays paused and clamps at zero`() = runTest {
+    settings.autoSleepTimerEnabled = true
+    settings.autoRewindEnabled = true
+    settings.autoRewindAmount = 5.minutes
+    val manager = manager()
+    player.state.value = State.Playing
+    player.overallTime.value = 2.minutes
+
+    manager.setTimer(PlaybackTimer.EndOfChapter(isAutoSleepTimer = true))
+    player.state.value = State.Paused
+    assertThat(manager.endOfChapter()).isTrue()
+
+    val seek = player.invocations.filterIsInstance<Invocation.SeekToWithPlay>().single()
+    assertThat(seek.timestamp).isEqualTo(0.seconds)
+    assertThat(seek.play).isFalse()
+    assertThat(player.state.value).isEqualTo(State.Paused)
   }
 
   @Test
@@ -190,7 +212,7 @@ class CoroutineSleepTimerManagerTest {
     advanceTimeBy(1_001L)
     player.fadeJobs.single().cancel()
 
-    assertThat(player.invocations.filterIsInstance<Invocation.SeekTo>()).isEmpty()
+    assertThat(player.invocations.filterIsInstance<Invocation.SeekToWithPlay>()).isEmpty()
   }
 
   @Test
@@ -345,6 +367,24 @@ class CoroutineSleepTimerManagerTest {
     advanceTimeBy(2L)
     assertThat(fades().single().duration).isEqualTo(5.seconds)
     assertThat(manager.runningTimer.value).isNull()
+  }
+
+  @Test
+  fun `pause resets countdown to adjusted duration when resetTimerOnPause is enabled`() = runTest {
+    settings.resetTimerOnPause = true
+    val manager = manager()
+    player.state.value = State.Playing
+    manager.setTimer(PlaybackTimer.Epoch(10.minutes.inWholeMilliseconds))
+
+    advanceTimeBy(2.minutes.inWholeMilliseconds)
+    manager.adjustTimer(5.minutes.inWholeMilliseconds)
+    assertThat(manager.runningTimer.value?.remainingMillis(testScheduler.currentTime))
+      .isEqualTo(13.minutes.inWholeMilliseconds)
+
+    advanceTimeBy(1.minutes.inWholeMilliseconds)
+    player.state.value = State.Paused
+    assertThat(manager.runningTimer.value?.remainingMillis(testScheduler.currentTime))
+      .isEqualTo(13.minutes.inWholeMilliseconds)
   }
 
   @Test

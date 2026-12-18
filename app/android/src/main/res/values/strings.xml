@@ -17,4 +17,9 @@
 
 <resources>
     <string name="app_name">Campfire</string>
+    <string name="update_notification_channel_name">App Updates</string>
+    <string name="update_notification_channel_description">Notifications when an in-app Campfire update completes</string>
+    <string name="update_notification_title_version">Campfire updated to v%1$s</string>
+    <string name="update_notification_title_generic">Campfire update installed</string>
+    <string name="update_notification_content_text">Tap to open Campfire</string>
 </resources>

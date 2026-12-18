@@ -11,11 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- [Performance] Replaced N+1 `libraryItemDao.hydrateItem` calls with joined `asDomainModel(urlHydrator)` mapping in local search cache and home book shelves
+- [Android] Moved `PackageReplacedReceiver` onto the app-wide notification ledger (`CHANNEL_ID = "app.campfire.notifications.updates"`, `NOTIFICATION_ID = 104`), used Campfire's `ic_notification` small icon, and set `android:exported="false"`
+- Extracted hardcoded English UI strings for update sheet, update notifications, bookmark toast, and synthesized home shelf titles into resource files
+
 ### Deprecated
 
 ### Removed
 
 ### Fixed
+
+- [Security] Hardened `UserBearerAuthProvider` so transient 5xx/429/network errors during token refresh or auto-heal never wipe stored sessions, and skipped password auto-heal over public cleartext `http://` while keeping `https://`, LAN, VPN/Tailscale, and loopback working
+- [Security] [Android] Hardened `CoverContentProvider` URI/ID validation, local DB existence checks, and image magic-byte checks while preserving Android Auto & SystemUI artwork access
+- [Security] [Android] Restricted `MediaSessionCallback.onConnect()` to trusted/system/Auto/notification controllers (preserving smartwatches and Notification Access listeners), switched `AudioPlayerService` to dynamic `userComponentProvider`, and fixed an `onTaskRemoved` NPE
+- [Security] [Android] Split exported OIDC redirect receiver into `WebAuthRedirectActivity` and hardened `WebAuthActivity` WebView file/content access and redirect URI matching
+- [Security] [Desktop] Encrypted stored Desktop tokens, credentials, and extra headers using AES-256-GCM with a DPAPI-protected master key on Windows (0600 POSIX permissions on macOS/Linux) and automatic silent migration from legacy plaintext preferences
+- [Security] Sanitized ebook and offline cover filenames against path traversal and blocked external network loads in `WebViewBookRenderer`
+- [Security] [Android] Enforced HTTPS and SHA-256 digest verification for GitHub self-updates, tightened release tag/version validation and pre-release filtering, pinned `network_security_config.xml` cleartext-disabled domains for GitHub, and made `GitHubInstallReceiver` handle `STATUS_PENDING_USER_ACTION` cleanly via a channel
+- Fixed auto-sleep timer auto-rewind resuming playback instead of staying paused and clamped rewind target at zero
+- Fixed stale `timer` closure capture in `CoroutineSleepTimerManager` when adjusting timers with `resetTimerOnPause` enabled (keeping upstream 1.3.0 post-expiry fade timing)
+- Namespaced book track offline download IDs, guarded `DownloadTracker` against `Float.NaN`, and stopped idle 1 Hz polling in `AndroidOfflineDownloadManager`
+- Scoped playlist/collection `deleteOld` queries by `userId` and `libraryId` with orphaned join cleanup, added podcast episode hydration fallback in playlists, and prevented premature empty SoT emissions before network completion
+- Fixed `RemoteSessionsUpdater` timestamp/404 detach handling and scoped `StoreSeriesRepository` coroutines to `UserScope` via `CoroutineScopeHolder`
+- Hardened `canonicalShelfKey()` in `HomePresenter` for custom shelf IDs containing underscores
 
 ## [1.3.2] - 2026-12-15
 

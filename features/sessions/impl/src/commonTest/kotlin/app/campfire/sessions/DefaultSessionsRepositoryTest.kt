@@ -17,6 +17,7 @@ import app.campfire.offline.DownloadContent
 import app.campfire.offline.test.FakeDownloads
 import app.campfire.sessions.api.PlayingItem
 import app.campfire.sessions.db.SessionDataSource
+import app.campfire.sessions.sync.RemoteSessionsUpdater
 import app.campfire.sessions.sync.ServerSessionAttacher
 import app.campfire.sessions.test.FakeStreamingRoutePredictor
 import app.campfire.user.test.FakeMediaProgressRepository
@@ -47,6 +48,7 @@ class DefaultSessionsRepositoryTest {
     dataSource = dataSource,
     serverSessionAttacher = attacher,
     streamingRoutePredictor = routePredictor,
+    remoteSessionsUpdater = FakeRemoteSessionsUpdater(),
   )
 
   @Test
@@ -258,4 +260,8 @@ private class FakeServerSessionAttacher : ServerSessionAttacher {
     opened++
     return transcode
   }
+}
+
+private class FakeRemoteSessionsUpdater : RemoteSessionsUpdater {
+  override suspend fun update(skipInterval: Boolean) = Unit
 }

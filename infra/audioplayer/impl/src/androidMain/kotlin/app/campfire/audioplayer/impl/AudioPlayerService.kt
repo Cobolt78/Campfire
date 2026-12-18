@@ -82,10 +82,6 @@ class AudioPlayerService : MediaLibraryService() {
     ComponentHolder.component<AudioPlayerComponent>()
   }
 
-  private val userComponent by lazy {
-    ComponentHolder.component<AudioPlayerUserComponent>()
-  }
-
   override fun onCreate() {
     super.onCreate()
     bark(LogPriority.INFO) { "AudioPlayerService::onCreate()" }
@@ -102,7 +98,7 @@ class AudioPlayerService : MediaLibraryService() {
       serviceScope = serviceScope,
       player = player,
       component = component,
-      userComponent = userComponent,
+      userComponentProvider = { ComponentHolder.maybeComponent<AudioPlayerUserComponent>() },
       onEnsureSessionActive = ::ensureSessionAndForeground,
     ).also { sessionCallback = it }
     val mediaSession = MediaLibrarySession.Builder(
@@ -229,8 +225,9 @@ class AudioPlayerService : MediaLibraryService() {
 
   override fun onTaskRemoved(rootIntent: Intent?) {
     bark(LogPriority.INFO) { "AudioPlayerService::onTaskRemoved()" }
-    val player = session?.player!!
+    val player = session?.player
     if (
+      player == null ||
       !player.playWhenReady ||
       player.mediaItemCount == 0 ||
       player.playbackState == Player.STATE_ENDED

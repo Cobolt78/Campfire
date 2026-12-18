@@ -24,6 +24,7 @@ import app.campfire.data.mapping.dao.LibraryItemDao
 import app.cash.sqldelight.SuspendingTransactionWithoutReturn
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
@@ -121,6 +122,16 @@ class PlaylistsSourceOfTruthFactory(
           (libraryItem.media as? Media.Podcast)
             ?.episodes
             ?.firstOrNull { it.id == episodeId }
+            ?: db.podcastEpisodeQueries
+              .selectForId(episodeId)
+              .awaitAsOneOrNull()
+              ?.let { row ->
+                val track = db.podcastEpisodeAudioTrackQueries
+                  .selectForEpisodeId(episodeId)
+                  .awaitAsOneOrNull()
+                  ?.asDomainModel(urlHydrator)
+                row.asDomainModel(audioTrack = track)
+              }
         }
         Playlist.Item.Expanded(
           index = index,
@@ -218,8 +229,13 @@ class PlaylistsSourceOfTruthFactory(
     playlists: List<Playlist>,
   ) = withContext(dispatcherProvider.databaseWrite) {
     db.transaction {
-      // Delete any existing entries that no longer exist
-      db.playlistsQueries.deleteOld(playlists.map { it.id })
+      // Delete any existing entries that no longer exist for this user & library
+      if (playlists.isEmpty()) {
+        db.playlistsQueries.deleteAllForLibrary(userId = userId, libraryId = libraryId)
+      } else {
+        db.playlistsQueries.deleteOld(userId = userId, libraryId = libraryId, ids = playlists.map { it.id })
+      }
+      db.playlistItemJoinQueries.deleteOrphaned()
 
       playlists.forEach { playlist ->
         // Insert playlist

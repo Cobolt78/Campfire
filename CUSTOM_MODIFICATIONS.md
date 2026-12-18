@@ -3697,3 +3697,65 @@ Fixes a regression introduced in `v1.3.1-rc1` (`63dd0b846`) where Bluetooth head
 * `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/MediaSessionCallback.kt`
 * `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/{RemoteControlForwardingPlayer.kt,ChapterWindowForwardingPlayer.kt}`
 * `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/MediaButtonRoutingTest.kt`
+
+---
+
+## 119. Security Hardening, Bug Fixes, and Performance Polish (Unreleased on v1.3.2 base)
+
+### Summary
+Applies the 6-phase audit remediation plan with zero added end-user login friction (silent credential migration, LAN/Tailscale/loopback auto-heal preserved, Android Auto/SystemUI cover art preserved, smartwatches/Notification Access media controllers preserved). Note: `CoroutineSleepTimerManager` keeps upstream `1.3.0` post-expiry fade timing to match all 7 existing `CoroutineSleepTimerManagerTest` expectations and `cancelFadeIfPlaybackResumes`.
+
+1. **Phase 1 — Auto-Rewind & Auth Refresh Safety**:
+   * `CoroutineSleepTimerManager.endTimer()` clamps auto-rewind target to `Duration.ZERO` and calls `player.seekTo(newTime, play = false)` so auto-sleep stays paused; updated `FakeAudioPlayer` and `CoroutineSleepTimerManagerTest`.
+   * `HttpClientModule` wraps `/auth/refresh` and `/login` auto-heal against transient 5xx/429/IO/parse errors so credentials/sessions are only cleared on definitive `401`/`403` rejection; skips password auto-heal only on public cleartext `http://` via `isAutoHealTransportAllowed()`. Added `UserBearerAuthProviderTest`.
+2. **Phase 2 — Android Exported Surfaces**:
+   * `CoverContentProvider` + `CoverContentUserComponent`: remains `exported="true"` for Auto/SystemUI but validates URI segments/ID regex/empty query, checks local DB existence (`libraryItemsQueries`/`authorsQueries`), and validates image magic bytes. Added `CoverContentProviderValidationTest`.
+   * `AudioPlayerService` + `MediaSessionCallback`: replaced eager `userComponent` with dynamic `userComponentProvider`, made `onTaskRemoved` null-safe, and gated `onConnect()` via `isTrustedMediaController` (`Process.myUid()`, `SYSTEM_UID`, `controller.isTrusted`, Auto/notification helpers, and system-app flags for Assistant/Bluetooth).
+   * `WebAuthRedirectActivity` + `WebAuthActivity`: made `WebAuthActivity` non-exported, routed `campfireaudiobooks://oauth` through a minimal `NoDisplay` `WebAuthRedirectActivity`, disabled WebView file/content access, enabled Safe Browsing, and matched redirects by parsed URI.
+3. **Phase 3 — Desktop Credential Encryption, Path Traversal & Reader Isolation**:
+   * Added `DesktopSecureSettings.kt` (AES-256-GCM with 12-byte IV, 128-bit tag, AAD; master key wrapped via JNA `Crypt32.CryptProtectData` on Windows or `0600` POSIX permissions on macOS/Linux) and wired `PlatformTokenSettingsComponent.jvm.kt` with silent migration from legacy plaintext preferences. Added `DesktopSecureSettingsTest`.
+   * Added `asSafeFileName()` / `asSafeFormat()` sanitization in `EbookFiles.kt` (plus `encodeURLPathPart()` on `itemId`) and `FileOfflineCovers.kt` (plus test in `FileOfflineCoversTest`). Fixed missing `UserCredentials` fake methods in `EbookFilesFixture.kt`.
+   * Set `blockNetworkLoads = true` and restricted `shouldInterceptRequest` strictly to `https://appassets.androidplatform.net` in `WebViewBookRenderer.kt`.
+4. **Phase 4 — Offline Downloads & Database Hygiene**:
+   * Namespaced book track download IDs as `"$itemId:$filename"` in `AndroidOfflineDownloadManager.kt`, fixed `Float.NaN` division-by-zero in `DownloadTracker.kt`, and stopped idle 1 Hz emission loops when downloads are inactive.
+   * Scoped `playlists.sq` and `collections.sq` `deleteOld` by `userId`/`libraryId`, added `deleteAllForLibrary` and `deleteOrphaned` join queries, and updated `PlaylistsSourceOfTruthFactory` / `CollectionsSourceOfTruthFactory`.
+   * Added podcast episode fallback hydration in `PlaylistsSourceOfTruthFactory` and deferred empty SoT suppression until network completion in `StorePlaylistsRepository`.
+5. **Phase 5 — Sleep Timer Closure, GitHub Updater Hardening & Sync Lifecycle**:
+   * Removed stale `timer` closure capture in `CoroutineSleepTimerManager` (`resumeCountdown`/`pauseCountdown`) and added `adjustTimer` + `resetTimerOnPause` regression test.
+   * Hardened GitHub updater: cleartext-disabled `network_security_config.xml` domains for GitHub; strict version/tag regex bounds, `isPrereleaseTag` filtering, and SHA-256 asset digest parsing in `GitHubReleaseClient`; `Channel`-based `GitHubInstallReceiver` supporting `STATUS_PENDING_USER_ACTION`; `isAllowedDownloadUrl` + streaming SHA-256 + strict version checks + persisted metadata (`sizeBytes`/`publishedAt`/`sha256`) in `GitHubAppUpdateSource` and `AppStateSettings`. Added unit tests in `GitHubReleaseClientTest`.
+   * Fixed `RemoteSessionsUpdater` `syncAttempted` timestamp update and HTTP 404 detach/re-sync, and scoped `StoreSeriesRepository` via `CoroutineScopeHolder` (`UserScope`). Updated `StoreSeriesRepositoryContinueSeriesTest` and fixed missing `remoteSessionsUpdater` fake in `DefaultSessionsRepositoryTest`.
+6. **Phase 6 — Performance, Notification Ledger, Strings & Shelf Key Hardening**:
+   * Replaced N+1 `libraryItemDao.hydrateItem` with joined `asDomainModel(urlHydrator)` in `StoreSearchRepository.searchLocalCache()` and `ShelfSourceOfTruthFactory.readLibraryItems()`.
+   * Set `PackageReplacedReceiver` `android:exported="false"`, `CHANNEL_ID = "app.campfire.notifications.updates"`, `NOTIFICATION_ID = 104`, icon `ic_notification`, and recorded it in `CLAUDE.md`.
+   * Extracted hardcoded English strings in `CampfireAppUpdateSheet`, `PackageReplacedReceiver`, `MediaSessionCallback`, and `HomePresenter`/`ShelfHeader` into resource files.
+   * Hardened `canonicalShelfKey()` in `HomePresenter.kt` to match known `ShelfIds` prefixes and handle underscore-delimited custom shelf IDs; added test in `HomePresenterTest`.
+
+### Modified / Added Files:
+* `CLAUDE.md`, `CHANGELOG.md`, `CUSTOM_MODIFICATIONS.md`
+* `app/android/src/main/AndroidManifest.xml`, `app/android/src/main/res/values/strings.xml`, `app/android/src/main/res/xml/network_security_config.xml`
+* `app/android/src/main/java/app/campfire/android/updates/{GitHubAppUpdateSource.kt,GitHubInstallReceiver.kt,GitHubReleaseClient.kt,PackageReplacedReceiver.kt}`
+* `app/android/src/test/java/app/campfire/android/updates/GitHubReleaseClientTest.kt`
+* `data/account/impl/build.gradle.kts`, `data/account/impl/src/jvmMain/kotlin/app/campfire/account/settings/PlatformTokenSettingsComponent.jvm.kt`
+* `data/db/core/src/commonMain/sqldelight/app/campfire/data/{collections.sq,collectionsBookJoin.sq,playlistItemJoin.sq,playlists.sq}`
+* `data/network/impl/src/commonMain/kotlin/app/campfire/network/di/HttpClientModule.kt`
+* `data/network/impl/src/commonTest/kotlin/app/campfire/network/di/UserBearerAuthProviderTest.kt` (new)
+* `data/network/oidc/src/androidMain/AndroidManifest.xml`, `data/network/oidc/src/androidMain/kotlin/app/campfire/network/oidc/{WebAuthActivity.kt,WebAuthRedirectActivity.kt}` (`WebAuthRedirectActivity.kt` new)
+* `features/collections/impl/src/commonMain/kotlin/app/campfire/collections/store/CollectionsSourceOfTruthFactory.kt`
+* `features/home/impl/src/commonMain/kotlin/app/campfire/home/store/shelf/ShelfSourceOfTruthFactory.kt`
+* `features/home/ui/src/commonMain/composeResources/values/home_ui_strings.xml`, `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/{HomePresenter.kt,composables/ShelfHeader.kt}`, `features/home/ui/src/commonTest/kotlin/app/campfire/home/ui/HomePresenterTest.kt`
+* `features/playlists/impl/src/commonMain/kotlin/app/campfire/playlists/{StorePlaylistsRepository.kt,store/PlaylistsSourceOfTruthFactory.kt}`
+* `features/reader/impl/src/commonMain/kotlin/app/campfire/reader/EbookFiles.kt`, `features/reader/impl/src/commonTest/kotlin/app/campfire/reader/EbookFilesFixture.kt`
+* `features/reader/ui/src/androidMain/kotlin/app/campfire/reader/ui/web/WebViewBookRenderer.kt`
+* `features/search/impl/src/commonMain/kotlin/app/campfire/search/StoreSearchRepository.kt`
+* `features/series/impl/src/commonMain/kotlin/app/campfire/series/StoreSeriesRepository.kt`, `features/series/impl/src/commonTest/kotlin/app/campfire/series/StoreSeriesRepositoryContinueSeriesTest.kt`
+* `features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/RemoteSessionsUpdater.kt`, `features/sessions/impl/src/commonTest/kotlin/app/campfire/sessions/DefaultSessionsRepositoryTest.kt`
+* `features/settings/api/src/commonMain/kotlin/app/campfire/settings/api/AppStateSettings.kt`, `features/settings/impl/src/commonMain/kotlin/app/campfire/settings/AppStateSettingsImpl.kt`, `features/settings/test/src/commonMain/kotlin/app/campfire/settings/test/TestAppStateSettings.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/{AudioPlayerService.kt,MediaSessionCallback.kt,content/CoverContentProvider.kt,content/CoverContentUserComponent.kt,offline/AndroidOfflineDownloadManager.kt,offline/DownloadTracker.kt}`
+* `infra/audioplayer/impl/src/androidMain/res/values/strings.xml`
+* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/content/CoverContentProviderValidationTest.kt` (new)
+* `infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/sleep/CoroutineSleepTimerManager.kt`
+* `infra/audioplayer/impl/src/jvmTest/kotlin/app/campfire/audioplayer/impl/sleep/CoroutineSleepTimerManagerTest.kt`
+* `infra/audioplayer/test/src/commonMain/kotlin/app/campfire/audioplayer/test/FakeAudioPlayer.kt`
+* `infra/covers/impl/src/commonMain/kotlin/app/campfire/covers/impl/FileOfflineCovers.kt`, `infra/covers/impl/src/commonTest/kotlin/app/campfire/covers/impl/FileOfflineCoversTest.kt`
+* `infra/securesettings/build.gradle.kts`, `infra/securesettings/src/jvmMain/kotlin/app/campfire/securesettings/DesktopSecureSettings.kt` (new), `infra/securesettings/src/jvmTest/kotlin/app/campfire/securesettings/DesktopSecureSettingsTest.kt` (new)
+* `infra/updates/impl/src/commonMain/composeResources/values/updates_strings.xml`, `infra/updates/impl/src/commonMain/kotlin/app/campfire/updates/CampfireAppUpdateSheet.kt`

@@ -15,6 +15,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.campfire.android.MainActivity
+import app.campfire.android.R
+import app.campfire.infra.audioplayer.impl.R as AudioPlayerR
 
 /**
  * Fires after Android completes an in-place app update (`MY_PACKAGE_REPLACED`), posting a
@@ -41,10 +43,10 @@ class PackageReplacedReceiver : BroadcastReceiver() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val channel = NotificationChannel(
         CHANNEL_ID,
-        "App Updates",
+        context.getString(R.string.update_notification_channel_name),
         NotificationManager.IMPORTANCE_HIGH,
       ).apply {
-        description = "Notifications when an in-app Campfire update completes"
+        description = context.getString(R.string.update_notification_channel_description)
       }
       notificationManager.createNotificationChannel(channel)
     }
@@ -67,15 +69,15 @@ class PackageReplacedReceiver : BroadcastReceiver() {
     )
 
     val title = if (versionName.isNotBlank()) {
-      "Campfire updated to v$versionName"
+      context.getString(R.string.update_notification_title_version, versionName)
     } else {
-      "Campfire update installed"
+      context.getString(R.string.update_notification_title_generic)
     }
 
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-      .setSmallIcon(android.R.drawable.stat_sys_download_done)
+      .setSmallIcon(AudioPlayerR.drawable.ic_notification)
       .setContentTitle(title)
-      .setContentText("Tap to open Campfire")
+      .setContentText(context.getString(R.string.update_notification_content_text))
       .setContentIntent(pendingIntent)
       .setAutoCancel(true)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -85,8 +87,8 @@ class PackageReplacedReceiver : BroadcastReceiver() {
   }
 
   companion object {
-    const val CHANNEL_ID = "campfire_updates"
-    const val NOTIFICATION_ID = 4201
+    const val CHANNEL_ID = "app.campfire.notifications.updates"
+    const val NOTIFICATION_ID = 104
 
     fun cancelNotification(context: Context) {
       context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)

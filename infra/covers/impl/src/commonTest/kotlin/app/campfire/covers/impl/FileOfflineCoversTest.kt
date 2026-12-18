@@ -83,6 +83,17 @@ class FileOfflineCoversTest {
     assertThat(SystemFileSystem.list(root).map { it.name }).containsExactlyInAnyOrder("li_2.7")
   }
 
+  @Test
+  fun unsafeItemId_isSanitizedToStayInsideStorageDirectory() = runTest {
+    val covers = covers()
+    covers.save("../escape/id", timestamp = 9, bytes = COVER)
+
+    val saved = covers.get("../escape/id")
+    assertThat(saved).isNotNull()
+    assertThat(Path(saved!!.path).parent).isEqualTo(root)
+    assertThat(Path(saved.path).name).isEqualTo("___escape_id.9")
+  }
+
   private fun Path.readBytes() = SystemFileSystem.source(this).buffered().use { it.readByteArray() }
 
   private companion object {

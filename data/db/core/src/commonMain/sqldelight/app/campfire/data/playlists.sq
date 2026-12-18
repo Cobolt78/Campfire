@@ -51,4 +51,11 @@ WHERE id = ?;
 
 deleteOld:
 DELETE FROM playlists
-WHERE id NOT IN ?;
+WHERE userId = :userId
+  AND libraryId = :libraryId
+  AND id NOT IN :ids;
+
+deleteAllForLibrary:
+DELETE FROM playlists
+WHERE userId = :userId
+  AND libraryId = :libraryId;

@@ -28,3 +28,7 @@ deleteForItems:
 DELETE FROM collectionsBookJoin
 WHERE collectionsId = :collectionsId
 AND libraryItemId IN :ids;
+
+deleteOrphaned:
+DELETE FROM collectionsBookJoin
+WHERE collectionsId NOT IN (SELECT id FROM collections);

@@ -40,11 +40,14 @@ import app.campfire.updates.source.AppUpdateSource
 import campfire.infra.updates.impl.generated.resources.Res
 import campfire.infra.updates.impl.generated.resources.update_action_install
 import campfire.infra.updates.impl.generated.resources.update_sheet_canceled
+import campfire.infra.updates.impl.generated.resources.update_sheet_close_notice
 import campfire.infra.updates.impl.generated.resources.update_sheet_downloaded
 import campfire.infra.updates.impl.generated.resources.update_sheet_downloading
 import campfire.infra.updates.impl.generated.resources.update_sheet_failed
 import campfire.infra.updates.impl.generated.resources.update_sheet_installing
+import campfire.infra.updates.impl.generated.resources.update_sheet_open_in_browser
 import campfire.infra.updates.impl.generated.resources.update_sheet_queued
+import campfire.infra.updates.impl.generated.resources.update_sheet_system_installer
 import campfire.infra.updates.impl.generated.resources.update_sheet_title
 import campfire.infra.updates.impl.generated.resources.update_sheet_try_again
 import campfire.infra.updates.impl.generated.resources.update_sheet_update_now
@@ -190,21 +193,21 @@ internal class CampfireAppUpdateSheet(
               },
               modifier = Modifier.weight(1f),
             ) {
-              Text("System installer")
+              Text(stringResource(Res.string.update_sheet_system_installer))
             }
             if (!releaseUrl.isNullOrBlank()) {
               OutlinedButton(
                 onClick = { uriHandler.openUri(releaseUrl) },
                 modifier = Modifier.weight(1f),
               ) {
-                Text("Open in browser")
+                Text(stringResource(Res.string.update_sheet_open_in_browser))
               }
             }
           }
         }
         Spacer(Modifier.height(8.dp))
         Text(
-          text = "Campfire will close briefly while Android installs the update.",
+          text = stringResource(Res.string.update_sheet_close_notice),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

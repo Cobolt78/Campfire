@@ -169,7 +169,7 @@ Run `./gradlew :data:db:core:verifyCommonMainCampfireDatabaseMigration` after an
 ## Android Background Work & Notifications
 
 - Long-running background jobs are regular unique WorkManager work with a guarded `setForeground` promotion (`DiscoverScanWorker` is the template: userId validation against the restored session, `NonCancellable` finally for terminal persistence, a `Scoped` multibinding cancelling the unique work on logout). Regular work, not expedited — on minSdk 31 expedited work runs as a job whose notification never shows. Declare the FGS type by merging it onto WorkManager's `SystemForegroundService` in the module's androidMain manifest (`tools:node="merge"`).
-- Notification ids and channels are one app-wide ledger — claim the next free id and record it here: 100 playback (`app.campfire.notifications.playback`), 101 downloads (`app.campfire.notifications.download`), 102 scan progress + 103 scan completed (`app.campfire.notifications.scan`).
+- Notification ids and channels are one app-wide ledger — claim the next free id and record it here: 100 playback (`app.campfire.notifications.playback`), 101 downloads (`app.campfire.notifications.download`), 102 scan progress + 103 scan completed (`app.campfire.notifications.scan`), 104 app updates (`app.campfire.notifications.updates`).
 - A notification tap-through to a screen gets a release-safe deep link: a `campfire_`-prefixed extra in `DeepLinkKeys`, parsed in the non-automation branch of `Intent.toDeepLink`, handled in `LoggedIn.kt`. Give each PendingIntent its own request code — `Intent.filterEquals` ignores extras, so same-code PendingIntents to `MainActivity` clobber each other.
 
 ## Pre-commit Hook

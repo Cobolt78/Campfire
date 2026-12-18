@@ -123,8 +123,13 @@ class CollectionsSourceOfTruthFactory(
     collections: List<Collection>,
   ) = withContext(dispatcherProvider.databaseWrite) {
     db.transaction {
-      // Delete any existing entries that no longer exist
-      db.collectionsQueries.deleteOld(collections.map { it.id })
+      // Delete any existing entries that no longer exist for this user & library
+      if (collections.isEmpty()) {
+        db.collectionsQueries.deleteAllForLibrary(userId = userId, libraryId = libraryId)
+      } else {
+        db.collectionsQueries.deleteOld(userId = userId, libraryId = libraryId, ids = collections.map { it.id })
+      }
+      db.collectionsBookJoinQueries.deleteOrphaned()
 
       collections.forEach { collection ->
         // Insert collection

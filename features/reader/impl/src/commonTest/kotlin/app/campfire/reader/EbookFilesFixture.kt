@@ -6,6 +6,7 @@ package app.campfire.reader
 import app.campfire.account.api.AbsToken
 import app.campfire.account.api.AccountManager
 import app.campfire.account.api.TokenRefresher
+import app.campfire.account.api.UserCredentials
 import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.coroutines.DispatcherProvider
 import app.campfire.core.model.Server
@@ -143,6 +144,9 @@ internal class EbookFilesFixture {
     override suspend fun getExtraHeaders(userId: UserId): Map<String, String> = mapOf("X-Extra" to "value")
     override suspend fun setExtraHeaders(userId: UserId, headers: Map<String, String>) = Unit
     override fun observeExtraHeaders(userId: UserId): Flow<Map<String, String>> = emptyFlow()
+    override suspend fun saveCredentials(userId: UserId, credentials: UserCredentials) = Unit
+    override suspend fun getCredentials(userId: UserId): UserCredentials? = null
+    override suspend fun removeCredentials(userId: UserId) = Unit
   }
 
   private class FakeRefresher : TokenRefresher {

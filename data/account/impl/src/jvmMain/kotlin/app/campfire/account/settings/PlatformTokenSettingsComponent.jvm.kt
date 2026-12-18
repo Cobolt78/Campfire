@@ -4,7 +4,7 @@
 package app.campfire.account.settings
 
 import app.campfire.core.di.AppScope
-import com.russhwolf.settings.PreferencesSettings
+import app.campfire.securesettings.desktopSecureSettings
 import com.russhwolf.settings.Settings
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
@@ -19,14 +19,23 @@ actual interface PlatformTokenSettingsComponent {
   @SingleIn(AppScope::class)
   @Provides
   @TokenSettings
-  fun provideTokenSettings(delegate: Preferences): Settings {
-    return PreferencesSettings(delegate)
-  }
+  fun provideTokenSettings(delegate: Preferences): Settings = desktopSecureSettings(
+    rootPreferences = delegate,
+    nodeName = "secure_tokens",
+    legacyKeyPredicate = { key ->
+      key.startsWith("accessToken_") ||
+        key.startsWith("refreshToken_") ||
+        key.startsWith("cred_username_") ||
+        key.startsWith("cred_password_")
+    },
+  )
 
   @SingleIn(AppScope::class)
   @Provides
   @ExtraHeaderSettings
-  fun provideExtraHeaderSettings(delegate: Preferences): Settings {
-    return PreferencesSettings(delegate)
-  }
+  fun provideExtraHeaderSettings(delegate: Preferences): Settings = desktopSecureSettings(
+    rootPreferences = delegate,
+    nodeName = "secure_extra_headers",
+    legacyKeyPredicate = { key -> key.startsWith("extraHeaders_") },
+  )
 }

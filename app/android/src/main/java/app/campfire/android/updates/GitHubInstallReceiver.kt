@@ -11,7 +11,7 @@ import android.os.Build
 import app.campfire.core.logging.LogPriority
 import app.campfire.core.logging.bark
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 
 class GitHubInstallReceiver : BroadcastReceiver() {
 
@@ -32,7 +32,7 @@ class GitHubInstallReceiver : BroadcastReceiver() {
         }
         if (confirmIntent != null) {
           confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-          val delivered = completeSession(sessionId, InstallSessionOutcome.PendingUserAction(confirmIntent))
+          val delivered = emitIntermediate(sessionId, InstallSessionOutcome.PendingUserAction(confirmIntent))
           if (!delivered) {
             runCatching { context.startActivity(confirmIntent) }
           }
@@ -69,21 +69,28 @@ class GitHubInstallReceiver : BroadcastReceiver() {
 
   companion object {
     const val ACTION_INSTALL_STATUS = "app.campfire.android.updates.INSTALL_STATUS"
-    private val pendingSessions = ConcurrentHashMap<Int, CompletableDeferred<InstallSessionOutcome>>()
+    private val pendingSessions = ConcurrentHashMap<Int, Channel<InstallSessionOutcome>>()
 
-    fun registerPendingSession(sessionId: Int): CompletableDeferred<InstallSessionOutcome> {
-      return CompletableDeferred<InstallSessionOutcome>().also { deferred ->
-        pendingSessions[sessionId] = deferred
+    fun registerPendingSession(sessionId: Int): Channel<InstallSessionOutcome> {
+      return Channel<InstallSessionOutcome>(Channel.BUFFERED).also { channel ->
+        pendingSessions[sessionId] = channel
       }
     }
 
     fun unregisterPendingSession(sessionId: Int) {
-      pendingSessions.remove(sessionId)
+      pendingSessions.remove(sessionId)?.close()
+    }
+
+    private fun emitIntermediate(sessionId: Int, outcome: InstallSessionOutcome): Boolean {
+      val channel = pendingSessions[sessionId] ?: return false
+      return channel.trySend(outcome).isSuccess
     }
 
     private fun completeSession(sessionId: Int, outcome: InstallSessionOutcome): Boolean {
-      val deferred = pendingSessions.remove(sessionId) ?: return false
-      return deferred.complete(outcome)
+      val channel = pendingSessions.remove(sessionId) ?: return false
+      val sent = channel.trySend(outcome).isSuccess
+      channel.close()
+      return sent
     }
   }
 }

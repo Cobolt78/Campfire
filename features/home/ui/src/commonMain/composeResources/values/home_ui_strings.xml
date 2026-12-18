@@ -14,4 +14,9 @@
   <string name="home_reorder_shelves_done">Done</string>
   <string name="home_reorder_shelf_move_up">Move %1$s up</string>
   <string name="home_reorder_shelf_move_down">Move %1$s down</string>
+  <string name="shelf_downloads_title">Downloads</string>
+  <string name="shelf_continue_listening_title">Continue Listening</string>
+  <string name="shelf_listen_again_title">Listen Again</string>
+  <string name="shelf_continue_series_title">Continue Series</string>
+  <string name="shelf_view_all_cd">View all</string>
 </resources>

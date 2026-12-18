@@ -93,6 +93,7 @@ class NetworkRemoteSessionsUpdater(
   ) {
     currentSyncJob = applicationScope.launch(dispatcherProvider.computation) {
       var syncSucceeded = false
+      var syncAttempted = false
       try {
         // Check for connectivity
         val status = connectivity.status()
@@ -104,6 +105,7 @@ class NetworkRemoteSessionsUpdater(
           }
 
           if (elapsed >= interval || skipInterval) {
+            syncAttempted = true
             ibark { "Starting session sync with $status connection" }
             syncSucceeded = syncLocalSessionsToServer()
           }
@@ -115,7 +117,9 @@ class NetworkRemoteSessionsUpdater(
       } catch (e: Exception) {
         ebark { "Error syncing local sessions to the server: $e" }
       } finally {
-        lastSyncTimeMs = fatherTime.nowInEpochMillis()
+        if (syncAttempted) {
+          lastSyncTimeMs = fatherTime.nowInEpochMillis()
+        }
         if (pendingSkipInterval) {
           pendingSkipInterval = false
           if (syncSucceeded) {
@@ -135,13 +139,16 @@ class NetworkRemoteSessionsUpdater(
     val sessions = sessionDataSource.getSessions(currentUserId)
       .filterNot { serverSessionAttacher.isAttachPending(it.libraryItem.id) }
 
-    val (serverOwned, localOwned) = sessions.partition { it.serverSessionId != null }
+    val (serverOwned, localOwnedInitial) = sessions.partition { it.serverSessionId != null }
+    val localOwned = localOwnedInitial.toMutableList()
 
     var allSucceeded = true
     serverOwned.forEach { session ->
-      if (!syncServerSession(session)) {
+      val outcome = syncServerSession(session)
+      if (!outcome.succeeded) {
         allSucceeded = false
       }
+      outcome.fallbackToLocal?.let(localOwned::add)
     }
     if (!syncLocalSessions(localOwned)) {
       allSucceeded = false
@@ -149,18 +156,23 @@ class NetworkRemoteSessionsUpdater(
     return allSucceeded
   }
 
+  private data class ServerSyncOutcome(
+    val succeeded: Boolean,
+    val fallbackToLocal: Session? = null,
+  )
+
   /**
    * Reports the unreported listening delta into the row's server session, advancing the
    * watermark on success. A 404 means the server lost the session (restart, idle reaper,
    * same-device supersession): the row detaches and falls back to the local path — where
    * the watermark ensures only the still-unreported remainder is ever uploaded.
    */
-  private suspend fun syncServerSession(session: Session): Boolean {
-    val serverSessionId = session.serverSessionId ?: return true
+  private suspend fun syncServerSession(session: Session): ServerSyncOutcome {
+    val serverSessionId = session.serverSessionId ?: return ServerSyncOutcome(succeeded = true)
     val delta = session.timeListening - session.reportedTimeListening
     val isEnded = session.isFinished || session.isDeleted || !session.isActive
 
-    if (delta <= Duration.ZERO && !isEnded) return true
+    if (delta <= Duration.ZERO && !isEnded) return ServerSyncOutcome(succeeded = true)
 
     val result = if (isEnded) {
       // Close carries the final delta inline (or an empty body when there is none — a
@@ -180,7 +192,7 @@ class NetworkRemoteSessionsUpdater(
       )
     }
 
-    var succeeded = true
+    var outcome = ServerSyncOutcome(succeeded = true)
     result
       .onSuccess {
         if (isEnded) {
@@ -197,17 +209,21 @@ class NetworkRemoteSessionsUpdater(
       .onFailure { error ->
         if ((error as? ApiException)?.statusCode == 404) {
           wbark { "Server session $serverSessionId is gone; row falls back to local sync" }
-          if (isEnded) {
+          if (isEnded && delta <= 5.seconds && !session.isFinished) {
             sessionDataSource.deleteSession(session.libraryItem.id)
           } else {
             sessionDataSource.clearServerSession(session.libraryItem.id)
+            outcome = ServerSyncOutcome(
+              succeeded = true,
+              fallbackToLocal = session.copy(serverSessionId = null),
+            )
           }
         } else {
-          succeeded = false
+          outcome = ServerSyncOutcome(succeeded = false)
           ebark(error) { "Failed to sync server session $serverSessionId" }
         }
       }
-    return succeeded
+    return outcome
   }
 
   private suspend fun syncLocalSessions(sessions: List<Session>): Boolean {

@@ -62,16 +62,22 @@ class StorePlaylistsRepository(
 
         val operation = PlaylistsStore.Operation.All(user.id, user.selectedLibraryId)
         val request = StoreReadRequest.cached(operation, refresh = true)
+        var networkCompleted = false
 
         playlistsStore.stream<StoreReadResponse<PlaylistsStore.Output>>(request)
           .debugLogging("PlaylistsStore::observeAllPlaylists", enabled = false)
           .filterNot { it is StoreReadResponse.Loading || it is StoreReadResponse.NoNewData }
           .mapNotNull { response ->
+            if (response.origin is StoreReadResponseOrigin.Fetcher || response is StoreReadResponse.Error) {
+              networkCompleted = true
+            }
             response.dataOrNull()?.let { output ->
-              // If the response is empty, and from the SoT then lets just return null and wait
-              // for the network request to return.
-              if (output.isEmpty() && response.origin == StoreReadResponseOrigin.SourceOfTruth) {
-                PlaylistsStore.dbark { "Output is empty and response is from SoT, force network fetch." }
+              // While the initial refresh is still in flight, wait for the network response
+              // instead of flashing an empty list from SoT. Once the network has responded
+              // (or failed), allow empty lists through so deleting the last playlist or
+              // viewing an empty library offline updates the UI cleanly.
+              if (output.isEmpty() && response.origin == StoreReadResponseOrigin.SourceOfTruth && !networkCompleted) {
+                PlaylistsStore.dbark { "Output is empty and response is from SoT, waiting for network fetch." }
                 return@mapNotNull null
               }
 

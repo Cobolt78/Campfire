@@ -57,6 +57,21 @@ class TestAppStateSettings(
     observeStringOrNull(::cachedUpdateReleaseNotes)
       .stateIn(testScope, SharingStarted.Lazily, cachedUpdateReleaseNotes)
 
+  override var cachedUpdateSizeBytes: Long by long()
+  override fun observeCachedUpdateSizeBytes(): StateFlow<Long> =
+    observeLong(::cachedUpdateSizeBytes)
+      .stateIn(testScope, SharingStarted.Lazily, cachedUpdateSizeBytes)
+
+  override var cachedUpdatePublishedAtEpochMs: Long by long()
+  override fun observeCachedUpdatePublishedAtEpochMs(): StateFlow<Long> =
+    observeLong(::cachedUpdatePublishedAtEpochMs)
+      .stateIn(testScope, SharingStarted.Lazily, cachedUpdatePublishedAtEpochMs)
+
+  override var cachedUpdateSha256: String? by stringOrNull()
+  override fun observeCachedUpdateSha256(): StateFlow<String?> =
+    observeStringOrNull(::cachedUpdateSha256)
+      .stateIn(testScope, SharingStarted.Lazily, cachedUpdateSha256)
+
   override var pendingInstalledUpdateVersionCode: Long by long()
   override fun observePendingInstalledUpdateVersionCode(): StateFlow<Long> =
     observeLong(::pendingInstalledUpdateVersionCode)

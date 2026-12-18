@@ -50,11 +50,12 @@ class AndroidOfflineDownloadManager(
       .flatMapLatest {
         channelFlow {
           var download = downloadTracker.getOfflineDownload(item)
-          do {
-            send(download)
+          send(download)
+          while (isActive && download.isActive) {
             delay(1.seconds)
             download = downloadTracker.getOfflineDownload(item)
-          } while (isActive && download.state != OfflineDownload.State.Completed)
+            send(download)
+          }
         }
       }
   }
@@ -92,11 +93,12 @@ class AndroidOfflineDownloadManager(
       .flatMapLatest {
         channelFlow {
           var download = downloadTracker.getOfflineDownload(item, episode)
-          do {
-            send(download)
+          send(download)
+          while (isActive && download.isActive) {
             delay(1.seconds)
             download = downloadTracker.getOfflineDownload(item, episode)
-          } while (isActive && download.state != OfflineDownload.State.Completed)
+            send(download)
+          }
         }
       }
   }
@@ -133,7 +135,10 @@ class AndroidOfflineDownloadManager(
     ).encode()
 
     item.media.tracks.forEach { track ->
-      val request = DownloadRequest.Builder(track.metadata.filename, offlineDownloadUrl(track.contentUrl).toUri())
+      val request = DownloadRequest.Builder(
+        bookTrackDownloadId(item.id, track.metadata.filename),
+        offlineDownloadUrl(track.contentUrl).toUri(),
+      )
         .setCustomCacheKey(track.contentUrl)
         .setData(payload)
         .build()
@@ -204,7 +209,7 @@ class AndroidOfflineDownloadManager(
 
   override fun delete(item: LibraryItem) {
     val downloadIds = buildSet {
-      item.media.tracks.forEach { add(it.metadata.filename) }
+      item.media.tracks.forEach { add(bookTrackDownloadId(item.id, it.metadata.filename)) }
       addAll(downloadTracker.downloadIdsForBook(item.id))
     }
     downloadIds.forEach { downloadId ->
@@ -271,6 +276,9 @@ class AndroidOfflineDownloadManager(
       }
     }
   }
+
+  private fun bookTrackDownloadId(itemId: LibraryItemId, filename: String): String =
+    "$itemId:$filename"
 
   private fun episodeDownloadId(itemId: LibraryItemId, episodeId: PodcastEpisodeId): String =
     "$itemId:$episodeId"

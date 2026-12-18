@@ -239,7 +239,7 @@ class CoroutineSleepTimerManager(
     if (resumedAt != null) {
       countdownResumedAt = null
       countdownJob?.cancel()
-      resumeCountdown(updatedTimer)
+      resumeCountdown()
     } else {
       persistTimer(updatedTimer, newRemaining)
       publishRunningTimer(updatedTimer, reference = now, pausedAt = now)
@@ -382,8 +382,8 @@ class CoroutineSleepTimerManager(
         sleepSettings.autoRewindEnabled &&
         sleepSettings.autoSleepTimerEnabled
       ) {
-        val newTime = player.overallTime.value - sleepSettings.autoRewindAmount
-        player.seekTo(newTime)
+        val newTime = (player.overallTime.value - sleepSettings.autoRewindAmount).coerceAtLeast(kotlin.time.Duration.ZERO)
+        player.seekTo(newTime, play = false)
         dbark { "Auto-sleep timer ended with rewind enabled, seeking to $newTime" }
       }
     }
@@ -522,16 +522,16 @@ class CoroutineSleepTimerManager(
       try {
         player.state.collect { state ->
           when (state) {
-            AudioPlayer.State.Playing -> resumeCountdown(timer)
+            AudioPlayer.State.Playing -> resumeCountdown()
             AudioPlayer.State.Buffering,
             AudioPlayer.State.Initializing,
-            -> pauseCountdown(timer, isUserPause = false)
-            AudioPlayer.State.Paused -> pauseCountdown(timer, isUserPause = true)
+            -> pauseCountdown(isUserPause = false)
+            AudioPlayer.State.Paused -> pauseCountdown(isUserPause = true)
             AudioPlayer.State.Finished,
             AudioPlayer.State.Disabled,
             -> {
               pauseShakeDetector()
-              pauseCountdown(timer, isUserPause = false)
+              pauseCountdown(isUserPause = false)
             }
           }
         }
@@ -541,14 +541,15 @@ class CoroutineSleepTimerManager(
     }
   }
 
-  private fun resumeCountdown(timer: PlaybackTimer.Epoch) {
+  private fun resumeCountdown() {
+    val activeTimer = playbackTimer as? PlaybackTimer.Epoch ?: return
     canShakeToResumeAfterExpiry = false
     startShakeDetectorIfNeeded()
     if (countdownResumedAt != null) return
     val now = fatherTime.nowInEpochMillis()
     countdownResumedAt = now
-    publishRunningTimer(timer, reference = now, pausedAt = null)
-    persistTimer(timer, remainingMillis)
+    publishRunningTimer(activeTimer, reference = now, pausedAt = null)
+    persistTimer(activeTimer, remainingMillis)
 
     val remaining = remainingMillis
     countdownJob?.cancel()
@@ -562,7 +563,8 @@ class CoroutineSleepTimerManager(
     }
   }
 
-  private fun pauseCountdown(timer: PlaybackTimer.Epoch, isUserPause: Boolean = true) {
+  private fun pauseCountdown(isUserPause: Boolean = true) {
+    val activeTimer = playbackTimer as? PlaybackTimer.Epoch ?: return
     if (isUserPause) {
       pauseShakeDetector()
     }
@@ -574,21 +576,21 @@ class CoroutineSleepTimerManager(
       countdownJob = null
       cancelFade()
       if (isUserPause && sleepSettings.resetTimerOnPause) {
-        dbark { "Playback paused with reset-on-pause enabled, resetting sleep timer to ${timer.epochMillis}ms" }
-        remainingMillis = timer.epochMillis
+        dbark { "Playback paused with reset-on-pause enabled, resetting sleep timer to ${activeTimer.epochMillis}ms" }
+        remainingMillis = activeTimer.epochMillis
       } else {
         dbark { "Playback paused/buffering (isUserPause=$isUserPause), freezing sleep timer" }
         remainingMillis = (remainingMillis - (now - resumedAt)).coerceAtLeast(0L)
       }
-      persistTimer(timer, remainingMillis)
-    } else if (isUserPause && sleepSettings.resetTimerOnPause && remainingMillis != timer.epochMillis) {
+      persistTimer(activeTimer, remainingMillis)
+    } else if (isUserPause && sleepSettings.resetTimerOnPause && remainingMillis != activeTimer.epochMillis) {
       // If we transitioned Playing -> Buffering -> Paused, resumedAt was already cleared on Buffering;
       // apply the reset-on-pause now that the player actually entered Paused.
       dbark { "Playback transitioned from buffering to paused with reset-on-pause enabled, resetting sleep timer" }
-      remainingMillis = timer.epochMillis
-      persistTimer(timer, remainingMillis)
+      remainingMillis = activeTimer.epochMillis
+      persistTimer(activeTimer, remainingMillis)
     }
-    publishRunningTimer(timer, reference = now, pausedAt = now)
+    publishRunningTimer(activeTimer, reference = now, pausedAt = now)
   }
 
   /**

@@ -216,4 +216,61 @@ class GitHubReleaseClientTest {
     assertThat(result).isInstanceOf<FetchResult.Success>()
     assertThat((result as FetchResult.Success).candidate).isNull()
   }
+
+  @Test
+  fun parseVersionCode_rejectsNonRcPrereleasesAndOutOfBoundsSegments() {
+    assertThat(GitHubReleaseClient.parseVersionCode("v1.3.3-rc4")).isEqualTo(1030304L)
+    assertThat(GitHubReleaseClient.parseVersionCode("v1.3.3")).isEqualTo(1030399L)
+    assertThat(GitHubReleaseClient.parseVersionCode("v1.3.3-test1")).isNull()
+    assertThat(GitHubReleaseClient.parseVersionCode("v1.3.3-beta1")).isNull()
+    assertThat(GitHubReleaseClient.parseVersionCode("v1.3.100")).isNull()
+    assertThat(GitHubReleaseClient.parseVersionCode("v1.100.0")).isNull()
+    assertThat(GitHubReleaseClient.parseVersionCode("v1.3.3-rc0")).isNull()
+  }
+
+  @Test
+  fun parseApiReleases_extractsSha256DigestAndRejectsUnflaggedPrereleaseTagsForStable() {
+    val digest = "a".repeat(64)
+    val json = """
+      [
+        {
+          "tag_name": "v1.3.5-rc1",
+          "name": "Campfire v1.3.5-rc1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "campfire-standard-release.apk",
+              "browser_download_url": "https://github.com/Cobolt78/Campfire/releases/download/v1.3.5-rc1/campfire-standard-release.apk",
+              "digest": "sha256:$digest",
+              "size": 123456
+            }
+          ]
+        },
+        {
+          "tag_name": "v1.3.4",
+          "name": "Campfire v1.3.4",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "campfire-standard-release.apk",
+              "browser_download_url": "https://github.com/Cobolt78/Campfire/releases/download/v1.3.4/campfire-standard-release.apk",
+              "digest": "sha256:$digest",
+              "size": 123456
+            }
+          ]
+        }
+      ]
+    """.trimIndent()
+
+    val stable = GitHubReleaseClient.parseApiReleases(
+      jsonString = json,
+      currentVersionCode = 1030299L,
+      isPrereleaseBuild = false,
+      isFoss = false,
+    )
+    assertThat(stable?.versionName).isEqualTo("1.3.4")
+    assertThat(stable?.sha256Digest).isEqualTo(digest)
+  }
 }

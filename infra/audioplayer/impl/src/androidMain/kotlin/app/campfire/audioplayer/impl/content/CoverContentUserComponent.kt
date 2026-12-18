@@ -3,6 +3,7 @@
 
 package app.campfire.audioplayer.impl.content
 
+import app.campfire.CampfireDatabase
 import app.campfire.account.api.UrlHydrator
 import app.campfire.core.di.UserScope
 import app.campfire.covers.api.OfflineCovers
@@ -10,6 +11,7 @@ import dev.zacsweers.metro.ContributesTo
 
 @ContributesTo(UserScope::class)
 interface CoverContentUserComponent {
+  val db: CampfireDatabase
   val urlHydrator: UrlHydrator
   val offlineCovers: OfflineCovers
 }

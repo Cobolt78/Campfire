@@ -4,12 +4,12 @@
 package app.campfire.search
 
 import app.campfire.CampfireDatabase
+import app.campfire.account.api.UrlHydrator
 import app.campfire.core.coroutines.DispatcherProvider
 import app.campfire.core.di.UserScope
 import app.campfire.core.time.FatherTime
 import app.campfire.core.time.GrandFatherTime
 import app.campfire.data.mapping.asDomainModel
-import app.campfire.data.mapping.dao.LibraryItemDao
 import app.campfire.data.mapping.model.mapToLibraryItemWithProgress
 import app.campfire.search.api.SearchRepository
 import app.campfire.search.api.SearchResult
@@ -39,7 +39,7 @@ class StoreSearchRepository(
   private val userRepository: UserRepository,
   private val searchStoreFactory: SearchStore.Factory,
   private val db: CampfireDatabase,
-  private val libraryItemDao: LibraryItemDao,
+  private val urlHydrator: UrlHydrator,
   private val dispatcherProvider: DispatcherProvider,
   private val fatherTime: FatherTime = GrandFatherTime,
 ) : SearchRepository {
@@ -180,7 +180,7 @@ class StoreSearchRepository(
           mapper = ::mapToLibraryItemWithProgress,
         )
         .awaitAsList()
-        .map { libraryItemDao.hydrateItem(it) }
+        .map { it.asDomainModel(urlHydrator) }
 
       val authors = db.authorsQueries
         .searchCachedForLibrary(
@@ -206,7 +206,7 @@ class StoreSearchRepository(
               mapper = ::mapToLibraryItemWithProgress,
             )
             .awaitAsList()
-            .map { libraryItemDao.hydrateItem(it) }
+            .map { it.asDomainModel(urlHydrator) }
           s.asDomainModel(seriesBooks)
         }
 

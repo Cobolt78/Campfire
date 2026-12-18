@@ -38,14 +38,25 @@ import app.campfire.home.api.model.ShelfIds
 import app.campfire.home.ui.UiShelf
 import campfire.features.home.ui.generated.resources.Res
 import campfire.features.home.ui.generated.resources.discover_refresh_cd
+import campfire.features.home.ui.generated.resources.shelf_continue_listening_title
+import campfire.features.home.ui.generated.resources.shelf_continue_series_title
+import campfire.features.home.ui.generated.resources.shelf_downloads_title
+import campfire.features.home.ui.generated.resources.shelf_listen_again_title
+import campfire.features.home.ui.generated.resources.shelf_view_all_cd
 import campfire.features.home.ui.generated.resources.upcoming_shelf_title
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun shelfDisplayTitle(shelf: UiShelf<*>): String {
-  return when (shelf.id) {
-    ShelfIds.UpcomingReleases -> stringResource(Res.string.upcoming_shelf_title)
-    "downloads" -> "Downloads"
+  return when {
+    shelf.id == ShelfIds.UpcomingReleases -> stringResource(Res.string.upcoming_shelf_title)
+    shelf.id == "downloads" -> stringResource(Res.string.shelf_downloads_title)
+    shelf.label.isBlank() && shelf.id == ShelfIds.ContinueListening ->
+      stringResource(Res.string.shelf_continue_listening_title)
+    shelf.label.isBlank() && shelf.id == ShelfIds.ListenAgain ->
+      stringResource(Res.string.shelf_listen_again_title)
+    shelf.label.isBlank() && shelf.id == ShelfIds.ContinueSeries ->
+      stringResource(Res.string.shelf_continue_series_title)
     else -> shelf.label
   }
 }
@@ -90,7 +101,7 @@ fun ShelfHeader(
         Spacer(modifier = Modifier.width(4.dp))
         Icon(
           imageVector = CampfireIcons.Rounded.ChevronRight,
-          contentDescription = "View all",
+          contentDescription = stringResource(Res.string.shelf_view_all_cd),
           modifier = Modifier.size(16.dp),
           tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )

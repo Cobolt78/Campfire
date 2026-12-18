@@ -46,18 +46,15 @@ class WebAuthActivity : ComponentActivity() {
       setResult(RESULT_CANCELED)
       finish()
     } else {
-      // check if launch tab request is legit
-      if (packageName == applicationContext.packageName) {
-        // login requested by app
-        // do not navigate to the login page again in this activity instance
-        intent.removeExtra(EXTRA_KEY_URL)
+      // Login requested internally (WebAuthActivity is android:exported="false").
+      // Do not navigate to the login page again in this activity instance.
+      intent.removeExtra(EXTRA_KEY_URL)
 
-        launchCustomTabIntent(
-          url = url,
-          redirectUrl = redirectUrl,
-          preferredBrowserPackage = preferredBrowserPackage,
-        )
-      }
+      launchCustomTabIntent(
+        url = url,
+        redirectUrl = redirectUrl,
+        preferredBrowserPackage = preferredBrowserPackage,
+      )
     }
   }
 
@@ -99,7 +96,9 @@ class WebAuthActivity : ComponentActivity() {
           javaScriptEnabled = true
           javaScriptCanOpenWindowsAutomatically = false
           setSupportMultipleWindows(false)
-          safeBrowsingEnabled = false
+          allowFileAccess = false
+          allowContentAccess = false
+          safeBrowsingEnabled = true
         }
 
         webChromeClient = WebChromeClient()
@@ -110,9 +109,17 @@ class WebAuthActivity : ComponentActivity() {
             request: WebResourceRequest?,
           ): Boolean {
             val requestedUrl = request?.url
-            return if (requestedUrl != null && redirectUrl != null && requestedUrl.toString().startsWith(redirectUrl)) {
-              intent.data = request.url
-              setResult(RESULT_OK, intent)
+            val expectedRedirect = redirectUrl?.let { runCatching { it.toUri() }.getOrNull() }
+            val matchesRedirect = requestedUrl != null &&
+              expectedRedirect != null &&
+              requestedUrl.scheme.equals(expectedRedirect.scheme, ignoreCase = true) &&
+              requestedUrl.authority.equals(expectedRedirect.authority, ignoreCase = true) &&
+              (
+                expectedRedirect.path.isNullOrEmpty() ||
+                  requestedUrl.path.orEmpty().startsWith(expectedRedirect.path.orEmpty())
+                )
+            return if (matchesRedirect) {
+              setResult(RESULT_OK, Intent().setData(requestedUrl))
               finish()
               true
             } else {

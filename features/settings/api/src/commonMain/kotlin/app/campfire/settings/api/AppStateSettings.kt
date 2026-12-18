@@ -46,6 +46,15 @@ interface AppStateSettings {
   var cachedUpdateReleaseNotes: String?
   fun observeCachedUpdateReleaseNotes(): StateFlow<String?>
 
+  var cachedUpdateSizeBytes: Long
+  fun observeCachedUpdateSizeBytes(): StateFlow<Long>
+
+  var cachedUpdatePublishedAtEpochMs: Long
+  fun observeCachedUpdatePublishedAtEpochMs(): StateFlow<Long>
+
+  var cachedUpdateSha256: String?
+  fun observeCachedUpdateSha256(): StateFlow<String?>
+
   var pendingInstalledUpdateVersionCode: Long
   fun observePendingInstalledUpdateVersionCode(): StateFlow<Long>
 

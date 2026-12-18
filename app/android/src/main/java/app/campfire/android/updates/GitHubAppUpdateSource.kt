@@ -32,10 +32,12 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.File
 import java.lang.ref.WeakReference
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -94,6 +96,9 @@ class GitHubAppUpdateSource(
   private var cachedDownloadUrl: String? = null
 
   @Volatile
+  private var cachedSha256: String? = null
+
+  @Volatile
   private var cachedReleaseHtmlUrl: String? = null
 
   @Volatile
@@ -130,12 +135,25 @@ class GitHubAppUpdateSource(
     val code = appStateSettings.cachedUpdateVersionCode
     val name = appStateSettings.cachedUpdateVersionName
     val url = appStateSettings.cachedUpdateDownloadUrl
-    if (code > applicationInfo.versionCode && !name.isNullOrBlank() && !url.isNullOrBlank()) {
+    if (
+      code > applicationInfo.versionCode &&
+      !name.isNullOrBlank() &&
+      !url.isNullOrBlank() &&
+      isAllowedDownloadUrl(url)
+    ) {
       cachedDownloadUrl = url
+      cachedSha256 = appStateSettings.cachedUpdateSha256
+      val sizeBytes = appStateSettings.cachedUpdateSizeBytes.takeIf { it > 0L }
+      val publishedAt = appStateSettings.cachedUpdatePublishedAtEpochMs
+        .takeIf { it > 0L }
+        ?.let { Instant.fromEpochMilliseconds(it) }
       return AppUpdate(
         versionName = name,
         versionCode = code,
         releaseNotes = appStateSettings.cachedUpdateReleaseNotes,
+        sizeBytes = sizeBytes,
+        publishedAt = publishedAt,
+        channel = channel,
       )
     }
     return null
@@ -204,15 +222,20 @@ class GitHubAppUpdateSource(
           if (candidate == null || candidate.versionCode <= applicationInfo.versionCode) {
             cachedUpdate = null
             cachedDownloadUrl = null
+            cachedSha256 = null
             cachedReleaseHtmlUrl = null
             appStateSettings.cachedUpdateVersionCode = 0L
             appStateSettings.cachedUpdateVersionName = null
             appStateSettings.cachedUpdateDownloadUrl = null
             appStateSettings.cachedUpdateReleaseNotes = null
+            appStateSettings.cachedUpdateSizeBytes = 0L
+            appStateSettings.cachedUpdatePublishedAtEpochMs = 0L
+            appStateSettings.cachedUpdateSha256 = null
             return@withContext CheckUpdateResult.UpToDate
           }
 
           cachedDownloadUrl = candidate.downloadUrl
+          cachedSha256 = candidate.sha256Digest
           cachedReleaseHtmlUrl = candidate.htmlUrl
           val update = AppUpdate(
             versionName = candidate.versionName,
@@ -227,6 +250,9 @@ class GitHubAppUpdateSource(
           appStateSettings.cachedUpdateVersionName = candidate.versionName
           appStateSettings.cachedUpdateDownloadUrl = candidate.downloadUrl
           appStateSettings.cachedUpdateReleaseNotes = update.releaseNotes
+          appStateSettings.cachedUpdateSizeBytes = candidate.sizeBytes ?: 0L
+          appStateSettings.cachedUpdatePublishedAtEpochMs = candidate.publishedAt?.toEpochMilliseconds() ?: 0L
+          appStateSettings.cachedUpdateSha256 = candidate.sha256Digest
 
           CheckUpdateResult.Available(update)
         }
@@ -293,6 +319,14 @@ class GitHubAppUpdateSource(
         return@flow
       }
 
+      if (!isAllowedDownloadUrl(downloadUrl)) {
+        bark(LogPriority.ERROR) { "Blocked untrusted update download URL: $downloadUrl" }
+        emit(AppUpdateProgress(-1L, -1L, Status.Failed, errorMessage = "Untrusted update download URL"))
+        return@flow
+      }
+
+      val expectedSha256 = cachedSha256 ?: appStateSettings.cachedUpdateSha256
+
       val versionCode = cachedUpdate?.versionCode ?: appStateSettings.cachedUpdateVersionCode
       val updateDir = File(application.cacheDir, "updates")
       if (!updateDir.exists()) {
@@ -330,10 +364,24 @@ class GitHubAppUpdateSource(
             return@flow
           }
 
+          if (!isAllowedDownloadUrl(response.request.url.toString())) {
+            bark(LogPriority.ERROR) { "Blocked redirect to untrusted update host: ${response.request.url.host}" }
+            emit(
+              AppUpdateProgress(
+                bytes = -1L,
+                totalBytes = -1L,
+                status = Status.Failed,
+                errorMessage = "Update download redirected to an untrusted host",
+              ),
+            )
+            return@flow
+          }
+
           val body = response.body
           val totalBytes = body.contentLength()
           var bytesDownloaded = 0L
           var lastEmitTime = 0L
+          val sha256 = MessageDigest.getInstance("SHA-256")
 
           val buffer = ByteArray(32 * 1024)
           body.byteStream().use { input ->
@@ -341,6 +389,7 @@ class GitHubAppUpdateSource(
               var read: Int
               while (input.read(buffer).also { read = it } != -1) {
                 output.write(buffer, 0, read)
+                sha256.update(buffer, 0, read)
                 bytesDownloaded += read
                 val now = System.currentTimeMillis()
                 if (now - lastEmitTime > 100L || bytesDownloaded == totalBytes) {
@@ -370,6 +419,23 @@ class GitHubAppUpdateSource(
               ),
             )
             return@flow
+          }
+
+          if (!expectedSha256.isNullOrBlank()) {
+            val actualSha256 = sha256.digest().joinToString("") { "%02x".format(it) }
+            if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+              partFile.delete()
+              bark(LogPriority.ERROR) { "APK SHA-256 mismatch: expected=$expectedSha256 actual=$actualSha256" }
+              emit(
+                AppUpdateProgress(
+                  bytes = -1L,
+                  totalBytes = -1L,
+                  status = Status.Failed,
+                  errorMessage = "Downloaded APK checksum mismatch",
+                ),
+              )
+              return@flow
+            }
           }
 
           updateDir.listFiles()?.forEach { file ->
@@ -419,22 +485,17 @@ class GitHubAppUpdateSource(
         cachedUpdate?.versionName ?: appStateSettings.cachedUpdateVersionName
 
       when (val outcome = commitInstallSession(apkFile)) {
-        is GitHubInstallReceiver.InstallSessionOutcome.PendingUserAction -> {
-          emit(AppUpdateProgress(apkSize, apkSize, Status.Downloaded))
-          withContext(Dispatchers.Main) {
-            launchIntent(outcome.confirmIntent)
-          }
-        }
-
         GitHubInstallReceiver.InstallSessionOutcome.Success -> {
           emit(AppUpdateProgress(apkSize, apkSize, Status.Downloaded))
         }
 
         GitHubInstallReceiver.InstallSessionOutcome.Canceled -> {
+          clearPendingInstalledUpdate()
           emit(AppUpdateProgress(-1L, -1L, Status.Canceled))
         }
 
         is GitHubInstallReceiver.InstallSessionOutcome.Failed -> {
+          clearPendingInstalledUpdate()
           bark(LogPriority.ERROR) { "Install session failed (status=${outcome.status}): ${outcome.message}" }
           if (
             outcome.status == PackageInstaller.STATUS_FAILURE_INVALID ||
@@ -453,6 +514,7 @@ class GitHubAppUpdateSource(
         }
 
         GitHubInstallReceiver.InstallSessionOutcome.TimedOut -> {
+          clearPendingInstalledUpdate()
           bark(LogPriority.ERROR) { "Timed out waiting for PackageInstaller session response" }
           emit(
             AppUpdateProgress(
@@ -462,6 +524,10 @@ class GitHubAppUpdateSource(
               errorMessage = "Android installer took too long to respond. Try the system installer below.",
             ),
           )
+        }
+
+        is GitHubInstallReceiver.InstallSessionOutcome.PendingUserAction -> {
+          emit(AppUpdateProgress(apkSize, apkSize, Status.Installing))
         }
       }
     } catch (e: SecurityException) {
@@ -503,7 +569,13 @@ class GitHubAppUpdateSource(
       @Suppress("DEPRECATION")
       pkgInfo.versionCode.toLong()
     }
-    return expectedVersionCode <= 0L || archiveVersionCode >= expectedVersionCode
+    if (archiveVersionCode <= applicationInfo.versionCode) return false
+    return expectedVersionCode <= 0L || archiveVersionCode == expectedVersionCode
+  }
+
+  private fun clearPendingInstalledUpdate() {
+    appStateSettings.pendingInstalledUpdateVersionCode = 0L
+    appStateSettings.pendingInstalledUpdateVersionName = null
   }
 
   private fun formatInstallErrorMessage(status: Int, message: String?): String {
@@ -569,7 +641,7 @@ class GitHubAppUpdateSource(
     }
 
     val sessionId = packageInstaller.createSession(params)
-    val resultDeferred = GitHubInstallReceiver.registerPendingSession(sessionId)
+    val resultChannel = GitHubInstallReceiver.registerPendingSession(sessionId)
     var committed = false
     try {
       packageInstaller.openSession(sessionId).use { session ->
@@ -594,8 +666,24 @@ class GitHubAppUpdateSource(
         committed = true
       }
 
-      return withTimeoutOrNull(45_000L) {
-        resultDeferred.await()
+      val firstOutcome = withTimeoutOrNull(45_000L) {
+        resultChannel.receiveCatching().getOrNull()
+      } ?: run {
+        GitHubInstallReceiver.unregisterPendingSession(sessionId)
+        runCatching { packageInstaller.abandonSession(sessionId) }
+        return GitHubInstallReceiver.InstallSessionOutcome.TimedOut
+      }
+
+      if (firstOutcome !is GitHubInstallReceiver.InstallSessionOutcome.PendingUserAction) {
+        return firstOutcome
+      }
+
+      withContext(Dispatchers.Main) {
+        launchIntent(firstOutcome.confirmIntent)
+      }
+
+      return withTimeoutOrNull(180_000L) {
+        resultChannel.receiveCatching().getOrNull()
       } ?: run {
         GitHubInstallReceiver.unregisterPendingSession(sessionId)
         runCatching { packageInstaller.abandonSession(sessionId) }
@@ -610,9 +698,16 @@ class GitHubAppUpdateSource(
     }
   }
 
-  companion object {
+  internal companion object {
     private const val GITHUB_REPO = "Cobolt78/Campfire"
     private val COOLDOWN_DURATION_MS = TimeUnit.HOURS.toMillis(1)
     private const val RECENT_CHECK_DEDUP_MS = 2_000L
+
+    internal fun isAllowedDownloadUrl(url: String): Boolean {
+      val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+      if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+      val host = parsed.host?.lowercase() ?: return false
+      return host == "github.com" || host.endsWith(".githubusercontent.com")
+    }
   }
 }

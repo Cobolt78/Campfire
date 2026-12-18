@@ -78,6 +78,7 @@ class WebViewBookRenderer(
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.blockNetworkLoads = true
             addJavascriptInterface(MessageInterface(bridge), "CampfireAndroid")
             // foliate-js turns pages on its own swipe handling, which needs the whole gesture: an
             // ancestor claiming the horizontal drag cancels it after the first move
@@ -88,8 +89,28 @@ class WebViewBookRenderer(
               false
             }
             webViewClient = object : WebViewClient() {
-              override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                assetLoader.shouldInterceptRequest(request.url)
+              override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val url = request.url
+                if (url.scheme == "https" && url.host == WebViewAssetLoader.DEFAULT_DOMAIN) {
+                  return assetLoader.shouldInterceptRequest(url)
+                    ?: WebResourceResponse(
+                      "text/plain",
+                      "UTF-8",
+                      404,
+                      "Not Found",
+                      emptyMap(),
+                      ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
+                return WebResourceResponse(
+                  "text/plain",
+                  "UTF-8",
+                  403,
+                  "Blocked",
+                  emptyMap(),
+                  ByteArrayInputStream(ByteArray(0)),
+                )
+              }
 
               // The page never navigates away; links inside the book are handled by foliate-js
               override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =

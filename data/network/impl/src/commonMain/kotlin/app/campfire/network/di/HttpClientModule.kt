@@ -22,10 +22,12 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import app.campfire.network.plugins.suspendingDefaultHeaders
 import app.campfire.network.reachability.ReachabilityGate
+import app.campfire.network.reachability.ServerLocality
 import app.campfire.network.reachability.WorkOffline
 import app.campfire.network.reachability.probeServer
 import app.campfire.network.reachability.serverReachabilityPlugin
 import app.campfire.network.reachability.workOfflinePlugin
+import kotlinx.coroutines.CancellationException
 import com.livewire.plugin.network.ktor.LivewireNetworkPlugin
 import dev.zacsweers.metro.ContributesTo
 import dev.zacsweers.metro.Provides
@@ -399,47 +401,76 @@ internal fun userBearerAuthProvider(
       }
 
       // 1. Standard /auth/refresh with existing refresh token
+      var refreshDefinitivelyRejected = false
       if (tokens?.refreshToken != null) {
-        val newTokenResponse = client.post {
-          url("${cleanServerUrl(user.serverUrl)}/auth/refresh")
-          header(HttpHeaders.RefreshToken, tokens.refreshToken)
-          markAsRefreshTokenRequest()
-          // A refresh only runs because the server just answered 401, and that answer hasn't reached
-          // the reachability gate yet (it wraps this plugin), so a stale belief would skip this.
-          probeServer()
+        val newTokenResponse = try {
+          client.post {
+            url("${cleanServerUrl(user.serverUrl)}/auth/refresh")
+            header(HttpHeaders.RefreshToken, tokens.refreshToken)
+            markAsRefreshTokenRequest()
+            // A refresh only runs because the server just answered 401, and that answer hasn't reached
+            // the reachability gate yet (it wraps this plugin), so a stale belief would skip this.
+            probeServer()
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          bark("KtorClient", LogPriority.WARN, throwable = e) {
+            "Refresh token request failed with network error"
+          }
+          return@refreshTokens null
         }
 
         if (newTokenResponse.status.isSuccess()) {
-          try {
-            val newToken = newTokenResponse.body<RefreshResponse>().asAbsToken()
-            if (newToken != null) {
-              accountManager.updateToken(user.id, newToken)
-              // The pair is stored for the user it was issued to. If the session moved to another
-              // account meanwhile, don't hand it to the provider to cache for that account.
-              return@refreshTokens newToken.asBearerTokens().takeIf { userSessionManager.current.userId == user.id }
-            }
+          val newToken = try {
+            newTokenResponse.body<RefreshResponse>().asAbsToken()
           } catch (e: Exception) {
             bark("KtorClient", LogPriority.WARN, throwable = e) {
               "Something went wrong trying to parse refresh token response"
             }
+            return@refreshTokens null
           }
+          if (newToken != null) {
+            accountManager.updateToken(user.id, newToken)
+            // The pair is stored for the user it was issued to. If the session moved to another
+            // account meanwhile, don't hand it to the provider to cache for that account.
+            return@refreshTokens newToken.asBearerTokens().takeIf { userSessionManager.current.userId == user.id }
+          }
+          bark("KtorClient", LogPriority.WARN) { "Refresh token response contained no valid tokens" }
+          return@refreshTokens null
+        } else if (
+          newTokenResponse.status == HttpStatusCode.Unauthorized ||
+          newTokenResponse.status == HttpStatusCode.Forbidden
+        ) {
+          refreshDefinitivelyRejected = true
+          bark("KtorClient", LogPriority.WARN) { "[${newTokenResponse.status}] Refresh token rejected" }
         } else {
-          bark("KtorClient", LogPriority.WARN) { "[${newTokenResponse.status}] Refresh token request failed" }
+          bark("KtorClient", LogPriority.WARN) {
+            "[${newTokenResponse.status}] Refresh token request failed with transient status"
+          }
+          return@refreshTokens null
         }
       }
 
       // 2. Terminal fallback: Silent Background Auto-Healing using hardware-stored credentials
       val creds = accountManager.getCredentials(user.id)
       if (creds != null) {
+        if (!isAutoHealTransportAllowed(user.serverUrl)) {
+          bark("KtorClient", LogPriority.WARN) {
+            "Skipping background password auto-heal over public cleartext HTTP for '${user.name}'"
+          }
+          if (tokens?.refreshToken == null || refreshDefinitivelyRejected) {
+            accountManager.invalidateAccount(user)
+          }
+          return@refreshTokens null
+        }
         bark("KtorClient", LogPriority.INFO) {
           "Refresh token expired or failed; attempting silent background auto-healing for '${user.name}'…"
         }
         try {
-          val extraHeaders = accountManager.getExtraHeaders(user.id)
           val loginResponse = client.post {
             url("${cleanServerUrl(user.serverUrl)}/login")
             header(HttpHeaders.ReturnTokens, "true")
-            extraHeaders?.forEach { (k, v) -> header(k, v) }
             contentType(ContentType.Application.Json)
             setBody(LoginRequest(username = creds.username, password = creds.password))
             markAsRefreshTokenRequest()
@@ -453,6 +484,8 @@ internal fun userBearerAuthProvider(
               bark("KtorClient", LogPriority.INFO) { "Silent background auto-healing succeeded for '${user.name}'!" }
               return@refreshTokens healedToken.asBearerTokens().takeIf { userSessionManager.current.userId == user.id }
             }
+            bark("KtorClient", LogPriority.WARN) { "Auto-healing login response contained no valid tokens" }
+            return@refreshTokens null
           } else {
             bark("KtorClient", LogPriority.WARN) { "Auto-healing login returned ${loginResponse.status}" }
             if (
@@ -461,9 +494,11 @@ internal fun userBearerAuthProvider(
             ) {
               accountManager.removeCredentials(user.id)
               accountManager.invalidateAccount(user)
-              return@refreshTokens null
             }
+            return@refreshTokens null
           }
+        } catch (e: CancellationException) {
+          throw e
         } catch (e: Exception) {
           bark("KtorClient", LogPriority.ERROR, throwable = e) { "Error during silent background auto-healing" }
           // Do not invalidate account on transient IO/timeout errors
@@ -471,9 +506,11 @@ internal fun userBearerAuthProvider(
         }
       }
 
-      // 3. Only invalidate when refresh/re-auth definitively rejected (or no credentials exist and server rejected)
-      bark("KtorClient", LogPriority.ERROR) { "Token refresh failed; requiring re-authentication." }
-      accountManager.invalidateAccount(user)
+      // 3. Only invalidate when refresh/re-auth definitively rejected (or no refresh token exists)
+      if (tokens?.refreshToken == null || refreshDefinitivelyRejected) {
+        bark("KtorClient", LogPriority.ERROR) { "Token refresh failed; requiring re-authentication." }
+        accountManager.invalidateAccount(user)
+      }
       null
     },
     realm = null,
@@ -483,6 +520,23 @@ internal fun userBearerAuthProvider(
     nonCancellableRefresh = true,
   )
   return provider
+}
+
+/**
+ * Silent background password auto-healing is allowed over HTTPS, private/LAN/VPN/Tailscale routes,
+ * or loopback. It is blocked for public cleartext `http://` servers to avoid transmitting raw
+ * passwords unencrypted on untrusted networks.
+ */
+internal fun isAutoHealTransportAllowed(serverUrl: String): Boolean {
+  val parsed = try {
+    Url(cleanServerUrl(serverUrl))
+  } catch (_: URLParserException) {
+    return false
+  }
+  if (parsed.protocol.name.equals("https", ignoreCase = true)) return true
+  val host = parsed.host.trim('[', ']').lowercase()
+  if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
+  return ServerLocality.ofHost(host) != ServerLocality.Public
 }
 
 /** Which user the bearer provider's cached token was loaded for. */

@@ -34,20 +34,21 @@ class FileOfflineCovers(
   private val mutex = Mutex()
   private var covers: MutableMap<LibraryItemId, OfflineCover>? = null
 
-  override suspend fun get(itemId: LibraryItemId): OfflineCover? = withCovers { it[itemId] }
+  override suspend fun get(itemId: LibraryItemId): OfflineCover? = withCovers { it[itemId.asSafeFileName()] }
 
   /** The items with a kept cover. */
   suspend fun itemIds(): Set<LibraryItemId> = withCovers { it.keys.toSet() }
 
   /** Keep [bytes] as [itemId]'s cover, replacing the one kept before. */
   suspend fun save(itemId: LibraryItemId, timestamp: Long?, bytes: ByteArray) = withCovers { covers ->
-    val file = Path(storage.directory(), fileName(itemId, timestamp))
+    val safeId = itemId.asSafeFileName()
+    val file = Path(storage.directory(), fileName(safeId, timestamp))
     val partFile = Path("$file$PART_SUFFIX")
     SystemFileSystem.createDirectories(file.parent!!)
     SystemFileSystem.sink(partFile).buffered().use { it.write(bytes) }
     SystemFileSystem.atomicMove(partFile, file)
 
-    val previous = covers.put(itemId, OfflineCover(file.toString(), timestamp))
+    val previous = covers.put(safeId, OfflineCover(file.toString(), timestamp))
     if (previous != null && previous.path != file.toString()) {
       SystemFileSystem.delete(Path(previous.path), mustExist = false)
     }
@@ -55,7 +56,7 @@ class FileOfflineCovers(
 
   /** Remove [itemId]'s cover. */
   suspend fun delete(itemId: LibraryItemId) = withCovers { covers ->
-    covers.remove(itemId)?.let { SystemFileSystem.delete(Path(it.path), mustExist = false) }
+    covers.remove(itemId.asSafeFileName())?.let { SystemFileSystem.delete(Path(it.path), mustExist = false) }
   }
 
   private suspend fun <T> withCovers(block: (MutableMap<LibraryItemId, OfflineCover>) -> T): T =
@@ -92,6 +93,8 @@ class FileOfflineCovers(
   }
 }
 
-private fun fileName(itemId: LibraryItemId, timestamp: Long?) = "$itemId.${timestamp ?: 0}"
+private fun fileName(itemId: LibraryItemId, timestamp: Long?) = "${itemId.asSafeFileName()}.${timestamp ?: 0}"
+
+private fun String.asSafeFileName(): String = replace(Regex("[^A-Za-z0-9_-]"), "_").ifEmpty { "_" }
 
 private const val PART_SUFFIX = ".part"

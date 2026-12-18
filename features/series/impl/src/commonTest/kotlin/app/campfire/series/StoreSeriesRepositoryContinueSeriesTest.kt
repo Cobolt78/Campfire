@@ -5,6 +5,7 @@ package app.campfire.series
 
 import app.campfire.CampfireDatabase
 import app.campfire.account.test.FakeUrlHydrator
+import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.coroutines.DispatcherProvider
 import app.campfire.core.model.MediaType
 import app.campfire.core.model.SeriesSequence
@@ -34,7 +35,9 @@ import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isTrue
 import kotlin.test.Test
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 
@@ -127,6 +130,7 @@ class StoreSeriesRepositoryContinueSeriesTest {
         urlHydrator = urlHydrator,
         dispatcherProvider = dispatchers,
       ),
+      coroutineScopeHolder = CoroutineScopeHolder { CoroutineScope(SupervisorJob() + dispatchers.databaseRead) },
     )
   }
 

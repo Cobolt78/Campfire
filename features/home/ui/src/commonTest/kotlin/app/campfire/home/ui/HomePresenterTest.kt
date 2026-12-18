@@ -785,6 +785,16 @@ class HomePresenterTest {
       cancelAndIgnoreRemainingEvents()
     }
   }
+
+  @Test
+  fun canonicalShelfKey_handlesKnownIdsCustomUnderscoreIdsAndSimpleIds() {
+    assertThat(canonicalShelfKey("continue-listening_u1_l1")).isEqualTo("continue-listening")
+    assertThat(canonicalShelfKey("continue-listening_user_with_underscores_lib_1")).isEqualTo("continue-listening")
+    assertThat(canonicalShelfKey("downloads")).isEqualTo("downloads")
+    assertThat(canonicalShelfKey("custom_shelf_name_u1_l1")).isEqualTo("custom_shelf_name")
+    assertThat(canonicalShelfKey("simple_suffix")).isEqualTo("simple")
+    assertThat(canonicalShelfKey("plain")).isEqualTo("plain")
+  }
 }
 
 private fun shelf(
