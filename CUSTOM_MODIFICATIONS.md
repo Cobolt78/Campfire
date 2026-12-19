@@ -3700,7 +3700,7 @@ Fixes a regression introduced in `v1.3.1-rc1` (`63dd0b846`) where Bluetooth head
 
 ---
 
-## 119. Security Hardening, Bug Fixes, and Performance Polish (Unreleased on v1.3.2 base)
+## 119. Security Hardening, Bug Fixes, and Performance Polish (v1.3.3)
 
 ### Summary
 Applies the 6-phase audit remediation plan with zero added end-user login friction (silent credential migration, LAN/Tailscale/loopback auto-heal preserved, Android Auto/SystemUI cover art preserved, smartwatches/Notification Access media controllers preserved). Note: `CoroutineSleepTimerManager` keeps upstream `1.3.0` post-expiry fade timing to match all 7 existing `CoroutineSleepTimerManagerTest` expectations and `cancelFadeIfPlaybackResumes`.
@@ -3762,7 +3762,7 @@ Applies the 6-phase audit remediation plan with zero added end-user login fricti
 
 ---
 
-## 120. Downloads Screen & Home Shelf Scroll Position Retention Fix (Unreleased on v1.3.2 base)
+## 120. Downloads Screen & Home Shelf Scroll Position Retention Fix (v1.3.3)
 
 ### Summary
 Fixes scroll position resetting back to the start when tapping a downloaded book and swiping back, on both the dedicated **Downloads screen** and the **Home screen Downloads shelf** (and other Home horizontal shelves):
@@ -3786,7 +3786,7 @@ Fixes scroll position resetting back to the start when tapping a downloaded book
 
 ---
 
-## 121. Baseline 3-Layer Streaming Resilience (5-Min Capped Buffer, 85s Backoff Retries, Auto-Resume) (Unreleased on v1.3.2 base)
+## 121. Baseline 3-Layer Streaming Resilience (5-Min Capped Buffer, 85s Backoff Retries, Auto-Resume) (v1.3.3)
 
 ### Summary
 Eliminates immediate streaming cutoffs on short network dropouts on Android (`ExoPlayer`) with a 3-layer approach:

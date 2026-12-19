@@ -11,16 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Replaced N+1 `libraryItemDao.hydrateItem` calls with joined `asDomainModel(urlHydrator)` mapping in local search cache and home book shelves
-- [Android] Moved `PackageReplacedReceiver` onto the app-wide notification ledger (`CHANNEL_ID = "app.campfire.notifications.updates"`, `NOTIFICATION_ID = 104`), used Campfire's `ic_notification` small icon, and set `android:exported="false"`
-- Extracted hardcoded English UI strings for update sheet, update notifications, bookmark toast, and synthesized home shelf titles into resource files
-
 ### Deprecated
 
 ### Removed
 
 ### Fixed
 
+## [1.3.3] - 2026-12-20
+
+### Added
+
+- [Android] Added 3-layer streaming resilience: 5-minute ahead buffer (capped at 24 MB RAM) with 60s real back-buffer and 3s rebuffer recovery, 85-second exponential-backoff retries for transient network dropouts, and automatic reconnect & resume via NetworkMonitor (respecting Work Offline, manual pauses, Bluetooth disconnects, a 15-minute expiry window, and a 3-attempt cap)
+
+### Changed
+
+- Replaced N+1 `libraryItemDao.hydrateItem` calls with joined `asDomainModel(urlHydrator)` mapping in local search cache and home book shelves
+- [Android] Moved `PackageReplacedReceiver` onto the app-wide notification ledger (`CHANNEL_ID = "app.campfire.notifications.updates"`, `NOTIFICATION_ID = 104`), used Campfire's `ic_notification` small icon, and set `android:exported="false"`
+- Extracted hardcoded English UI strings for update sheet, update notifications, bookmark toast, and synthesized home shelf titles into resource files
+
+### Fixed
+
+- Fixed scroll position resetting back to the start when tapping a downloaded book and swiping back on both the Downloads screen and Home screen shelves
 - Hardened `UserBearerAuthProvider` so transient 5xx/429/network errors during token refresh or auto-heal never wipe stored sessions, and skipped password auto-heal over public cleartext `http://` while keeping `https://`, LAN, VPN/Tailscale, and loopback working
 - [Android] Hardened `CoverContentProvider` URI/ID validation, local DB existence checks, and image magic-byte checks while preserving Android Auto & SystemUI artwork access
 - [Android] Restricted `MediaSessionCallback.onConnect()` to trusted/system/Auto/notification controllers (preserving smartwatches and Notification Access listeners), switched `AudioPlayerService` to dynamic `userComponentProvider`, and fixed an `onTaskRemoved` NPE

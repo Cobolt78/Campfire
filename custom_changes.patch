@@ -11,24 +11,29 @@ index 1e69a3a0b..52e51f41c 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 84398c9e4..241e3b561 100644
+index 84398c9e4..df0fbce20 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -11,13 +11,832 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
- 
- ### Changed
- 
-+- Replaced N+1 `libraryItemDao.hydrateItem` calls with joined `asDomainModel(urlHydrator)` mapping in local search cache and home book shelves
-+- [Android] Moved `PackageReplacedReceiver` onto the app-wide notification ledger (`CHANNEL_ID = "app.campfire.notifications.updates"`, `NOTIFICATION_ID = 104`), used Campfire's `ic_notification` small icon, and set `android:exported="false"`
-+- Extracted hardcoded English UI strings for update sheet, update notifications, bookmark toast, and synthesized home shelf titles into resource files
-+
- ### Deprecated
- 
- ### Removed
+@@ -17,7 +17,837 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ### Fixed
  
 -### Other Notes & Contributions
++## [1.3.3] - 2026-12-20
++
++### Added
++
++- [Android] Added 3-layer streaming resilience: 5-minute ahead buffer (capped at 24 MB RAM) with 60s real back-buffer and 3s rebuffer recovery, 85-second exponential-backoff retries for transient network dropouts, and automatic reconnect & resume via NetworkMonitor (respecting Work Offline, manual pauses, Bluetooth disconnects, a 15-minute expiry window, and a 3-attempt cap)
++
++### Changed
++
++- Replaced N+1 `libraryItemDao.hydrateItem` calls with joined `asDomainModel(urlHydrator)` mapping in local search cache and home book shelves
++- [Android] Moved `PackageReplacedReceiver` onto the app-wide notification ledger (`CHANNEL_ID = "app.campfire.notifications.updates"`, `NOTIFICATION_ID = 104`), used Campfire's `ic_notification` small icon, and set `android:exported="false"`
++- Extracted hardcoded English UI strings for update sheet, update notifications, bookmark toast, and synthesized home shelf titles into resource files
++
++### Fixed
++
++- Fixed scroll position resetting back to the start when tapping a downloaded book and swiping back on both the Downloads screen and Home screen shelves
 +- Hardened `UserBearerAuthProvider` so transient 5xx/429/network errors during token refresh or auto-heal never wipe stored sessions, and skipped password auto-heal over public cleartext `http://` while keeping `https://`, LAN, VPN/Tailscale, and loopback working
 +- [Android] Hardened `CoverContentProvider` URI/ID validation, local DB existence checks, and image magic-byte checks while preserving Android Auto & SystemUI artwork access
 +- [Android] Restricted `MediaSessionCallback.onConnect()` to trusted/system/Auto/notification controllers (preserving smartwatches and Notification Access listeners), switched `AudioPlayerService` to dynamic `userComponentProvider`, and fixed an `onTaskRemoved` NPE
@@ -863,7 +868,7 @@ index bdabdd341..4934cd750 100644
  ## Pre-commit Hook
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 000000000..9864c201c
+index 000000000..78af035f7
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
 @@ -0,0 +1,3820 @@
@@ -4569,7 +4574,7 @@ index 000000000..9864c201c
 +
 +---
 +
-+## 119. Security Hardening, Bug Fixes, and Performance Polish (Unreleased on v1.3.2 base)
++## 119. Security Hardening, Bug Fixes, and Performance Polish (v1.3.3)
 +
 +### Summary
 +Applies the 6-phase audit remediation plan with zero added end-user login friction (silent credential migration, LAN/Tailscale/loopback auto-heal preserved, Android Auto/SystemUI cover art preserved, smartwatches/Notification Access media controllers preserved). Note: `CoroutineSleepTimerManager` keeps upstream `1.3.0` post-expiry fade timing to match all 7 existing `CoroutineSleepTimerManagerTest` expectations and `cancelFadeIfPlaybackResumes`.
@@ -4631,7 +4636,7 @@ index 000000000..9864c201c
 +
 +---
 +
-+## 120. Downloads Screen & Home Shelf Scroll Position Retention Fix (Unreleased on v1.3.2 base)
++## 120. Downloads Screen & Home Shelf Scroll Position Retention Fix (v1.3.3)
 +
 +### Summary
 +Fixes scroll position resetting back to the start when tapping a downloaded book and swiping back, on both the dedicated **Downloads screen** and the **Home screen Downloads shelf** (and other Home horizontal shelves):
@@ -4655,7 +4660,7 @@ index 000000000..9864c201c
 +
 +---
 +
-+## 121. Baseline 3-Layer Streaming Resilience (5-Min Capped Buffer, 85s Backoff Retries, Auto-Resume) (Unreleased on v1.3.2 base)
++## 121. Baseline 3-Layer Streaming Resilience (5-Min Capped Buffer, 85s Backoff Retries, Auto-Resume) (v1.3.3)
 +
 +### Summary
 +Eliminates immediate streaming cutoffs on short network dropouts on Android (`ExoPlayer`) with a 3-layer approach:
@@ -35331,7 +35336,7 @@ index 143783214..c4b739a72 100644
    fun observeCurrentUser_isEmptyWhileTheAccountNeedsToSignInAgain() = testDb { db ->
      val signedIn = networkUser(download = true)
 diff --git a/gradle.properties b/gradle.properties
-index a538141cb..4a2f5b2d6 100644
+index a538141cb..2f2ec0fdb 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -35339,13 +35344,13 @@ index a538141cb..4a2f5b2d6 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.3.0
-+campfire.version=1.3.2
++campfire.version=1.3.3
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1030099
-+campfire.versionCode=1030299
++campfire.versionCode=1030399
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in
