@@ -177,7 +177,7 @@ class HomePresenter(
           val shelfFlows = shelves.map { shelf ->
             homeRepository.observeShelf(shelf.id, shelf.type)
               .map { LoadState.Loaded(it) as LoadState<List<ShelfEntity>> }
-              .onStart { emit(LoadState.Loading as LoadState<List<ShelfEntity>>) }
+              .onStart { emit(retainedShelfEntities[shelf.id] ?: (LoadState.Loading as LoadState<List<ShelfEntity>>)) }
               .catch { emit(LoadState.Error as LoadState<List<ShelfEntity>>) }
               .map { entityLoadState ->
                 shelf.id to entityLoadState

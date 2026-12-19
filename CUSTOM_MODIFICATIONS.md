@@ -3759,3 +3759,27 @@ Applies the 6-phase audit remediation plan with zero added end-user login fricti
 * `infra/covers/impl/src/commonMain/kotlin/app/campfire/covers/impl/FileOfflineCovers.kt`, `infra/covers/impl/src/commonTest/kotlin/app/campfire/covers/impl/FileOfflineCoversTest.kt`
 * `infra/securesettings/build.gradle.kts`, `infra/securesettings/src/jvmMain/kotlin/app/campfire/securesettings/DesktopSecureSettings.kt` (new), `infra/securesettings/src/jvmTest/kotlin/app/campfire/securesettings/DesktopSecureSettingsTest.kt` (new)
 * `infra/updates/impl/src/commonMain/composeResources/values/updates_strings.xml`, `infra/updates/impl/src/commonMain/kotlin/app/campfire/updates/CampfireAppUpdateSheet.kt`
+
+---
+
+## 120. Downloads Screen & Home Shelf Scroll Position Retention Fix (Unreleased on v1.3.2 base)
+
+### Summary
+Fixes scroll position resetting back to the start when tapping a downloaded book and swiping back, on both the dedicated **Downloads screen** and the **Home screen Downloads shelf** (and other Home horizontal shelves):
+
+1. **Downloads Screen Partial-Emission & Retention Fix (`DownloadEntries.kt`, `DownloadsPresenter.kt`, `DownloadsUi.kt`)**:
+   * Added optional `initialItems` and `onItemsUpdated` parameters to `Flow<List<Download>>.asDownloadEntries(...)` so re-collecting on back-navigation starts with all previously resolved items instead of emitting a partial 1-item list that caused `LazyVerticalGrid` to clamp the restored scroll index back to `0`.
+   * Retained resolved item map (`retainedItems`), loaded entries (`retainedEntries`), progress list (`retainedProgress`), and active kind filter (`filter`) in `DownloadsPresenter` via `rememberRetained` so the first frame back from `LibraryItemScreen` immediately renders the full list with the previous filter while background lookups still refresh metadata in place.
+   * Hoisted `gridState = rememberLazyGridState()` in `DownloadsUi` above `when (state.downloads)` and passed it into `DownloadList(...)` (with a default parameter preserved for render tests).
+2. **Home Screen Horizontal Shelf Scroll Retention (`ShelfListItem.kt`, `HomePresenter.kt`)**:
+   * Replaced the unconditional `LaunchedEffect(entityIds)` scroll-to-0 in `ShelfListItem.kt` with a `rememberSaveable(shelf.id)`-tracked `lastEntityIdsKey` comparison so horizontal shelves (including `"downloads"`) only reset to index `0` when their entity list actually changes after initial display, rather than on every swipe-back or vertical scroll re-entry.
+   * Updated `HomePresenter.kt` so server shelf flows seed `.onStart` with `retainedShelfEntities[shelf.id]` (falling back to `LoadState.Loading` only on first load), preventing shelves above the Downloads shelf from briefly collapsing to a spinner on back-navigation.
+3. **Regression Tests (`DownloadEntriesTest.kt`, `DownloadsPresenterTest.kt`)**:
+   * Added `initialItems_emitImmediately_withoutPartialShrinking_andReportUpdates` in `DownloadEntriesTest`.
+   * Added `returning to downloads keeps loaded entries and filter immediately` in `DownloadsPresenterTest`.
+
+### Modified Files:
+* `CUSTOM_MODIFICATIONS.md`
+* `features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/{DownloadEntries.kt,DownloadsPresenter.kt,DownloadsUi.kt}`
+* `features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/{DownloadEntriesTest.kt,DownloadsPresenterTest.kt}`
+* `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/{HomePresenter.kt,composables/ShelfListItem.kt}`

@@ -7,11 +7,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import app.campfire.core.model.Author
 import app.campfire.core.model.LibraryItem
 import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisodeId
+import app.campfire.core.model.Series
 import app.campfire.core.model.ShelfEntity
 import app.campfire.core.offline.OfflineStatus
 import app.campfire.home.api.model.ShelfIds
@@ -53,15 +59,24 @@ fun ShelfListItem(
     shelf.id.startsWith(ShelfIds.ListenAgain)
 
   if (shouldResetOnUpdate) {
-    val entityIds = shelf.entities.dataOrNull?.map { entity ->
+    val entityIdsKey = shelf.entities.dataOrNull?.joinToString("\u0000") { entity ->
       when (entity) {
         is LibraryItem -> entity.id
-        else -> entity.toString()
+        is Author -> entity.id
+        is Series -> entity.id
+        is ShelfEntity.EpisodeShelfEntry -> "${entity.libraryItem.id}_${entity.recentEpisode.id}"
+        is ShelfEntity.UpcomingBookShelfEntry -> entity.id
       }
     }
-    LaunchedEffect(entityIds) {
-      if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-        listState.scrollToItem(0)
+    var lastEntityIdsKey by rememberSaveable(shelf.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(entityIdsKey) {
+      if (entityIdsKey == null) return@LaunchedEffect
+      val previous = lastEntityIdsKey
+      lastEntityIdsKey = entityIdsKey
+      if (previous != null && previous != entityIdsKey) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+          listState.scrollToItem(0)
+        }
       }
     }
   }

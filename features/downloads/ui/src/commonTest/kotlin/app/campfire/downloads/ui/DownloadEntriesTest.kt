@@ -201,6 +201,30 @@ class DownloadEntriesTest {
     assertThat(entries.map { it.download.content.itemId }).containsExactly(ebookOnly.id, "deleted")
     assertThat(entries.last()).isEqualTo(DownloadEntry.Unavailable(deleted, sizeInBytes = 0L))
   }
+
+  @Test
+  fun initialItems_emitImmediately_withoutPartialShrinking_andReportUpdates() = runTest {
+    val downloads = MutableStateFlow(listOf(audiobookDownloaded, ebookAt(0)))
+    val emissions = mutableListOf<List<DownloadEntry>>()
+    val updatedMaps = mutableListOf<Map<LibraryItemId, LibraryItem?>>()
+
+    val collecting = launch {
+      downloads.asDownloadEntries(
+        libraryItem = ::item,
+        initialItems = mapOf(book.id to book, ebookOnly.id to ebookOnly),
+        onItemsUpdated = { updatedMaps += it },
+      ).collect { emissions += it }
+    }
+
+    testScheduler.runCurrent()
+    assertThat(emissions.first().map { it.download.content.itemId }).containsExactly(book.id, ebookOnly.id)
+
+    delay(LOOKUP_MS + 1)
+    collecting.cancel()
+
+    assertThat(emissions.all { it.size == 2 }).isEqualTo(true)
+    assertThat(updatedMaps.last().keys).containsOnly(book.id, ebookOnly.id)
+  }
 }
 
 private const val LOOKUP_MS = 300L

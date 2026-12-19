@@ -22,6 +22,9 @@ import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.di.UserScope
 import app.campfire.core.di.qualifier.ForScope
+import app.campfire.core.model.LibraryItem
+import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.MediaProgress
 import app.campfire.core.settings.DownloadsSort
 import app.campfire.core.settings.sortDownloadedItems
 import app.campfire.libraries.api.LibraryItemRepository
@@ -31,11 +34,14 @@ import app.campfire.reader.api.screen.ReaderScreen
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressRepository
 import com.slack.circuit.codegen.annotations.CircuitInject
+import com.slack.circuit.retained.rememberRetained
 import com.slack.circuit.runtime.Navigator
 import com.slack.circuit.runtime.presenter.Presenter
 import dev.zacsweers.metro.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
 @CircuitInject(DownloadsScreen::class, UserScope::class)
@@ -54,18 +60,32 @@ class DownloadsPresenter(
 
   @Composable
   override fun present(): DownloadsUiState {
+    val retainedItems = rememberRetained { MutableStateFlow<Map<LibraryItemId, LibraryItem?>>(emptyMap()) }
+    var retainedEntries by rememberRetained {
+      mutableStateOf<LoadState<out List<DownloadEntry>>>(LoadState.Loading)
+    }
+    var retainedProgress by rememberRetained {
+      mutableStateOf<List<MediaProgress>>(emptyList())
+    }
+
     val entries by remember {
       downloads.observeAllWithProgress()
-        .asDownloadEntries(libraryItemRepository::getLibraryItem)
+        .asDownloadEntries(
+          libraryItem = libraryItemRepository::getLibraryItem,
+          initialItems = retainedItems.value,
+          onItemsUpdated = { retainedItems.value = it },
+        )
         .map<List<DownloadEntry>, LoadState<out List<DownloadEntry>>> { LoadState.Loaded(it) }
+        .onEach { retainedEntries = it }
         .catch { emit(LoadState.Error) }
-    }.collectAsState(LoadState.Loading)
+    }.collectAsState(retainedEntries)
 
     // Looked up apart from the items, which don't carry their progress
     val allProgress by remember {
       mediaProgressRepository.observeAllProgress()
+        .onEach { retainedProgress = it }
         .catch { emit(emptyList()) }
-    }.collectAsState(emptyList())
+    }.collectAsState(retainedProgress)
     val finishedItemIds = remember(allProgress) { allProgress.finishedItemIds() }
     val progressByItemId = remember(allProgress) { allProgress.associateBy { it.libraryItemId } }
 
@@ -104,7 +124,7 @@ class DownloadsPresenter(
       onDispose { latestPendingDelete?.let(::delete) }
     }
 
-    var filter by remember { mutableStateOf<DownloadKind?>(null) }
+    var filter by rememberRetained { mutableStateOf<DownloadKind?>(null) }
     val hidden = deleted + setOfNotNull(pendingDelete?.key)
     val content: LoadState<out DownloadsContent> = remember(
       entries,

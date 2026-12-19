@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -150,6 +151,7 @@ fun DownloadsUi(
   }
 
   val scrollBehavior = adaptiveEnterAlwaysScrollBehavior()
+  val gridState = rememberLazyGridState()
   Scaffold(
     topBar = {
       CampfireTopAppBar(
@@ -229,6 +231,7 @@ fun DownloadsUi(
           },
           onReorderAudiobookStopped = { state.eventSink(DownloadsUiEvent.ReorderAudiobookStopped) },
           contentPadding = paddingValues,
+          gridState = gridState,
         )
       }
     }
@@ -389,6 +392,7 @@ internal fun DownloadList(
   onToggleAudiobookSortDirection: () -> Unit = {},
   onReorderAudiobook: (fromKey: String, toKey: String) -> Unit = { _, _ -> },
   onReorderAudiobookStopped: () -> Unit = {},
+  gridState: LazyGridState = rememberLazyGridState(),
 ) {
   val sections = content.sections
   val layoutDirection = LocalLayoutDirection.current
@@ -413,7 +417,6 @@ internal fun DownloadList(
       override val longPressTimeoutMillis: Long = 500L
     }
   }
-  val gridState = rememberLazyGridState()
   val gridScroller = rememberScroller(
     scrollableState = gridState,
     pixelPerSecond = maxAutoScrollPxPerSecond,

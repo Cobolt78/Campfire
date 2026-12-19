@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
 /**
@@ -30,15 +30,18 @@ import kotlinx.coroutines.launch
  */
 internal fun Flow<List<Download>>.asDownloadEntries(
   libraryItem: suspend (LibraryItemId) -> LibraryItem,
+  initialItems: Map<LibraryItemId, LibraryItem?> = emptyMap(),
+  onItemsUpdated: (Map<LibraryItemId, LibraryItem?>) -> Unit = {},
 ): Flow<List<DownloadEntry>> = channelFlow {
   // Null for an item that couldn't be found
-  val items = MutableStateFlow<Map<LibraryItemId, LibraryItem?>>(emptyMap())
+  val items = MutableStateFlow(initialItems)
   val lookedUp = mutableSetOf<LibraryItemId>()
   val downloads = onEach { downloads ->
     downloads.map { it.content.itemId }.filter(lookedUp::add).forEach { itemId ->
       launch {
         val item = findItem(itemId, libraryItem)
-        items.update { it + (itemId to item) }
+        val updated = items.updateAndGet { it + (itemId to item) }
+        onItemsUpdated(updated)
       }
     }
   }

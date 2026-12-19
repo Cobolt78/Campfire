@@ -3,6 +3,10 @@
 
 package app.campfire.downloads.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withCompositionLocal
 import app.campfire.analytics.test.FakeAnalytics
 import app.campfire.audioplayer.test.FakePlaybackController
 import app.campfire.audioplayer.test.PlaybackControllerSession
@@ -23,7 +27,10 @@ import app.campfire.offline.test.FakeDownloads.Invocation
 import app.campfire.reader.api.screen.ReaderScreen
 import app.campfire.settings.test.TestLibraryViewSettings
 import app.campfire.user.test.FakeMediaProgressRepository
+import app.cash.molecule.RecompositionMode
+import app.cash.molecule.moleculeFlow
 import app.cash.turbine.ReceiveTurbine
+import app.cash.turbine.test
 import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEmpty
@@ -31,6 +38,8 @@ import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNull
 import assertk.assertions.prop
+import com.slack.circuit.retained.LocalRetainedStateRegistry
+import com.slack.circuit.retained.RetainedStateRegistry
 import com.slack.circuit.test.FakeNavigator
 import com.slack.circuit.test.test
 import kotlin.test.Test
@@ -400,6 +409,45 @@ class DownloadsPresenterTest {
         toggledState = awaitItem()
       }
       assertThat(toggledState.audiobookSortAscending).isEqualTo(!DownloadsSort.Custom.defaultAscending)
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun `returning to downloads keeps loaded entries and filter immediately`() = runTest {
+    libraryItemRepository.libraryItem = book
+    val ebookDownload = Download(DownloadContent.Ebook(book.id), Download.State.Downloaded)
+    downloads.downloads.value = listOf(bookDownload, ebookDownload)
+
+    val registry = RetainedStateRegistry()
+    var showing by mutableStateOf(true)
+
+    moleculeFlow(RecompositionMode.Immediate) {
+      withCompositionLocal(LocalRetainedStateRegistry provides registry) {
+        if (showing) presenter.present() else null
+      }
+    }.test {
+      var before = awaitItem()
+      while (before == null || before.downloads !is LoadState.Loaded) {
+        before = awaitItem()
+      }
+
+      before.eventSink(DownloadsUiEvent.FilterChange(DownloadKind.Ebook))
+      var filtered = awaitItem()
+      while (filtered == null || (filtered.downloads as? LoadState.Loaded)?.data?.filter != DownloadKind.Ebook) {
+        filtered = awaitItem()
+      }
+      val expectedDownloads = filtered.downloads
+
+      // Leaving for a book detail screen: retain state and remove presenter
+      registry.saveAll()
+      showing = false
+      assertThat(expectMostRecentItem()).isNull()
+
+      // Swiping back: the very first frame must keep the loaded list and filter
+      showing = true
+      val returned = awaitItem()!!
+      assertThat(returned.downloads).isEqualTo(expectedDownloads)
       cancelAndIgnoreRemainingEvents()
     }
   }
