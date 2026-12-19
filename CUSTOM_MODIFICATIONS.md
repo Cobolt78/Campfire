@@ -3783,3 +3783,38 @@ Fixes scroll position resetting back to the start when tapping a downloaded book
 * `features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/{DownloadEntries.kt,DownloadsPresenter.kt,DownloadsUi.kt}`
 * `features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/{DownloadEntriesTest.kt,DownloadsPresenterTest.kt}`
 * `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/{HomePresenter.kt,composables/ShelfListItem.kt}`
+
+---
+
+## 121. Baseline 3-Layer Streaming Resilience (5-Min Capped Buffer, 85s Backoff Retries, Auto-Resume) (Unreleased on v1.3.2 base)
+
+### Summary
+Eliminates immediate streaming cutoffs on short network dropouts on Android (`ExoPlayer`) with a 3-layer approach:
+
+1. **Layer 1 — Tuned Audio Buffer & Real Back-Buffer (`ExoPlayerAudioPlayer.kt`)**:
+   * Raised `DefaultLoadControl` ahead-buffer to `minBufferMs = 60_000` (1 min) / `maxBufferMs = 300_000` (5 min), capped at `STREAM_MAX_BUFFER_BYTES = 24 MB` (`setPrioritizeTimeOverSizeThresholds(false)`).
+   * Lowered `bufferForPlaybackAfterRebufferMs` from `10_000` to `3_000` ms (was previously mislabeled as `backBuffer`).
+   * Added a real 60-second back-buffer (`setBackBuffer(60_000, false)`) for instant offline rewinds.
+2. **Layer 2 — Patient Exponential-Backoff Retries (`CampfireLoadErrorHandlingPolicy.kt`, `ExoPlayerAppComponent.kt`)**:
+   * Overrode `getMinimumLoadableRetryCount(...)` to `NETWORK_MAX_RETRIES = 11` so Media3's `Loader` honors all retry attempts instead of aborting after 3.
+   * Added exponential backoff for transient network I/O errors (`HttpDataSourceException`, `SocketException`, `SocketTimeoutException`, `UnknownHostException`, `ConnectException`): `1s, 2s, 4s, 8s, 10s × 7` (**85 seconds** total).
+   * Fast-fails immediately (`C.TIME_UNSET`) when working offline (`WorkOffline::isOffline`), on HTTP `401`/`403` and permanent `4xx` responses (while preserving existing HLS segment/playlist `404` retry rules), and on `CleartextNotPermittedException`, `ParserException`, `FileNotFoundException`, `UnexpectedLoaderException`, and out-of-range cache reads.
+   * Capped non-network fallback errors (e.g., HTTP `503`) at `FALLBACK_MAX_RETRIES = 3`.
+   * Added injectable `uriPathOf` lambda (defaulting to `{ it.dataSpec.uri.path }`) so JVM host tests can cover HLS and non-HLS `404` paths without Android stub `Uri` limitations.
+3. **Layer 3 — Automatic Reconnect & Resume (`NetworkAutoResumeController.kt`, `ExoPlayerAudioPlayer.kt`)**:
+   * Watches `NetworkMonitor.snapshot` after a local `PlaybackFailedException.Kind.Network` error while `playWhenReady` is true and not working offline.
+   * Resumes playback once after a `1s` settle delay when connectivity returns after a disconnect or switches to a different network handle (`snapshot.id != failedNetworkId`); never loops on the same dead connection.
+   * Respects `WorkOffline`, manual pauses, external `playWhenReady = false` changes (e.g. Bluetooth / audio becoming noisy), a 15-minute expiry timeout, and a cap of 3 consecutive auto-resume attempts until `Player.STATE_READY` resets the counter.
+   * Wired `NetworkMonitor` and `WorkOffline` into `ExoPlayerAudioPlayer.Factory` (with nullable defaults on `ExoPlayerAudioPlayer` constructor for compatibility).
+4. **Unit Tests (`CampfireLoadErrorHandlingPolicyTest.kt`, `NetworkAutoResumeControllerTest.kt`)**:
+   * Added 8 tests covering retry counts, 85s backoff schedule, socket/DNS errors, Work Offline, permanent 4xx, HLS segment/playlist 404 preservation, cleartext/parser/file-not-found fast-fail, and HTTP 503 capping.
+   * Added 8 tests covering disconnect/reconnect settle delay, direct network switch, same-network non-resume, `disarm()`, Work Offline gating, 3-attempt cap & recovery reset, 15-minute expiry, and unsupported `NetworkMonitor`.
+
+### Modified / Added Files:
+* `CUSTOM_MODIFICATIONS.md`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicy.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeController.kt` (new)
+* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicyTest.kt` (new)
+* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeControllerTest.kt` (new)

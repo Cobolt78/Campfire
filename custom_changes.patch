@@ -863,10 +863,10 @@ index bdabdd341..4934cd750 100644
  ## Pre-commit Hook
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 000000000..e75207f4d
+index 000000000..9864c201c
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3785 @@
+@@ -0,0 +1,3820 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -4652,6 +4652,41 @@ index 000000000..e75207f4d
 +* `features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/{DownloadEntries.kt,DownloadsPresenter.kt,DownloadsUi.kt}`
 +* `features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/{DownloadEntriesTest.kt,DownloadsPresenterTest.kt}`
 +* `features/home/ui/src/commonMain/kotlin/app/campfire/home/ui/{HomePresenter.kt,composables/ShelfListItem.kt}`
++
++---
++
++## 121. Baseline 3-Layer Streaming Resilience (5-Min Capped Buffer, 85s Backoff Retries, Auto-Resume) (Unreleased on v1.3.2 base)
++
++### Summary
++Eliminates immediate streaming cutoffs on short network dropouts on Android (`ExoPlayer`) with a 3-layer approach:
++
++1. **Layer 1 — Tuned Audio Buffer & Real Back-Buffer (`ExoPlayerAudioPlayer.kt`)**:
++   * Raised `DefaultLoadControl` ahead-buffer to `minBufferMs = 60_000` (1 min) / `maxBufferMs = 300_000` (5 min), capped at `STREAM_MAX_BUFFER_BYTES = 24 MB` (`setPrioritizeTimeOverSizeThresholds(false)`).
++   * Lowered `bufferForPlaybackAfterRebufferMs` from `10_000` to `3_000` ms (was previously mislabeled as `backBuffer`).
++   * Added a real 60-second back-buffer (`setBackBuffer(60_000, false)`) for instant offline rewinds.
++2. **Layer 2 — Patient Exponential-Backoff Retries (`CampfireLoadErrorHandlingPolicy.kt`, `ExoPlayerAppComponent.kt`)**:
++   * Overrode `getMinimumLoadableRetryCount(...)` to `NETWORK_MAX_RETRIES = 11` so Media3's `Loader` honors all retry attempts instead of aborting after 3.
++   * Added exponential backoff for transient network I/O errors (`HttpDataSourceException`, `SocketException`, `SocketTimeoutException`, `UnknownHostException`, `ConnectException`): `1s, 2s, 4s, 8s, 10s × 7` (**85 seconds** total).
++   * Fast-fails immediately (`C.TIME_UNSET`) when working offline (`WorkOffline::isOffline`), on HTTP `401`/`403` and permanent `4xx` responses (while preserving existing HLS segment/playlist `404` retry rules), and on `CleartextNotPermittedException`, `ParserException`, `FileNotFoundException`, `UnexpectedLoaderException`, and out-of-range cache reads.
++   * Capped non-network fallback errors (e.g., HTTP `503`) at `FALLBACK_MAX_RETRIES = 3`.
++   * Added injectable `uriPathOf` lambda (defaulting to `{ it.dataSpec.uri.path }`) so JVM host tests can cover HLS and non-HLS `404` paths without Android stub `Uri` limitations.
++3. **Layer 3 — Automatic Reconnect & Resume (`NetworkAutoResumeController.kt`, `ExoPlayerAudioPlayer.kt`)**:
++   * Watches `NetworkMonitor.snapshot` after a local `PlaybackFailedException.Kind.Network` error while `playWhenReady` is true and not working offline.
++   * Resumes playback once after a `1s` settle delay when connectivity returns after a disconnect or switches to a different network handle (`snapshot.id != failedNetworkId`); never loops on the same dead connection.
++   * Respects `WorkOffline`, manual pauses, external `playWhenReady = false` changes (e.g. Bluetooth / audio becoming noisy), a 15-minute expiry timeout, and a cap of 3 consecutive auto-resume attempts until `Player.STATE_READY` resets the counter.
++   * Wired `NetworkMonitor` and `WorkOffline` into `ExoPlayerAudioPlayer.Factory` (with nullable defaults on `ExoPlayerAudioPlayer` constructor for compatibility).
++4. **Unit Tests (`CampfireLoadErrorHandlingPolicyTest.kt`, `NetworkAutoResumeControllerTest.kt`)**:
++   * Added 8 tests covering retry counts, 85s backoff schedule, socket/DNS errors, Work Offline, permanent 4xx, HLS segment/playlist 404 preservation, cleartext/parser/file-not-found fast-fail, and HTTP 503 capping.
++   * Added 8 tests covering disconnect/reconnect settle delay, direct network switch, same-network non-resume, `disarm()`, Work Offline gating, 3-attempt cap & recovery reset, 15-minute expiry, and unsupported `NetworkMonitor`.
++
++### Modified / Added Files:
++* `CUSTOM_MODIFICATIONS.md`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicy.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeController.kt` (new)
++* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicyTest.kt` (new)
++* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeControllerTest.kt` (new)
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 000000000..387259bd6
@@ -35697,6 +35732,404 @@ index 000000000..7c49f2280
 +    assertThat(CoverContentProvider.hasValidImageMagic(byteArrayOf(0xFF.toByte()), 1)).isFalse()
 +  }
 +}
+diff --git a/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicyTest.kt b/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicyTest.kt
+new file mode 100644
+index 000000000..2fc646329
+--- /dev/null
++++ b/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicyTest.kt
+@@ -0,0 +1,129 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.audioplayer.impl.networking
++
++import androidx.media3.common.C
++import androidx.media3.common.ParserException
++import androidx.media3.common.PlaybackException
++import androidx.media3.datasource.DataSpec
++import androidx.media3.datasource.HttpDataSource.CleartextNotPermittedException
++import androidx.media3.datasource.HttpDataSource.HttpDataSourceException
++import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
++import androidx.media3.exoplayer.source.LoadEventInfo
++import androidx.media3.exoplayer.source.MediaLoadData
++import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
++import assertk.assertThat
++import assertk.assertions.containsExactly
++import assertk.assertions.isEqualTo
++import java.io.FileNotFoundException
++import java.io.IOException
++import java.net.SocketTimeoutException
++import java.net.UnknownHostException
++import kotlin.test.Test
++import sun.misc.Unsafe
++
++class CampfireLoadErrorHandlingPolicyTest {
++
++  private val dataSpec: DataSpec = run {
++    val field = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
++    (field.get(null) as Unsafe).allocateInstance(DataSpec::class.java) as DataSpec
++  }
++
++  @Suppress("DEPRECATION")
++  private fun errorInfo(exception: IOException, errorCount: Int): LoadErrorInfo = LoadErrorInfo(
++    LoadEventInfo(0L, dataSpec, 0L),
++    MediaLoadData(C.DATA_TYPE_MEDIA),
++    exception,
++    errorCount,
++  )
++
++  @Test
++  fun `minimum loadable retry count matches network max retries`() {
++    val policy = CampfireLoadErrorHandlingPolicy()
++    assertThat(policy.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA))
++      .isEqualTo(CampfireLoadErrorHandlingPolicy.NETWORK_MAX_RETRIES)
++    assertThat(CampfireLoadErrorHandlingPolicy.NETWORK_MAX_RETRIES).isEqualTo(11)
++  }
++
++  @Test
++  fun `transient HttpDataSourceException backs off exponentially for 85s then stops`() {
++    val policy = CampfireLoadErrorHandlingPolicy()
++    val error = HttpDataSourceException(
++      "Connection dropped",
++      dataSpec,
++      PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
++      HttpDataSourceException.TYPE_READ,
++    )
++
++    val delays = (1..11).map { attempt -> policy.getRetryDelayMsFor(errorInfo(error, attempt)) }
++    assertThat(delays).containsExactly(
++      1_000L, 2_000L, 4_000L, 8_000L,
++      10_000L, 10_000L, 10_000L, 10_000L, 10_000L, 10_000L, 10_000L,
++    )
++    assertThat(delays.sum()).isEqualTo(85_000L)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(error, 12))).isEqualTo(C.TIME_UNSET)
++  }
++
++  @Test
++  fun `SocketTimeoutException and UnknownHostException use transient network backoff`() {
++    val policy = CampfireLoadErrorHandlingPolicy()
++    assertThat(policy.getRetryDelayMsFor(errorInfo(SocketTimeoutException("timeout"), 1))).isEqualTo(1_000L)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(UnknownHostException("no dns"), 3))).isEqualTo(4_000L)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(SocketTimeoutException("timeout"), 11))).isEqualTo(10_000L)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(SocketTimeoutException("timeout"), 12))).isEqualTo(C.TIME_UNSET)
++  }
++
++  @Test
++  fun `work offline fails immediately without retrying`() {
++    val policy = CampfireLoadErrorHandlingPolicy(isWorkingOffline = { true })
++    val error = SocketTimeoutException("offline")
++    assertThat(policy.getRetryDelayMsFor(errorInfo(error, 1))).isEqualTo(C.TIME_UNSET)
++  }
++
++  @Test
++  fun `permanent HTTP 4xx errors fail immediately without retrying`() {
++    val policy = CampfireLoadErrorHandlingPolicy(uriPathOf = { null })
++    for (code in listOf(401, 403, 404)) {
++      val error = InvalidResponseCodeException(code, null, null, emptyMap(), dataSpec, ByteArray(0))
++      assertThat(policy.getRetryDelayMsFor(errorInfo(error, 1))).isEqualTo(C.TIME_UNSET)
++    }
++  }
++
++  @Test
++  fun `HLS 404 segment and playlist retries preserve existing policy`() {
++    val error = InvalidResponseCodeException(404, null, null, emptyMap(), dataSpec, ByteArray(0))
++
++    val segmentPolicy = CampfireLoadErrorHandlingPolicy(uriPathOf = { "/hls/session/seg_0.ts" })
++    val segmentDelays = (1..6).map { attempt -> segmentPolicy.getRetryDelayMsFor(errorInfo(error, attempt)) }
++    assertThat(segmentDelays).containsExactly(750L, 1_500L, 2_250L, 3_000L, 3_000L, 3_000L)
++    assertThat(segmentPolicy.getRetryDelayMsFor(errorInfo(error, 7))).isEqualTo(C.TIME_UNSET)
++
++    val playlistPolicy = CampfireLoadErrorHandlingPolicy(uriPathOf = { "/hls/session/output.m3u8" })
++    assertThat(playlistPolicy.getRetryDelayMsFor(errorInfo(error, 1))).isEqualTo(750L)
++    assertThat(playlistPolicy.getRetryDelayMsFor(errorInfo(error, 2))).isEqualTo(C.TIME_UNSET)
++  }
++
++  @Test
++  fun `cleartext, parser, and file-not-found errors fail immediately`() {
++    val policy = CampfireLoadErrorHandlingPolicy()
++    val cleartext = CleartextNotPermittedException(IOException("cleartext"), dataSpec)
++    val parser = ParserException.createForMalformedContainer("bad container", null)
++    val notFound = FileNotFoundException("missing")
++
++    assertThat(policy.getRetryDelayMsFor(errorInfo(cleartext, 1))).isEqualTo(C.TIME_UNSET)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(parser, 1))).isEqualTo(C.TIME_UNSET)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(notFound, 1))).isEqualTo(C.TIME_UNSET)
++  }
++
++  @Test
++  fun `HTTP 503 uses capped fallback retry count`() {
++    val policy = CampfireLoadErrorHandlingPolicy()
++    val error = InvalidResponseCodeException(503, null, null, emptyMap(), dataSpec, ByteArray(0))
++
++    assertThat(policy.getRetryDelayMsFor(errorInfo(error, 1))).isEqualTo(0L)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(error, 2))).isEqualTo(1_000L)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(error, 3))).isEqualTo(2_000L)
++    assertThat(policy.getRetryDelayMsFor(errorInfo(error, 4))).isEqualTo(C.TIME_UNSET)
++  }
++}
+diff --git a/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeControllerTest.kt b/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeControllerTest.kt
+new file mode 100644
+index 000000000..2391c5388
+--- /dev/null
++++ b/infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeControllerTest.kt
+@@ -0,0 +1,257 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.audioplayer.impl.networking
++
++import app.campfire.network.reachability.NetworkMonitor
++import app.campfire.network.reachability.NetworkSnapshot
++import app.campfire.network.reachability.NetworkTransport
++import assertk.assertThat
++import assertk.assertions.isEqualTo
++import assertk.assertions.isFalse
++import assertk.assertions.isTrue
++import kotlin.test.Test
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.test.advanceTimeBy
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++
++@OptIn(ExperimentalCoroutinesApi::class)
++class NetworkAutoResumeControllerTest {
++
++  private class FakeNetworkMonitor(
++    initial: NetworkSnapshot,
++    override val isSupported: Boolean = true,
++  ) : NetworkMonitor {
++    val mutableSnapshot = MutableStateFlow(initial)
++    override val snapshot: StateFlow<NetworkSnapshot> = mutableSnapshot
++  }
++
++  private fun connectedSnapshot(id: Long) = NetworkSnapshot(
++    connected = true,
++    metered = false,
++    transports = setOf(NetworkTransport.Wifi),
++    fingerprint = null,
++    domain = null,
++    id = id,
++  )
++
++  @Test
++  fun `resumes once after disconnect and reconnect settle delay`() = runTest {
++    val monitor = FakeNetworkMonitor(connectedSnapshot(1L))
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { false },
++      onResume = { resumes++ },
++    )
++
++    controller.arm()
++    assertThat(controller.isArmed).isTrue()
++    runCurrent()
++
++    monitor.mutableSnapshot.value = NetworkSnapshot.Disconnected
++    runCurrent()
++    advanceTimeBy(5_000L)
++    assertThat(resumes).isEqualTo(0)
++
++    monitor.mutableSnapshot.value = connectedSnapshot(2L)
++    runCurrent()
++    advanceTimeBy(999L)
++    assertThat(resumes).isEqualTo(0)
++
++    advanceTimeBy(1L)
++    runCurrent()
++    assertThat(resumes).isEqualTo(1)
++    assertThat(controller.isArmed).isFalse()
++
++    // Further network changes do not trigger another resume while disarmed
++    monitor.mutableSnapshot.value = NetworkSnapshot.Disconnected
++    runCurrent()
++    monitor.mutableSnapshot.value = connectedSnapshot(3L)
++    advanceTimeBy(2_000L)
++    assertThat(resumes).isEqualTo(1)
++  }
++
++  @Test
++  fun `direct network switch without disconnect triggers resume`() = runTest {
++    val monitor = FakeNetworkMonitor(connectedSnapshot(1L))
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { false },
++      onResume = { resumes++ },
++    )
++
++    controller.arm()
++    runCurrent()
++
++    monitor.mutableSnapshot.value = connectedSnapshot(2L)
++    runCurrent()
++    advanceTimeBy(1_000L)
++    runCurrent()
++    assertThat(resumes).isEqualTo(1)
++  }
++
++  @Test
++  fun `staying on same connected network does not auto-resume`() = runTest {
++    val monitor = FakeNetworkMonitor(connectedSnapshot(1L))
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { false },
++      onResume = { resumes++ },
++    )
++
++    controller.arm()
++    runCurrent()
++    advanceTimeBy(60_000L)
++    assertThat(resumes).isEqualTo(0)
++    assertThat(controller.isArmed).isTrue()
++  }
++
++  @Test
++  fun `disarm cancels pending resume before and during settle delay`() = runTest {
++    val monitor = FakeNetworkMonitor(NetworkSnapshot.Disconnected)
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { false },
++      onResume = { resumes++ },
++    )
++
++    controller.arm()
++    runCurrent()
++    controller.disarm()
++    assertThat(controller.isArmed).isFalse()
++
++    monitor.mutableSnapshot.value = connectedSnapshot(2L)
++    advanceTimeBy(2_000L)
++    assertThat(resumes).isEqualTo(0)
++
++    // Disarming mid-settle cancels the scheduled resume
++    monitor.mutableSnapshot.value = NetworkSnapshot.Disconnected
++    controller.arm()
++    runCurrent()
++    monitor.mutableSnapshot.value = connectedSnapshot(3L)
++    runCurrent()
++    advanceTimeBy(500L)
++    controller.disarm()
++    advanceTimeBy(1_000L)
++    assertThat(resumes).isEqualTo(0)
++  }
++
++  @Test
++  fun `work offline prevents arming and cancels pending resume when enabled`() = runTest {
++    val monitor = FakeNetworkMonitor(NetworkSnapshot.Disconnected)
++    var offline = true
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { offline },
++      onResume = { resumes++ },
++    )
++
++    controller.arm()
++    assertThat(controller.isArmed).isFalse()
++
++    offline = false
++    controller.arm()
++    assertThat(controller.isArmed).isTrue()
++    runCurrent()
++
++    monitor.mutableSnapshot.value = connectedSnapshot(2L)
++    runCurrent()
++    advanceTimeBy(500L)
++    offline = true
++    advanceTimeBy(1_000L)
++    assertThat(resumes).isEqualTo(0)
++  }
++
++  @Test
++  fun `caps consecutive attempts at 3 until playback recovers`() = runTest {
++    val monitor = FakeNetworkMonitor(NetworkSnapshot.Disconnected)
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { false },
++      onResume = { resumes++ },
++    )
++
++    repeat(3) { index ->
++      monitor.mutableSnapshot.value = NetworkSnapshot.Disconnected
++      controller.arm()
++      runCurrent()
++      monitor.mutableSnapshot.value = connectedSnapshot(index + 1L)
++      runCurrent()
++      advanceTimeBy(1_000L)
++      runCurrent()
++    }
++    assertThat(resumes).isEqualTo(3)
++
++    // 4th arm is refused until recovery resets the counter
++    monitor.mutableSnapshot.value = NetworkSnapshot.Disconnected
++    controller.arm()
++    assertThat(controller.isArmed).isFalse()
++
++    controller.onPlaybackRecovered()
++    controller.arm()
++    assertThat(controller.isArmed).isTrue()
++    runCurrent()
++    monitor.mutableSnapshot.value = connectedSnapshot(10L)
++    runCurrent()
++    advanceTimeBy(1_000L)
++    runCurrent()
++    assertThat(resumes).isEqualTo(4)
++  }
++
++  @Test
++  fun `expires after 15 minute arm timeout without resuming`() = runTest {
++    val monitor = FakeNetworkMonitor(NetworkSnapshot.Disconnected)
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { false },
++      onResume = { resumes++ },
++    )
++
++    controller.arm()
++    assertThat(controller.isArmed).isTrue()
++    runCurrent()
++
++    advanceTimeBy(NetworkAutoResumeController.DEFAULT_ARM_TIMEOUT_MS + 1L)
++    runCurrent()
++    assertThat(controller.isArmed).isFalse()
++
++    monitor.mutableSnapshot.value = connectedSnapshot(2L)
++    advanceTimeBy(5_000L)
++    assertThat(resumes).isEqualTo(0)
++  }
++
++  @Test
++  fun `unsupported network monitor never arms or resumes`() = runTest {
++    val monitor = FakeNetworkMonitor(NetworkSnapshot.Disconnected, isSupported = false)
++    var resumes = 0
++    val controller = NetworkAutoResumeController(
++      scope = backgroundScope,
++      networkMonitor = monitor,
++      isWorkingOffline = { false },
++      onResume = { resumes++ },
++    )
++
++    controller.arm()
++    assertThat(controller.isArmed).isFalse()
++    monitor.mutableSnapshot.value = connectedSnapshot(2L)
++    advanceTimeBy(5_000L)
++    assertThat(resumes).isEqualTo(0)
++  }
++}
 diff --git a/infra/audioplayer/impl/src/androidMain/AndroidManifest.xml b/infra/audioplayer/impl/src/androidMain/AndroidManifest.xml
 index 8c91c0a0b..e03c0efd0 100644
 --- a/infra/audioplayer/impl/src/androidMain/AndroidManifest.xml
@@ -35890,7 +36323,7 @@ index 7647cac87..09d6f5505 100644
      session?.run {
        player.stop()
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt
-index bc9569e9b..90c188b11 100644
+index bc9569e9b..5cc1cf087 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt
 @@ -10,6 +10,7 @@ import androidx.media3.common.C
@@ -35901,7 +36334,23 @@ index bc9569e9b..90c188b11 100644
  import androidx.media3.common.Player
  import androidx.media3.common.Player.EVENT_DEVICE_INFO_CHANGED
  import androidx.media3.common.Player.EVENT_IS_PLAYING_CHANGED
-@@ -46,6 +47,7 @@ import app.campfire.audioplayer.model.PlaybackTimer
+@@ -26,6 +27,7 @@ import androidx.media3.exoplayer.source.MediaSource
+ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+ import app.campfire.audioplayer.AudioPlayer
+ import app.campfire.audioplayer.OnFinishedListener
++import app.campfire.audioplayer.PlaybackFailedException
+ import app.campfire.audioplayer.cast.CastController
+ import app.campfire.audioplayer.history.PlaybackHistoryRecorder
+ import app.campfire.audioplayer.impl.chapters.ChapterTimeline
+@@ -34,6 +36,7 @@ import app.campfire.audioplayer.impl.forwarding.ChapterWindowForwardingPlayer
+ import app.campfire.audioplayer.impl.forwarding.PlaybackHistoryForwardingPlayer
+ import app.campfire.audioplayer.impl.forwarding.RemoteControlForwardingPlayer
+ import app.campfire.audioplayer.impl.mediaitem.MediaItemBuilder
++import app.campfire.audioplayer.impl.networking.NetworkAutoResumeController
+ import app.campfire.audioplayer.impl.sleep.SleepTimerManager
+ import app.campfire.audioplayer.impl.sleep.VolumeFadeController
+ import app.campfire.audioplayer.impl.util.AUDIO_TAG
+@@ -46,6 +49,7 @@ import app.campfire.audioplayer.model.PlaybackTimer
  import app.campfire.audioplayer.model.RunningTimer
  import app.campfire.audioplayer.model.profileOrNull
  import app.campfire.core.audio.EqualizerProfile
@@ -35909,7 +36358,16 @@ index bc9569e9b..90c188b11 100644
  import app.campfire.core.extensions.seconds
  import app.campfire.core.logging.Cork
  import app.campfire.core.logging.Corked
-@@ -70,6 +72,7 @@ import kotlinx.coroutines.cancel
+@@ -56,6 +60,8 @@ import app.campfire.core.toast.GlobalToaster
+ import app.campfire.core.toast.Toast
+ import app.campfire.crashreporting.CrashReporter
+ import app.campfire.infra.audioplayer.impl.R
++import app.campfire.network.reachability.NetworkMonitor
++import app.campfire.network.reachability.WorkOffline
+ import app.campfire.settings.api.EqualizerSettings
+ import app.campfire.settings.api.PlaybackSettings
+ import dev.zacsweers.metro.Inject
+@@ -70,6 +76,7 @@ import kotlinx.coroutines.cancel
  import kotlinx.coroutines.delay
  import kotlinx.coroutines.flow.MutableStateFlow
  import kotlinx.coroutines.flow.StateFlow
@@ -35917,7 +36375,47 @@ index bc9569e9b..90c188b11 100644
  import kotlinx.coroutines.isActive
  import kotlinx.coroutines.launch
  import kotlinx.coroutines.withContext
-@@ -129,8 +132,6 @@ class ExoPlayerAudioPlayer(
+@@ -81,6 +88,15 @@ private const val CAST_HANDOFF_READY_TIMEOUT_MS = 20_000L
+ private const val CAST_STALL_TIMEOUT_MS = 30_000L
+ private const val CAST_FALLBACK_SWAP_TIMEOUT_MS = 5_000L
+ 
++// Streaming buffer tuning: 5-minute ahead buffer capped at 24 MB RAM, 60s real back-buffer
++// for instant offline rewinds, and fast 3s recovery after a rebuffer.
++private const val STREAM_MIN_BUFFER_MS = 60_000
++private const val STREAM_MAX_BUFFER_MS = 300_000
++private const val STREAM_PLAYBACK_BUFFER_MS = 2_000
++private const val STREAM_REBUFFER_MS = 3_000
++private const val STREAM_BACK_BUFFER_MS = 60_000
++private const val STREAM_MAX_BUFFER_BYTES = 24 * 1024 * 1024
++
+ @OptIn(UnstableApi::class)
+ class ExoPlayerAudioPlayer(
+   private val context: Context,
+@@ -92,6 +108,8 @@ class ExoPlayerAudioPlayer(
+   private val mediaSourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(context),
+   private val remotePlayerFactory: RemotePlayerFactory = RemotePlayerFactory.NoOp,
+   private val streamingCacheEvictor: StreamingCacheEvictor = StreamingCacheEvictor { },
++  private val networkMonitor: NetworkMonitor? = null,
++  private val workOffline: WorkOffline? = null,
+ ) : AudioPlayer, Player.Listener, Cork {
+ 
+   override val tag: String = AUDIO_TAG
+@@ -110,6 +128,8 @@ class ExoPlayerAudioPlayer(
+     private val playbackHistoryRecorder: PlaybackHistoryRecorder,
+     private val castController: CastController,
+     private val streamingCacheEvictor: StreamingCacheEvictor,
++    private val networkMonitor: NetworkMonitor,
++    private val workOffline: WorkOffline,
+     // Defaults to NoOp when the optional :infra:audioplayer:cast module isn't in this build.
+     private val remotePlayerFactory: RemotePlayerFactory = RemotePlayerFactory.NoOp,
+   ) {
+@@ -125,14 +145,21 @@ class ExoPlayerAudioPlayer(
+         castController = castController,
+         remotePlayerFactory = remotePlayerFactory,
+         streamingCacheEvictor = streamingCacheEvictor,
++        networkMonitor = networkMonitor,
++        workOffline = workOffline,
+       )
      }
    }
  
@@ -35925,8 +36423,38 @@ index bc9569e9b..90c188b11 100644
 -
    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
  
++  private val networkAutoResume = NetworkAutoResumeController(
++    scope = scope,
++    networkMonitor = networkMonitor,
++    isWorkingOffline = { workOffline?.isOffline() == true },
++    onResume = ::attemptAutoResumeAfterNetworkError,
++  )
++
    private val exoPlayer = ExoPlayer.Builder(context)
-@@ -178,6 +179,21 @@ class ExoPlayerAudioPlayer(
+     .setRenderersFactory(CampfireRenderersFactory(context))
+     .setSeekForwardIncrementMs(settings.forwardTimeMs)
+@@ -148,10 +175,16 @@ class ExoPlayerAudioPlayer(
+     .setLoadControl(
+       DefaultLoadControl.Builder()
+         .setBufferDurationsMs(
+-          15 * 1000, // minBuffer
+-          30 * 1000, // maxBuffer (was 45s)
+-          2 * 1000, // playbackBuffer
+-          10 * 1000, // backBuffer (was 20s)
++          STREAM_MIN_BUFFER_MS,
++          STREAM_MAX_BUFFER_MS,
++          STREAM_PLAYBACK_BUFFER_MS,
++          STREAM_REBUFFER_MS,
++        )
++        .setTargetBufferBytes(STREAM_MAX_BUFFER_BYTES)
++        .setPrioritizeTimeOverSizeThresholds(false)
++        .setBackBuffer(
++          STREAM_BACK_BUFFER_MS,
++          /* retainBackBufferFromKeyframe = */ false,
+         )
+         .build(),
+     )
+@@ -178,6 +211,21 @@ class ExoPlayerAudioPlayer(
      scope.launch {
        settings.observeBackwardTimeMs().collect { exoPlayer.setSeekBackIncrementMs(it) }
      }
@@ -35948,7 +36476,7 @@ index bc9569e9b..90c188b11 100644
    }
  
    private val remotePlayer: Player? = remotePlayerFactory.create(context, exoPlayer)
-@@ -192,22 +208,12 @@ class ExoPlayerAudioPlayer(
+@@ -192,22 +240,12 @@ class ExoPlayerAudioPlayer(
      addListener(this@ExoPlayerAudioPlayer)
    }
  
@@ -35973,7 +36501,7 @@ index bc9569e9b..90c188b11 100644
      playbackSettings = settings,
      recorder = playbackHistoryRecorder,
      session = { preparedSession },
-@@ -215,6 +221,19 @@ class ExoPlayerAudioPlayer(
+@@ -215,6 +253,19 @@ class ExoPlayerAudioPlayer(
  
    internal val player: Player get() = playbackHistoryForwardingPlayer
  
@@ -35993,7 +36521,7 @@ index bc9569e9b..90c188b11 100644
    /**
     * The player handed to the MediaSession. On top of the forwarding chain it projects
     * coarse single-item (HLS or single-file) playback as a virtual chapter playlist, so controller
-@@ -224,7 +243,7 @@ class ExoPlayerAudioPlayer(
+@@ -224,7 +275,7 @@ class ExoPlayerAudioPlayer(
     * positions and seeks are absolute.
     */
    internal val sessionPlayer: ChapterWindowForwardingPlayer = ChapterWindowForwardingPlayer(
@@ -36002,7 +36530,7 @@ index bc9569e9b..90c188b11 100644
      settings = settings,
      appPackageName = context.packageName,
      host = object : ChapterWindowForwardingPlayer.Host {
-@@ -237,6 +256,16 @@ class ExoPlayerAudioPlayer(
+@@ -237,6 +288,16 @@ class ExoPlayerAudioPlayer(
        override fun skipToNextChapter() = skipToNext()
  
        override fun skipToPreviousChapter() = skipToPrevious()
@@ -36019,7 +36547,7 @@ index bc9569e9b..90c188b11 100644
      },
    )
  
-@@ -251,6 +280,16 @@ class ExoPlayerAudioPlayer(
+@@ -251,6 +312,16 @@ class ExoPlayerAudioPlayer(
      sessionPlayer.session = session
    }
  
@@ -36036,7 +36564,7 @@ index bc9569e9b..90c188b11 100644
    private var progressJob: Job? = null
    private var fadeJob: Job? = null
    private var isRemotePlayback = false
-@@ -325,6 +364,8 @@ class ExoPlayerAudioPlayer(
+@@ -325,6 +396,8 @@ class ExoPlayerAudioPlayer(
      }
    }
  
@@ -36045,7 +36573,11 @@ index bc9569e9b..90c188b11 100644
    override val runningTimer: StateFlow<RunningTimer?>
      get() = sleepTimerManager.runningTimer
  
-@@ -346,7 +387,7 @@ class ExoPlayerAudioPlayer(
+@@ -343,10 +416,11 @@ class ExoPlayerAudioPlayer(
+     finishedListener = onFinished
+     playbackSpeed.value = settings.playbackSpeedFor(session.libraryItem.id)
+     updateEqualizer(equalizerSettings.equalizerProfileFor(session.libraryItem.id))
++    networkAutoResume.reset()
      _error.value = null
      state.value = AudioPlayer.State.Initializing
  
@@ -36054,7 +36586,7 @@ index bc9569e9b..90c188b11 100644
  
      ibark {
        """
-@@ -367,8 +408,9 @@ class ExoPlayerAudioPlayer(
+@@ -367,8 +441,9 @@ class ExoPlayerAudioPlayer(
        // Set the media list
        setMediaItems(mediaItems, true)
  
@@ -36066,7 +36598,7 @@ index bc9569e9b..90c188b11 100644
  
        // Seek the media player
        if (podcastEpisode != null) {
-@@ -509,10 +551,12 @@ class ExoPlayerAudioPlayer(
+@@ -509,10 +584,13 @@ class ExoPlayerAudioPlayer(
        // Set when to play, and prepare
        playWhenReady = playImmediately
        prepare()
@@ -36075,11 +36607,18 @@ index bc9569e9b..90c188b11 100644
    }
  
    override fun release() {
++    networkAutoResume.reset()
 +    sleepTimerManager.release()
      preparedSession = null
      finishedListener = null
      audioEffects.release()
-@@ -525,6 +569,7 @@ class ExoPlayerAudioPlayer(
+@@ -520,11 +598,13 @@ class ExoPlayerAudioPlayer(
+   }
+ 
+   override fun pause() {
++    networkAutoResume.disarm()
+     player.pause()
+   }
  
    override fun fadeToPause(duration: Duration, tickRate: Long): Job {
      fadeJob?.cancel()
@@ -36087,7 +36626,7 @@ index bc9569e9b..90c188b11 100644
  
      // Nothing else attenuates output here — there is no app-level volume on this platform, so
      // the fade's multiplier is the whole gain and it releases back to unity on its own.
-@@ -534,9 +579,19 @@ class ExoPlayerAudioPlayer(
+@@ -534,21 +614,39 @@ class ExoPlayerAudioPlayer(
        tickRate = tickRate,
        setFade = { player.volume = it },
        onPause = { player.pause() },
@@ -36108,11 +36647,13 @@ index bc9569e9b..90c188b11 100644
    override fun playPause() {
      if (player.isPlaying) {
        player.pause()
-@@ -544,11 +599,15 @@ class ExoPlayerAudioPlayer(
+     } else {
        // Potentially trigger the auto sleep timer
        sleepTimerManager.onSessionStart()
++      networkAutoResume.reset()
  
 +      if (player.playbackState == Player.STATE_IDLE && preparedSession != null) {
++        _error.value = null
 +        player.prepare()
 +      }
        player.play()
@@ -36120,11 +36661,13 @@ index bc9569e9b..90c188b11 100644
    }
  
    override fun stop() {
++    networkAutoResume.reset()
++    _error.value = null
 +    sleepTimerManager.release()
      preparedSession = null
      chapterTimeline = null
      lastBoundaryCheckTime = null
-@@ -561,6 +620,8 @@ class ExoPlayerAudioPlayer(
+@@ -561,6 +659,8 @@ class ExoPlayerAudioPlayer(
    }
  
    override fun seekTo(itemIndex: Int) {
@@ -36133,7 +36676,7 @@ index bc9569e9b..90c188b11 100644
      if (queueShape != QueueShape.CHAPTERS) {
        val absolute = chapterTimeline?.startOfLocalQueueIndex(itemIndex)
        if (absolute != null) {
-@@ -568,11 +629,14 @@ class ExoPlayerAudioPlayer(
+@@ -568,11 +668,14 @@ class ExoPlayerAudioPlayer(
          return
        }
      }
@@ -36148,7 +36691,7 @@ index bc9569e9b..90c188b11 100644
      if (queueShape != QueueShape.CHAPTERS) {
        val chapter = chapterTimeline?.chapterAt(overallTime.value)
        if (chapter != null) {
-@@ -590,21 +654,27 @@ class ExoPlayerAudioPlayer(
+@@ -590,21 +693,27 @@ class ExoPlayerAudioPlayer(
      seekTo(timestamp, play = true)
    }
  
@@ -36180,7 +36723,7 @@ index bc9569e9b..90c188b11 100644
          if (play) {
            player.play()
          }
-@@ -615,6 +685,8 @@ class ExoPlayerAudioPlayer(
+@@ -615,6 +724,8 @@ class ExoPlayerAudioPlayer(
    }
  
    override fun skipToNext() {
@@ -36189,7 +36732,7 @@ index bc9569e9b..90c188b11 100644
      if (queueShape != QueueShape.CHAPTERS) {
        // Coarse queues (per-track, single stream/file) don't transition on chapters; skip by
        // chapter on the absolute timeline instead
-@@ -624,10 +696,13 @@ class ExoPlayerAudioPlayer(
+@@ -624,10 +735,13 @@ class ExoPlayerAudioPlayer(
          return
        }
      }
@@ -36203,7 +36746,7 @@ index bc9569e9b..90c188b11 100644
      if (queueShape != QueueShape.CHAPTERS) {
        val target = chapterTimeline?.previousChapterTarget(overallTime.value, settings.trackResetThreshold)
        if (target != null) {
-@@ -635,6 +710,7 @@ class ExoPlayerAudioPlayer(
+@@ -635,6 +749,7 @@ class ExoPlayerAudioPlayer(
          return
        }
      }
@@ -36211,7 +36754,7 @@ index bc9569e9b..90c188b11 100644
      if (player.currentPosition.milliseconds > settings.trackResetThreshold) {
        player.seekToDefaultPosition()
        player.play()
-@@ -644,30 +720,76 @@ class ExoPlayerAudioPlayer(
+@@ -644,30 +759,76 @@ class ExoPlayerAudioPlayer(
    }
  
    override fun seekForward() {
@@ -36263,7 +36806,7 @@ index bc9569e9b..90c188b11 100644
 +    if (player.mediaItemCount <= 0) {
        player.seekBack()
 +      return
-+    }
+     }
 +    val currentIndex = player.currentMediaItemIndex
 +    val target = resolveBackwardSkipTarget(
 +      startItemIndex = currentIndex,
@@ -36276,7 +36819,7 @@ index bc9569e9b..90c188b11 100644
 +      player.seekTo(target.positionMs)
 +    } else {
 +      player.seekTo(target.itemIndex, target.positionMs)
-     }
++    }
 +    refreshProgress(player)
 +    lastBoundaryCheckTime = overallTime.value
 +  }
@@ -36302,7 +36845,7 @@ index bc9569e9b..90c188b11 100644
    }
  
    override fun setEqualizer(profile: EqualizerProfile) {
-@@ -687,7 +809,11 @@ class ExoPlayerAudioPlayer(
+@@ -687,7 +848,11 @@ class ExoPlayerAudioPlayer(
        equalizer.value = EqualizerState.Unavailable(profile)
      } else {
        equalizer.value = EqualizerState.Available(profile)
@@ -36315,7 +36858,7 @@ index bc9569e9b..90c188b11 100644
      }
    }
  
-@@ -695,6 +821,10 @@ class ExoPlayerAudioPlayer(
+@@ -695,6 +860,10 @@ class ExoPlayerAudioPlayer(
      sleepTimerManager.setTimer(timer)
    }
  
@@ -36326,7 +36869,57 @@ index bc9569e9b..90c188b11 100644
    override fun clearTimer() {
      sleepTimerManager.clearTimer()
    }
-@@ -898,9 +1028,10 @@ class ExoPlayerAudioPlayer(
+@@ -764,6 +933,18 @@ class ExoPlayerAudioPlayer(
+     )
+   }
+ 
++  private fun attemptAutoResumeAfterNetworkError() {
++    if (preparedSession == null || isRemotePlayback || workOffline?.isOffline() == true) return
++    val currentError = _error.value as? PlaybackFailedException ?: return
++    if (currentError.kind != PlaybackFailedException.Kind.Network) return
++    ibark { "Network restored; auto-resuming streaming playback" }
++    _error.value = null
++    if (player.playbackState == Player.STATE_IDLE) {
++      player.prepare()
++    }
++    player.play()
++  }
++
+   override fun onPlayerError(error: PlaybackException) {
+     ebark { "Playback error: errorCode=${error.errorCode} message=${error.message}" }
+     CrashReporter.record(error)
+@@ -823,7 +1004,17 @@ class ExoPlayerAudioPlayer(
+       return
+     }
+ 
+-    _error.value = error.asPlaybackFailure()
++    val failure = error.asPlaybackFailure()
++    _error.value = failure
++    if (
++      failure.kind == PlaybackFailedException.Kind.Network &&
++      !isRemotePlayback &&
++      preparedSession != null &&
++      player.playWhenReady &&
++      workOffline?.isOffline() != true
++    ) {
++      networkAutoResume.arm()
++    }
+   }
+ 
+   override fun onPlaybackStateChanged(playbackState: Int) {
+@@ -838,6 +1029,11 @@ class ExoPlayerAudioPlayer(
+       }
+     }
+ 
++    if (playbackState == Player.STATE_READY) {
++      _error.value = null
++      networkAutoResume.onPlaybackRecovered()
++    }
++
+     if (playbackState == Player.STATE_ENDED) {
+       dbark { "Playback has ended! Mark the item as finished" }
+       scope.launch {
+@@ -898,9 +1094,10 @@ class ExoPlayerAudioPlayer(
      ) {
        state.value = when (player.playbackState) {
          Player.STATE_BUFFERING -> AudioPlayer.State.Buffering
@@ -36340,7 +36933,18 @@ index bc9569e9b..90c188b11 100644
          }
  
          Player.STATE_ENDED -> AudioPlayer.State.Finished
-@@ -933,10 +1064,18 @@ class ExoPlayerAudioPlayer(
+@@ -917,6 +1114,10 @@ class ExoPlayerAudioPlayer(
+ 
+       eventLogger.vbark { "PlaybackState[${player.playbackStateAsDebugLog}] Changed: ${state.value}" }
+ 
++      if (events.contains(EVENT_PLAY_WHEN_READY_CHANGED) && !player.playWhenReady) {
++        networkAutoResume.disarm()
++      }
++
+       if (player.isPlaying) {
+         observeProgress(player)
+       } else {
+@@ -933,10 +1134,18 @@ class ExoPlayerAudioPlayer(
        refreshProgress(player)
      }
  
@@ -36363,7 +36967,7 @@ index bc9569e9b..90c188b11 100644
        sleepTimerManager.endOfChapter()
      }
    }
-@@ -989,6 +1128,7 @@ class ExoPlayerAudioPlayer(
+@@ -989,6 +1198,7 @@ class ExoPlayerAudioPlayer(
      currentTime.value = player.currentPosition.milliseconds
      currentDuration.value = player.duration.milliseconds
      overallTime.value = player.overallPosition.milliseconds
@@ -36371,7 +36975,7 @@ index bc9569e9b..90c188b11 100644
    }
  
    /**
-@@ -1036,11 +1176,70 @@ class ExoPlayerAudioPlayer(
+@@ -1036,11 +1246,70 @@ class ExoPlayerAudioPlayer(
        player.seekTo(position.queueIndex, position.offset.inWholeMilliseconds)
      }
      overallTime.value = timestamp
@@ -37901,7 +38505,7 @@ index 1ac52fe18..2179a131a 100644
    val offlineCovers: OfflineCovers
  }
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt
-index d68641343..4c549ace8 100644
+index d68641343..52aadcc64 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/di/ExoPlayerAppComponent.kt
 @@ -120,7 +120,7 @@ interface ExoPlayerAppComponent {
@@ -37947,6 +38551,17 @@ index d68641343..4c549ace8 100644
      }
  
      return DefaultMediaSourceFactory(application, extractorsFactory)
+@@ -162,5 +180,9 @@ interface ExoPlayerAppComponent {
+ 
+   @OptIn(UnstableApi::class)
+   @Provides
+-  fun provideLoadErrorHandlingPolicy(): LoadErrorHandlingPolicy = CampfireLoadErrorHandlingPolicy()
++  fun provideLoadErrorHandlingPolicy(
++    workOffline: WorkOffline,
++  ): LoadErrorHandlingPolicy = CampfireLoadErrorHandlingPolicy(
++    isWorkingOffline = workOffline::isOffline,
++  )
+ }
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt
 index 3933cdd1a..effdc5f74 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/forwarding/ChapterWindowForwardingPlayer.kt
@@ -38335,6 +38950,232 @@ index da6ec9726..87b835d25 100644
 +    isAuto = currentSession.isAutoController(activeController),
 +  )
  }
+diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicy.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicy.kt
+index a2594bfce..e2a08fd07 100644
+--- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicy.kt
++++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicy.kt
+@@ -4,14 +4,33 @@
+ package app.campfire.audioplayer.impl.networking
+ 
+ import androidx.media3.common.C
++import androidx.media3.common.ParserException
+ import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.DataSourceException
++import androidx.media3.datasource.HttpDataSource.CleartextNotPermittedException
++import androidx.media3.datasource.HttpDataSource.HttpDataSourceException
+ import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
++import androidx.media3.exoplayer.upstream.Loader.UnexpectedLoaderException
++import java.io.FileNotFoundException
++import java.net.ConnectException
++import java.net.SocketException
++import java.net.SocketTimeoutException
++import java.net.UnknownHostException
+ 
+ @UnstableApi
+-class CampfireLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
++class CampfireLoadErrorHandlingPolicy(
++  private val isWorkingOffline: () -> Boolean = { false },
++  private val uriPathOf: (InvalidResponseCodeException) -> String? = { it.dataSpec.uri.path },
++) : DefaultLoadErrorHandlingPolicy() {
++
++  override fun getMinimumLoadableRetryCount(dataType: Int): Int = NETWORK_MAX_RETRIES
++
+   override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
++    if (isWorkingOffline()) {
++      return C.TIME_UNSET
++    }
+     if (loadErrorInfo.isUnauthorized()) {
+       return C.TIME_UNSET
+     }
+@@ -19,6 +38,20 @@ class CampfireLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+       return (HLS_404_RETRY_BASE_DELAY_MS * loadErrorInfo.errorCount)
+         .coerceAtMost(HLS_404_RETRY_MAX_DELAY_MS)
+     }
++    if (loadErrorInfo.isPermanentHttpClientError()) {
++      return C.TIME_UNSET
++    }
++    if (loadErrorInfo.isTransientNetworkError()) {
++      if (loadErrorInfo.errorCount > NETWORK_MAX_RETRIES) {
++        return C.TIME_UNSET
++      }
++      val exponent = (loadErrorInfo.errorCount - 1).coerceIn(0, 4)
++      return (NETWORK_RETRY_BASE_DELAY_MS shl exponent)
++        .coerceAtMost(NETWORK_RETRY_MAX_DELAY_MS)
++    }
++    if (loadErrorInfo.errorCount > FALLBACK_MAX_RETRIES) {
++      return C.TIME_UNSET
++    }
+     return super.getRetryDelayMsFor(loadErrorInfo)
+   }
+ 
+@@ -26,8 +59,38 @@ class CampfireLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+    * The audio player's HTTP client already refreshes the token and retries a request on a 401,
+    * so one that reaches the player means the refresh failed and retrying can't recover it.
+    */
+-  private fun LoadErrorInfo.isUnauthorized(): Boolean =
+-    (exception as? InvalidResponseCodeException)?.responseCode == HTTP_UNAUTHORIZED
++  private fun LoadErrorInfo.isUnauthorized(): Boolean {
++    val code = (exception as? InvalidResponseCodeException)?.responseCode ?: return false
++    return code == HTTP_UNAUTHORIZED || code == HTTP_FORBIDDEN
++  }
++
++  private fun LoadErrorInfo.isPermanentHttpClientError(): Boolean {
++    val code = (exception as? InvalidResponseCodeException)?.responseCode ?: return false
++    return code in 400..499
++  }
++
++  private fun LoadErrorInfo.isTransientNetworkError(): Boolean {
++    val ex = exception
++    if (
++      ex is ParserException ||
++      ex is FileNotFoundException ||
++      ex is CleartextNotPermittedException ||
++      ex is UnexpectedLoaderException ||
++      ex is InvalidResponseCodeException ||
++      DataSourceException.isCausedByPositionOutOfRange(ex)
++    ) {
++      return false
++    }
++    if (ex is HttpDataSourceException) {
++      return true
++    }
++    return generateSequence<Throwable>(ex) { it.cause }.any { cause ->
++      cause is SocketException ||
++        cause is SocketTimeoutException ||
++        cause is UnknownHostException ||
++        cause is ConnectException
++    }
++  }
+ 
+   /**
+    * A 404 on an ABS `/hls/` segment usually means ffmpeg hasn't produced it yet — the server
+@@ -43,7 +106,7 @@ class CampfireLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+   private fun LoadErrorInfo.isRetryableHlsSegmentMiss(): Boolean {
+     val exception = exception as? InvalidResponseCodeException ?: return false
+     if (exception.responseCode != 404) return false
+-    val path = exception.dataSpec.uri.path ?: return false
++    val path = uriPathOf(exception) ?: return false
+     if (!path.contains("/hls/")) return false
+     val maxRetries = if (path.endsWith(".m3u8")) HLS_PLAYLIST_404_RETRY_COUNT else HLS_404_RETRY_COUNT
+     return errorCount <= maxRetries
+@@ -51,9 +114,14 @@ class CampfireLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+ 
+   companion object {
+     private const val HTTP_UNAUTHORIZED = 401
++    private const val HTTP_FORBIDDEN = 403
+     private const val HLS_404_RETRY_BASE_DELAY_MS = 750L
+     private const val HLS_404_RETRY_MAX_DELAY_MS = 3_000L
+     private const val HLS_404_RETRY_COUNT = 6
+     private const val HLS_PLAYLIST_404_RETRY_COUNT = 1
++    internal const val NETWORK_MAX_RETRIES = 11
++    internal const val NETWORK_RETRY_BASE_DELAY_MS = 1_000L
++    internal const val NETWORK_RETRY_MAX_DELAY_MS = 10_000L
++    internal const val FALLBACK_MAX_RETRIES = 3
+   }
+ }
+diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeController.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeController.kt
+new file mode 100644
+index 000000000..8f401a4c6
+--- /dev/null
++++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeController.kt
+@@ -0,0 +1,95 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.audioplayer.impl.networking
++
++import app.campfire.network.reachability.NetworkMonitor
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withTimeoutOrNull
++
++internal class NetworkAutoResumeController(
++  private val scope: CoroutineScope,
++  private val networkMonitor: NetworkMonitor?,
++  private val isWorkingOffline: () -> Boolean,
++  private val onResume: () -> Unit,
++  private val settleDelayMs: Long = DEFAULT_SETTLE_DELAY_MS,
++  private val armTimeoutMs: Long = DEFAULT_ARM_TIMEOUT_MS,
++  private val maxConsecutiveAttempts: Int = DEFAULT_MAX_CONSECUTIVE_ATTEMPTS,
++) {
++  private var watchJob: Job? = null
++  private var settleJob: Job? = null
++  private var consecutiveAttempts: Int = 0
++
++  val isArmed: Boolean
++    get() = watchJob?.isActive == true
++
++  fun arm() {
++    val monitor = networkMonitor ?: return
++    if (!monitor.isSupported || isWorkingOffline()) return
++    if (consecutiveAttempts >= maxConsecutiveAttempts) return
++
++    disarm()
++    val initialSnapshot = monitor.snapshot.value
++    val failedNetworkId = initialSnapshot.id
++    var sawDisconnect = !initialSnapshot.connected
++
++    watchJob = scope.launch {
++      withTimeoutOrNull(armTimeoutMs) {
++        monitor.snapshot.collect { snapshot ->
++          if (isWorkingOffline()) {
++            disarm()
++            return@collect
++          }
++          if (!snapshot.connected) {
++            sawDisconnect = true
++            settleJob?.cancel()
++            settleJob = null
++          } else if (sawDisconnect || snapshot.id != failedNetworkId) {
++            settleJob?.cancel()
++            settleJob = scope.launch {
++              delay(settleDelayMs)
++              if (!isWorkingOffline() && monitor.snapshot.value.connected) {
++                consecutiveAttempts++
++                val jobToCancel = watchJob
++                watchJob = null
++                settleJob = null
++                jobToCancel?.cancel()
++                onResume()
++              }
++            }
++          }
++        }
++      }
++      // Clean up references if the timeout elapsed without triggering resume
++      settleJob?.cancel()
++      settleJob = null
++      watchJob = null
++    }
++  }
++
++  fun disarm() {
++    settleJob?.cancel()
++    settleJob = null
++    watchJob?.cancel()
++    watchJob = null
++  }
++
++  fun onPlaybackRecovered() {
++    consecutiveAttempts = 0
++    disarm()
++  }
++
++  fun reset() {
++    consecutiveAttempts = 0
++    disarm()
++  }
++
++  companion object {
++    const val DEFAULT_SETTLE_DELAY_MS = 1_000L
++    const val DEFAULT_ARM_TIMEOUT_MS = 15 * 60 * 1_000L
++    const val DEFAULT_MAX_CONSECUTIVE_ATTEMPTS = 3
++  }
++}
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt
 index edd4130d3..5b9c18eee 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/offline/AndroidOfflineDownloadManager.kt

@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import app.campfire.audioplayer.AudioPlayer
 import app.campfire.audioplayer.OnFinishedListener
+import app.campfire.audioplayer.PlaybackFailedException
 import app.campfire.audioplayer.cast.CastController
 import app.campfire.audioplayer.history.PlaybackHistoryRecorder
 import app.campfire.audioplayer.impl.chapters.ChapterTimeline
@@ -35,6 +36,7 @@ import app.campfire.audioplayer.impl.forwarding.ChapterWindowForwardingPlayer
 import app.campfire.audioplayer.impl.forwarding.PlaybackHistoryForwardingPlayer
 import app.campfire.audioplayer.impl.forwarding.RemoteControlForwardingPlayer
 import app.campfire.audioplayer.impl.mediaitem.MediaItemBuilder
+import app.campfire.audioplayer.impl.networking.NetworkAutoResumeController
 import app.campfire.audioplayer.impl.sleep.SleepTimerManager
 import app.campfire.audioplayer.impl.sleep.VolumeFadeController
 import app.campfire.audioplayer.impl.util.AUDIO_TAG
@@ -58,6 +60,8 @@ import app.campfire.core.toast.GlobalToaster
 import app.campfire.core.toast.Toast
 import app.campfire.crashreporting.CrashReporter
 import app.campfire.infra.audioplayer.impl.R
+import app.campfire.network.reachability.NetworkMonitor
+import app.campfire.network.reachability.WorkOffline
 import app.campfire.settings.api.EqualizerSettings
 import app.campfire.settings.api.PlaybackSettings
 import dev.zacsweers.metro.Inject
@@ -84,6 +88,15 @@ private const val CAST_HANDOFF_READY_TIMEOUT_MS = 20_000L
 private const val CAST_STALL_TIMEOUT_MS = 30_000L
 private const val CAST_FALLBACK_SWAP_TIMEOUT_MS = 5_000L
 
+// Streaming buffer tuning: 5-minute ahead buffer capped at 24 MB RAM, 60s real back-buffer
+// for instant offline rewinds, and fast 3s recovery after a rebuffer.
+private const val STREAM_MIN_BUFFER_MS = 60_000
+private const val STREAM_MAX_BUFFER_MS = 300_000
+private const val STREAM_PLAYBACK_BUFFER_MS = 2_000
+private const val STREAM_REBUFFER_MS = 3_000
+private const val STREAM_BACK_BUFFER_MS = 60_000
+private const val STREAM_MAX_BUFFER_BYTES = 24 * 1024 * 1024
+
 @OptIn(UnstableApi::class)
 class ExoPlayerAudioPlayer(
   private val context: Context,
@@ -95,6 +108,8 @@ class ExoPlayerAudioPlayer(
   private val mediaSourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(context),
   private val remotePlayerFactory: RemotePlayerFactory = RemotePlayerFactory.NoOp,
   private val streamingCacheEvictor: StreamingCacheEvictor = StreamingCacheEvictor { },
+  private val networkMonitor: NetworkMonitor? = null,
+  private val workOffline: WorkOffline? = null,
 ) : AudioPlayer, Player.Listener, Cork {
 
   override val tag: String = AUDIO_TAG
@@ -113,6 +128,8 @@ class ExoPlayerAudioPlayer(
     private val playbackHistoryRecorder: PlaybackHistoryRecorder,
     private val castController: CastController,
     private val streamingCacheEvictor: StreamingCacheEvictor,
+    private val networkMonitor: NetworkMonitor,
+    private val workOffline: WorkOffline,
     // Defaults to NoOp when the optional :infra:audioplayer:cast module isn't in this build.
     private val remotePlayerFactory: RemotePlayerFactory = RemotePlayerFactory.NoOp,
   ) {
@@ -128,11 +145,20 @@ class ExoPlayerAudioPlayer(
         castController = castController,
         remotePlayerFactory = remotePlayerFactory,
         streamingCacheEvictor = streamingCacheEvictor,
+        networkMonitor = networkMonitor,
+        workOffline = workOffline,
       )
     }
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+  private val networkAutoResume = NetworkAutoResumeController(
+    scope = scope,
+    networkMonitor = networkMonitor,
+    isWorkingOffline = { workOffline?.isOffline() == true },
+    onResume = ::attemptAutoResumeAfterNetworkError,
+  )
 
   private val exoPlayer = ExoPlayer.Builder(context)
     .setRenderersFactory(CampfireRenderersFactory(context))
@@ -149,10 +175,16 @@ class ExoPlayerAudioPlayer(
     .setLoadControl(
       DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-          15 * 1000, // minBuffer
-          30 * 1000, // maxBuffer (was 45s)
-          2 * 1000, // playbackBuffer
-          10 * 1000, // backBuffer (was 20s)
+          STREAM_MIN_BUFFER_MS,
+          STREAM_MAX_BUFFER_MS,
+          STREAM_PLAYBACK_BUFFER_MS,
+          STREAM_REBUFFER_MS,
+        )
+        .setTargetBufferBytes(STREAM_MAX_BUFFER_BYTES)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .setBackBuffer(
+          STREAM_BACK_BUFFER_MS,
+          /* retainBackBufferFromKeyframe = */ false,
         )
         .build(),
     )
@@ -384,6 +416,7 @@ class ExoPlayerAudioPlayer(
     finishedListener = onFinished
     playbackSpeed.value = settings.playbackSpeedFor(session.libraryItem.id)
     updateEqualizer(equalizerSettings.equalizerProfileFor(session.libraryItem.id))
+    networkAutoResume.reset()
     _error.value = null
     state.value = AudioPlayer.State.Initializing
 
@@ -556,6 +589,7 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun release() {
+    networkAutoResume.reset()
     sleepTimerManager.release()
     preparedSession = null
     finishedListener = null
@@ -564,6 +598,7 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun pause() {
+    networkAutoResume.disarm()
     player.pause()
   }
 
@@ -598,8 +633,10 @@ class ExoPlayerAudioPlayer(
     } else {
       // Potentially trigger the auto sleep timer
       sleepTimerManager.onSessionStart()
+      networkAutoResume.reset()
 
       if (player.playbackState == Player.STATE_IDLE && preparedSession != null) {
+        _error.value = null
         player.prepare()
       }
       player.play()
@@ -607,6 +644,8 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun stop() {
+    networkAutoResume.reset()
+    _error.value = null
     sleepTimerManager.release()
     preparedSession = null
     chapterTimeline = null
@@ -894,6 +933,18 @@ class ExoPlayerAudioPlayer(
     )
   }
 
+  private fun attemptAutoResumeAfterNetworkError() {
+    if (preparedSession == null || isRemotePlayback || workOffline?.isOffline() == true) return
+    val currentError = _error.value as? PlaybackFailedException ?: return
+    if (currentError.kind != PlaybackFailedException.Kind.Network) return
+    ibark { "Network restored; auto-resuming streaming playback" }
+    _error.value = null
+    if (player.playbackState == Player.STATE_IDLE) {
+      player.prepare()
+    }
+    player.play()
+  }
+
   override fun onPlayerError(error: PlaybackException) {
     ebark { "Playback error: errorCode=${error.errorCode} message=${error.message}" }
     CrashReporter.record(error)
@@ -953,7 +1004,17 @@ class ExoPlayerAudioPlayer(
       return
     }
 
-    _error.value = error.asPlaybackFailure()
+    val failure = error.asPlaybackFailure()
+    _error.value = failure
+    if (
+      failure.kind == PlaybackFailedException.Kind.Network &&
+      !isRemotePlayback &&
+      preparedSession != null &&
+      player.playWhenReady &&
+      workOffline?.isOffline() != true
+    ) {
+      networkAutoResume.arm()
+    }
   }
 
   override fun onPlaybackStateChanged(playbackState: Int) {
@@ -966,6 +1027,11 @@ class ExoPlayerAudioPlayer(
         Player.STATE_BUFFERING -> armCastWatchdog(CAST_STALL_TIMEOUT_MS)
         else -> Unit
       }
+    }
+
+    if (playbackState == Player.STATE_READY) {
+      _error.value = null
+      networkAutoResume.onPlaybackRecovered()
     }
 
     if (playbackState == Player.STATE_ENDED) {
@@ -1047,6 +1113,10 @@ class ExoPlayerAudioPlayer(
       }
 
       eventLogger.vbark { "PlaybackState[${player.playbackStateAsDebugLog}] Changed: ${state.value}" }
+
+      if (events.contains(EVENT_PLAY_WHEN_READY_CHANGED) && !player.playWhenReady) {
+        networkAutoResume.disarm()
+      }
 
       if (player.isPlaying) {
         observeProgress(player)

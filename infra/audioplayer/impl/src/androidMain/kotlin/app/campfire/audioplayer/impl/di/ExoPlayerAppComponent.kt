@@ -180,5 +180,9 @@ interface ExoPlayerAppComponent {
 
   @OptIn(UnstableApi::class)
   @Provides
-  fun provideLoadErrorHandlingPolicy(): LoadErrorHandlingPolicy = CampfireLoadErrorHandlingPolicy()
+  fun provideLoadErrorHandlingPolicy(
+    workOffline: WorkOffline,
+  ): LoadErrorHandlingPolicy = CampfireLoadErrorHandlingPolicy(
+    isWorkingOffline = workOffline::isOffline,
+  )
 }
