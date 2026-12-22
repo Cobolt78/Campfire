@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import app.campfire.analytics.Analytics
 import app.campfire.analytics.events.ActionEvent
 import app.campfire.analytics.events.ContentSelected
@@ -22,15 +21,18 @@ import app.campfire.common.screens.SeriesDetailScreen
 import app.campfire.core.di.UserScope
 import app.campfire.core.lifecycle.ForegroundResumeTracker
 import app.campfire.core.lifecycle.NoOpForegroundResumeTracker
+import app.campfire.core.model.LibraryItemId
 import app.campfire.core.time.FatherTime
 import app.campfire.core.time.GrandFatherTime
 import app.campfire.libraries.api.screen.LibraryItemScreen
 import app.campfire.offline.Downloads
+import app.campfire.offline.ItemDownloads
 import app.campfire.offline.observeByItem
 import app.campfire.series.api.SeriesRepository
 import app.campfire.series.api.resolveContinueSeries
 import app.campfire.settings.api.LibraryViewSettings
 import app.campfire.user.api.MediaProgressRepository
+import app.campfire.user.api.UserRepository
 import com.slack.circuit.codegen.annotations.CircuitInject
 import com.slack.circuit.foundation.NonPausablePresenter
 import com.slack.circuit.retained.rememberRetained
@@ -41,11 +43,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 
 @CircuitInject(ContinueSeriesScreen::class, UserScope::class)
 @Inject
@@ -55,6 +55,7 @@ class ContinueSeriesPresenter(
   private val mediaProgressRepository: MediaProgressRepository,
   private val downloads: Downloads,
   private val libraryViewSettings: LibraryViewSettings,
+  private val userRepository: UserRepository,
   private val analytics: Analytics,
   private val foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
   private val fatherTime: FatherTime = GrandFatherTime,
@@ -63,7 +64,10 @@ class ContinueSeriesPresenter(
   @OptIn(ExperimentalCoroutinesApi::class)
   @Composable
   override fun present(): ContinueSeriesUiState {
-    val alternateView by remember { libraryViewSettings.observeContinueSeriesAlternateView() }.collectAsState(false)
+    val alternateView by remember { libraryViewSettings.observeContinueSeriesAlternateView() }.collectAsState()
+    val currentUser by userRepository.userFlow.collectAsState()
+    val cacheScopeKey = "${currentUser.id}:${currentUser.selectedLibraryId}"
+
     var sortMode by rememberRetainedSaveable {
       mutableStateOf(ContinueSeriesSort.Recent)
     }
@@ -72,15 +76,16 @@ class ContinueSeriesPresenter(
       mutableStateOf(false)
     }
 
-    var cachedItems by rememberRetained {
-      mutableStateOf(memoryCache)
+    var cachedItems by rememberRetained(cacheScopeKey) {
+      mutableStateOf(memoryCache.takeIf { memoryCacheScopeKey == cacheScopeKey })
     }
 
     val coroutineScope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
 
     fun refresh(force: Boolean = false) {
-      if (!force && memoryCache != null && fatherTime.nowInEpochMillis() - lastRefreshEpochMillis < 300_000L) {
+      val hasValidCache = memoryCache != null && memoryCacheScopeKey == cacheScopeKey
+      if (!force && hasValidCache && fatherTime.nowInEpochMillis() - lastRefreshEpochMillis < 300_000L) {
         return
       }
       coroutineScope.launch {
@@ -95,7 +100,7 @@ class ContinueSeriesPresenter(
       }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(cacheScopeKey) {
       refresh(force = false)
     }
 
@@ -107,7 +112,7 @@ class ContinueSeriesPresenter(
       seriesRepository.refreshContinueSeries()
     }
 
-    LaunchedEffect(sortMode, sortAscending) {
+    LaunchedEffect(cacheScopeKey, sortMode, sortAscending) {
       combine(
         seriesRepository.observeContinueSeries(),
         mediaProgressRepository.observeAllProgress().map { it.associateBy { p -> p.libraryItemId } },
@@ -135,6 +140,7 @@ class ContinueSeriesPresenter(
       }
       .flowOn(Dispatchers.Default)
       .collect {
+        memoryCacheScopeKey = cacheScopeKey
         memoryCache = it
         cachedItems = it
       }
@@ -142,9 +148,13 @@ class ContinueSeriesPresenter(
 
     val isLoading = cachedItems == null
 
-    val offlineDownloads by remember {
+    var retainedOfflineDownloads by rememberRetained(cacheScopeKey) {
+      mutableStateOf<Map<LibraryItemId, ItemDownloads>>(emptyMap())
+    }
+    val offlineDownloads by remember(cacheScopeKey) {
       downloads.observeByItem()
-    }.collectAsState(emptyMap())
+        .onEach { retainedOfflineDownloads = it }
+    }.collectAsState(retainedOfflineDownloads)
 
     return ContinueSeriesUiState(
       items = cachedItems ?: emptyList(),
@@ -191,12 +201,16 @@ class ContinueSeriesPresenter(
 
   companion object {
     @kotlin.concurrent.Volatile
+    private var memoryCacheScopeKey: String? = null
+
+    @kotlin.concurrent.Volatile
     private var memoryCache: List<ContinueSeriesItem>? = null
 
     @kotlin.concurrent.Volatile
     private var lastRefreshEpochMillis: Long = 0L
 
     internal fun clearMemoryCache() {
+      memoryCacheScopeKey = null
       memoryCache = null
       lastRefreshEpochMillis = 0L
     }

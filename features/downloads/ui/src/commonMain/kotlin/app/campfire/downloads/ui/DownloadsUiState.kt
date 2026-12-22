@@ -7,6 +7,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.model.LibraryItem
+import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.settings.DownloadsSort
 import app.campfire.offline.Download
@@ -24,6 +26,8 @@ data class DownloadsUiState(
   val pendingDelete: DownloadEntry?,
   val audiobookSortMode: DownloadsSort = DownloadsSort.RecentlyPlayed,
   val audiobookSortAscending: Boolean = false,
+  val alternateView: Boolean = false,
+  val progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap(),
   val eventSink: (DownloadsUiEvent) -> Unit,
 ) : CircuitUiState
 

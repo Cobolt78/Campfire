@@ -7,6 +7,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeUiTest
@@ -22,6 +25,7 @@ import app.campfire.audioplayer.test.PlaybackControllerSession
 import app.campfire.audioplayer.test.history.FakePlaybackHistoryRecorder
 import app.campfire.collections.api.ui.AddToCollectionDialog
 import app.campfire.common.compose.LocalWindowSizeClass
+import app.campfire.common.test.mediaProgress
 import app.campfire.common.test.user
 import app.campfire.core.coroutines.CoroutineScopeHolder
 import app.campfire.core.model.LibraryItem
@@ -37,6 +41,7 @@ import app.campfire.libraries.ui.detail.manage.FakeQuickMatchRepository
 import app.campfire.libraries.ui.detail.manage.quickMatcher
 import app.campfire.management.api.match.QuickMatchResult
 import app.campfire.management.api.screen.ItemEditorScreen
+import app.campfire.offline.Download
 import app.campfire.offline.DownloadContent
 import app.campfire.offline.test.FakeDownloads
 import app.campfire.playlists.api.dialog.AddToPlaylistDialog
@@ -417,6 +422,107 @@ class DefaultLibraryItemActionsTest {
     onNodeWithTag("delete_confirm").performClick()
 
     awaitSnackbar("Couldn't delete this. Check your connection and try again.")
+  }
+
+  @Test
+  fun removingDownloadWithConfirmActionsEnabledAsksFirst() = runComposeUiTest {
+    signIn(User.Type.User, delete = false, update = false)
+    libraryViewSettings.confirmActions = true
+    downloads.downloads.value = listOf(Download(DownloadContent.Audiobook(item.id), Download.State.Downloaded))
+    showActions()
+
+    onNodeWithTag("quick_action_remove_download").performClick()
+    waitForIdle()
+
+    onNodeWithText("Delete Download").assertExists()
+    assertThat(downloads.invocations).isEmpty()
+
+    onNodeWithText("Delete").performClick()
+    waitForIdle()
+
+    assertThat(downloads.invocations)
+      .containsExactly(FakeDownloads.Invocation.Delete(DownloadContent.Audiobook(item.id)))
+  }
+
+  @Test
+  fun markingInProgressBookFinishedWithConfirmActionsEnabledAsksFirst() = runComposeUiTest {
+    signIn(User.Type.User, delete = false, update = false)
+    libraryViewSettings.confirmActions = true
+    mediaProgressRepository.progressFlow.value =
+      mediaProgress(libraryItemId = item.id, isFinished = false, progress = 0.4f, currentTime = 400f)
+
+    var trigger by mutableIntStateOf(1)
+    setContent {
+      CompositionLocalProvider(LocalWindowSizeClass provides WindowSizeClass(minWidthDp = 400, minHeightDp = 800)) {
+        ContentWithOverlays {
+          val overlayHost = LocalOverlayHost.current
+          LaunchedEffect(trigger) {
+            if (trigger > 0) {
+              quickActions.take(QuickAction.MarkFinished, item, navigator, overlayHost, snackbarHost)
+            }
+          }
+        }
+      }
+    }
+    waitForIdle()
+
+    onNodeWithText("Mark as Finished").assertExists()
+    onNodeWithText("Cancel").performClick()
+    waitForIdle()
+
+    assertThat(mediaProgressRepository.invocations.filterIsInstance<FakeMediaProgressRepository.Invocation.MarkFinished>())
+      .isEmpty()
+
+    trigger = 2
+    waitForIdle()
+    onNodeWithText("Mark as Finished").assertExists()
+    onNodeWithText("Mark finished").performClick()
+
+    awaitSnackbar("Marked as finished")
+    assertThat(mediaProgressRepository.invocations)
+      .contains(FakeMediaProgressRepository.Invocation.MarkFinished(item.id, null))
+  }
+
+  @Test
+  fun downloadingOnCellularWithWarnOnCellularEnabledAsksFirst() = runComposeUiTest {
+    signIn(User.Type.User, delete = false, update = false)
+    libraryViewSettings.warnOnCellularDownload = true
+    libraryViewSettings.showConfirmDownload = false
+
+    var trigger by mutableIntStateOf(1)
+    setContent {
+      CompositionLocalProvider(LocalWindowSizeClass provides WindowSizeClass(minWidthDp = 400, minHeightDp = 800)) {
+        ContentWithOverlays {
+          val overlayHost = LocalOverlayHost.current
+          LaunchedEffect(trigger) {
+            if (trigger > 0) {
+              quickActions.take(
+                action = QuickAction.Download,
+                item = item,
+                navigator = navigator,
+                overlayHost = overlayHost,
+                snackbarHost = snackbarHost,
+                isCellularOrMetered = true,
+              )
+            }
+          }
+        }
+      }
+    }
+    waitForIdle()
+
+    onNodeWithText("Mobile Data Warning").assertExists()
+    onNodeWithText("Cancel").performClick()
+    waitForIdle()
+    assertThat(downloads.invocations).isEmpty()
+
+    trigger = 2
+    waitForIdle()
+    onNodeWithText("Mobile Data Warning").assertExists()
+    onNodeWithText("Download anyway").performClick()
+    waitForIdle()
+    assertThat(downloads.invocations)
+      .containsExactly(FakeDownloads.Invocation.Download(listOf(DownloadContent.Audiobook(item.id))))
   }
 
   private fun signIn(type: User.Type, delete: Boolean, update: Boolean = true) {

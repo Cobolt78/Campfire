@@ -26,7 +26,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -91,6 +93,8 @@ fun ContinueSeries(
   AttachScrollBehaviorToLocalNavigationBar(scrollBehavior)
   var showSortMenu by remember { mutableStateOf(false) }
   val ptrState = rememberPullToRefreshState()
+  val gridState = rememberLazyGridState()
+  val listState = rememberLazyListState()
 
   Scaffold(
     topBar = {
@@ -186,6 +190,7 @@ fun ContinueSeries(
         else -> {
           if (state.alternateView) {
             LazyVerticalGrid(
+              state = gridState,
               columns = GridCells.Adaptive(minSize = 160.dp),
               modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(
@@ -210,6 +215,7 @@ fun ContinueSeries(
             }
           } else {
             LazyColumn(
+              state = listState,
               modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(
                 top = 8.dp,

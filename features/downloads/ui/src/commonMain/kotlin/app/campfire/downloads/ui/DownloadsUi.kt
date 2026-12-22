@@ -5,6 +5,7 @@ package app.campfire.downloads.ui
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -16,10 +17,12 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -31,11 +34,15 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -56,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -63,6 +71,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import app.campfire.common.compose.CampfireWindowInsets
@@ -71,23 +80,34 @@ import app.campfire.common.compose.icons.rounded.Check
 import app.campfire.common.compose.icons.rounded.DeleteForever
 import app.campfire.common.compose.icons.rounded.DeleteSweep
 import app.campfire.common.compose.icons.rounded.DragIndicator
+import app.campfire.common.compose.icons.rounded.MenuBook
 import app.campfire.common.compose.icons.rounded.MoreVert
+import app.campfire.common.compose.icons.rounded.PlayArrow
 import app.campfire.common.compose.icons.rounded.Settings
 import app.campfire.common.compose.icons.rounded.SortAsc
 import app.campfire.common.compose.icons.rounded.SortDesc
 import app.campfire.common.compose.layout.LocalSnackBarHost
 import app.campfire.common.compose.widgets.CampfireTopAppBar
+import app.campfire.common.compose.widgets.CoverImage
+import app.campfire.common.compose.widgets.ElevatedContentCard
 import app.campfire.common.compose.widgets.EmptyState
 import app.campfire.common.compose.widgets.ErrorListState
 import app.campfire.common.compose.widgets.IconButtonTooltip
 import app.campfire.common.compose.widgets.LoadingListState
+import app.campfire.common.compose.widgets.MediaFinishedIndicator
+import app.campfire.common.compose.widgets.MediaProgressBar
 import app.campfire.common.compose.widgets.NavigationBackButton
+import app.campfire.common.compose.widgets.OfflineStatusIndicator
 import app.campfire.common.compose.widgets.adaptiveEnterAlwaysScrollBehavior
+import app.campfire.common.compose.widgets.placeholderBookPainter
 import app.campfire.common.screens.DownloadsScreen
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.di.UserScope
 import app.campfire.core.extensions.asReadableBytes
 import app.campfire.core.model.LibraryItem
+import app.campfire.core.model.LibraryItemId
+import app.campfire.core.model.MediaProgress
+import app.campfire.core.offline.OfflineStatus
 import app.campfire.core.settings.DownloadsSort
 import app.campfire.downloads.ui.composables.DownloadRow
 import app.campfire.downloads.ui.composables.DownloadSectionHeader
@@ -99,6 +119,8 @@ import campfire.features.downloads.ui.generated.resources.action_delete_all
 import campfire.features.downloads.ui.generated.resources.action_delete_finished
 import campfire.features.downloads.ui.generated.resources.action_download_settings
 import campfire.features.downloads.ui.generated.resources.action_more_options
+import campfire.features.downloads.ui.generated.resources.action_play_download
+import campfire.features.downloads.ui.generated.resources.action_read_download
 import campfire.features.downloads.ui.generated.resources.action_undo_delete
 import campfire.features.downloads.ui.generated.resources.dialog_action_cancel
 import campfire.features.downloads.ui.generated.resources.dialog_action_delete
@@ -230,6 +252,8 @@ fun DownloadsUi(
             state.eventSink(DownloadsUiEvent.ReorderAudiobook(fromKey, toKey))
           },
           onReorderAudiobookStopped = { state.eventSink(DownloadsUiEvent.ReorderAudiobookStopped) },
+          alternateView = state.alternateView,
+          progressByItemId = state.progressByItemId,
           contentPadding = paddingValues,
           gridState = gridState,
         )
@@ -392,6 +416,8 @@ internal fun DownloadList(
   onToggleAudiobookSortDirection: () -> Unit = {},
   onReorderAudiobook: (fromKey: String, toKey: String) -> Unit = { _, _ -> },
   onReorderAudiobookStopped: () -> Unit = {},
+  alternateView: Boolean = false,
+  progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap(),
   gridState: LazyGridState = rememberLazyGridState(),
 ) {
   val sections = content.sections
@@ -436,17 +462,18 @@ internal fun DownloadList(
   }
 
   CompositionLocalProvider(LocalViewConfiguration provides reorderViewConfig) {
+    val itemSpacing = if (alternateView) GridSpacing else RowSpacing
     LazyVerticalGrid(
       state = gridState,
-      columns = GridCells.Adaptive(RowMinWidth),
+      columns = GridCells.Adaptive(if (alternateView) GridCardMinWidth else RowMinWidth),
       contentPadding = PaddingValues(
         start = contentPadding.calculateStartPadding(layoutDirection) + ListPadding,
         end = contentPadding.calculateEndPadding(layoutDirection) + ListPadding,
         top = contentPadding.calculateTopPadding() + RowSpacing,
         bottom = contentPadding.calculateBottomPadding() + ListPadding,
       ),
-      verticalArrangement = Arrangement.spacedBy(RowSpacing),
-      horizontalArrangement = Arrangement.spacedBy(RowSpacing),
+      verticalArrangement = Arrangement.spacedBy(itemSpacing),
+      horizontalArrangement = Arrangement.spacedBy(itemSpacing),
       modifier = modifier.fillMaxSize(),
     ) {
       item(key = "summary", span = { GridItemSpan(maxLineSpan) }, contentType = "summary") {
@@ -460,6 +487,7 @@ internal fun DownloadList(
       fun rows(entries: List<DownloadEntry>) = items(
         items = entries,
         key = { it.key },
+        span = if (alternateView) ({ GridItemSpan(maxLineSpan) }) else null,
         contentType = { "download" },
       ) { entry ->
         DownloadRow(
@@ -507,59 +535,104 @@ internal fun DownloadList(
         items(
           items = sections.audiobooks,
           key = { it.key },
-          contentType = { "download" },
+          contentType = { if (alternateView) "download_grid" else "download" },
         ) { entry ->
           ReorderableItem(reorderGridState, key = entry.key) { isDragging ->
             val interactionSource = remember { MutableInteractionSource() }
-            DownloadRow(
-              entry = entry,
-              onClick = { onClick(entry) },
-              onPlayClick = { onPlayClick(entry) },
-              onRetryClick = { onRetryClick(entry) },
-              onDelete = { onDelete(entry) },
-              offersActions = !isReorderingAudiobooks,
-              swipeToDeleteEnabled = !isReorderingAudiobooks,
-              trailingContentOverride = if (isReorderingAudiobooks) {
-                {
-                  Box(
-                    modifier = with(this@ReorderableItem) {
-                      Modifier
-                        .size(40.dp)
-                        .draggableHandle(
-                          interactionSource = interactionSource,
-                          onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
-                          onDragStopped = {
-                            haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                            onReorderAudiobookStopped()
-                          },
+            val reorderModifier = Modifier
+              .animateItem()
+              .downloadReorderModifier(
+                scope = this@ReorderableItem,
+                enabled = isReorderingAudiobooks,
+                isDragging = isDragging,
+                interactionSource = interactionSource,
+                onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                onDragStopped = {
+                  haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                  onReorderAudiobookStopped()
+                },
+              )
+            if (alternateView) {
+              DownloadedBookGridCard(
+                entry = entry,
+                progress = progressByItemId[entry.libraryItem.id],
+                onClick = { onClick(entry) },
+                onPlayClick = { onPlayClick(entry) },
+                isReordering = isReorderingAudiobooks,
+                dragHandle = if (isReorderingAudiobooks) {
+                  {
+                    Surface(
+                      shape = CircleShape,
+                      color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                      contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) {
+                      Box(
+                        modifier = with(this@ReorderableItem) {
+                          Modifier
+                            .size(32.dp)
+                            .draggableHandle(
+                              interactionSource = interactionSource,
+                              onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                              onDragStopped = {
+                                haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                                onReorderAudiobookStopped()
+                              },
+                            )
+                        },
+                        contentAlignment = Alignment.Center,
+                      ) {
+                        Icon(
+                          imageVector = CampfireIcons.Rounded.DragIndicator,
+                          contentDescription = "Drag to reorder",
+                          modifier = Modifier.size(18.dp),
                         )
-                    },
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Icon(
-                      imageVector = CampfireIcons.Rounded.DragIndicator,
-                      contentDescription = "Drag to reorder",
-                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                      }
+                    }
                   }
-                }
-              } else {
-                null
-              },
-              modifier = Modifier
-                .animateItem()
-                .downloadReorderModifier(
-                  scope = this@ReorderableItem,
-                  enabled = isReorderingAudiobooks,
-                  isDragging = isDragging,
-                  interactionSource = interactionSource,
-                  onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
-                  onDragStopped = {
-                    haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                    onReorderAudiobookStopped()
-                  },
-                ),
-            )
+                } else {
+                  null
+                },
+                modifier = reorderModifier,
+              )
+            } else {
+              DownloadRow(
+                entry = entry,
+                onClick = { onClick(entry) },
+                onPlayClick = { onPlayClick(entry) },
+                onRetryClick = { onRetryClick(entry) },
+                onDelete = { onDelete(entry) },
+                offersActions = !isReorderingAudiobooks,
+                swipeToDeleteEnabled = !isReorderingAudiobooks,
+                trailingContentOverride = if (isReorderingAudiobooks) {
+                  {
+                    Box(
+                      modifier = with(this@ReorderableItem) {
+                        Modifier
+                          .size(40.dp)
+                          .draggableHandle(
+                            interactionSource = interactionSource,
+                            onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                            onDragStopped = {
+                              haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                              onReorderAudiobookStopped()
+                            },
+                          )
+                      },
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Icon(
+                        imageVector = CampfireIcons.Rounded.DragIndicator,
+                        contentDescription = "Drag to reorder",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                  }
+                } else {
+                  null
+                },
+                modifier = reorderModifier,
+              )
+            }
           }
         }
       }
@@ -573,6 +646,7 @@ internal fun DownloadList(
         items(
           items = sections.shows,
           key = { "show:${it.libraryItem.id}" },
+          span = if (alternateView) ({ GridItemSpan(maxLineSpan) }) else null,
           contentType = { "show" },
         ) { show ->
           val deleteTitle = stringResource(
@@ -597,7 +671,24 @@ internal fun DownloadList(
           count = sections.ebooks.size,
           sizeInBytes = sections.ebooks.sumOf { it.sizeInBytes },
         )
-        rows(sections.ebooks)
+        if (alternateView) {
+          items(
+            items = sections.ebooks,
+            key = { it.key },
+            contentType = { "download_grid" },
+          ) { entry ->
+            DownloadedBookGridCard(
+              entry = entry,
+              progress = entry.libraryItem?.id?.let { progressByItemId[it] },
+              onClick = { onClick(entry) },
+              onPlayClick = { onPlayClick(entry) },
+              isReordering = false,
+              modifier = Modifier.animateItem(),
+            )
+          }
+        } else {
+          rows(sections.ebooks)
+        }
       }
 
       if (sections.unavailable.isNotEmpty()) {
@@ -777,8 +868,134 @@ private fun AudiobookReorderToggleBanner(
   }
 }
 
+@Composable
+private fun DownloadedBookGridCard(
+  entry: DownloadEntry,
+  progress: MediaProgress?,
+  onClick: () -> Unit,
+  onPlayClick: () -> Unit,
+  isReordering: Boolean,
+  modifier: Modifier = Modifier,
+  dragHandle: (@Composable () -> Unit)? = null,
+) {
+  val item = entry.libraryItem ?: return
+  val isFinished = progress?.isFinished == true
+  val hasActiveProgress = !isFinished && progress != null && progress.actualProgress > 0f
+
+  ElevatedContentCard(
+    modifier = modifier,
+    onClick = onClick,
+  ) {
+    Column {
+      Box(modifier = Modifier.aspectRatio(1f).fillMaxWidth()) {
+        CoverImage(
+          imageUrl = item.media.coverImageUrl,
+          contentDescription = item.media.metadata.title,
+          placeholder = placeholderBookPainter(),
+          size = Dp.Unspecified,
+          requestSize = Dp.Unspecified,
+          shape = RoundedCornerShape(0.dp),
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+
+        if (isFinished) {
+          MediaFinishedIndicator(
+            size = 20.dp,
+            modifier = Modifier
+              .align(Alignment.TopStart)
+              .padding(8.dp),
+          )
+        }
+
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(8.dp),
+        ) {
+          if (isReordering && dragHandle != null) {
+            dragHandle()
+          } else {
+            OfflineStatusIndicator(
+              status = OfflineStatus.Available,
+              size = 18.dp,
+            )
+          }
+        }
+
+        if (!isReordering) {
+          val reads = entry is DownloadEntry.Ebook
+          val playLabel = stringResource(if (reads) Res.string.action_read_download else Res.string.action_play_download)
+          FilledTonalIconButton(
+            onClick = onPlayClick,
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+              containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+              contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .padding(end = 8.dp, bottom = if (hasActiveProgress) 10.dp else 8.dp)
+              .size(32.dp),
+          ) {
+            Icon(
+              imageVector = if (reads) CampfireIcons.Rounded.MenuBook else CampfireIcons.Rounded.PlayArrow,
+              contentDescription = playLabel,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+
+        if (hasActiveProgress) {
+          MediaProgressBar(
+            mediaProgress = progress!!,
+            trackHeight = 4.dp,
+            modifier = Modifier
+              .align(Alignment.BottomCenter)
+              .fillMaxWidth(),
+          )
+        }
+      }
+
+      Column(modifier = Modifier.padding(12.dp)) {
+        Text(
+          text = entry.title(),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          modifier = Modifier.basicMarquee(),
+        )
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        val subtitle = buildString {
+          item.media.metadata.authorName?.let { append(it) }
+          if (entry.sizeInBytes > 0L) {
+            if (isNotEmpty()) append(" • ")
+            append(entry.sizeInBytes.asReadableBytes())
+          }
+        }
+
+        if (subtitle.isNotEmpty()) {
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            modifier = Modifier.basicMarquee(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
+  }
+}
+
 private val ListPadding = 16.dp
 private val RowSpacing = 8.dp
+private val GridSpacing = 12.dp
 
 /** The narrowest a row gets before the list takes fewer columns: a phone is one column wide. */
 private val RowMinWidth = 340.dp
+
+/** The narrowest a grid card gets in alternate view: a phone shows two columns. */
+private val GridCardMinWidth = 160.dp

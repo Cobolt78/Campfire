@@ -126,7 +126,14 @@ class DefaultLibraryItemActions(
     when (choice) {
       ActionChoice.Dismissed -> Unit
       ActionChoice.SelectMultiple -> selectMultipleCallback?.invoke()
-      is ActionChoice.Quick -> quickActions.take(choice.action, item, navigator, overlayHost, snackbarHost)
+      is ActionChoice.Quick -> quickActions.take(
+        action = choice.action,
+        item = item,
+        navigator = navigator,
+        overlayHost = overlayHost,
+        snackbarHost = snackbarHost,
+        isCellularOrMetered = choice.isCellularOrMetered,
+      )
       is ActionChoice.Picked -> manage(choice.action, item, overlayHost, snackbarHost)
     }
   }

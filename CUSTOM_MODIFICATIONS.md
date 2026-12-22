@@ -3818,3 +3818,49 @@ Eliminates immediate streaming cutoffs on short network dropouts on Android (`Ex
 * `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeController.kt` (new)
 * `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicyTest.kt` (new)
 * `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeControllerTest.kt` (new)
+
+---
+
+## 122. Restore Downloads Alternate Grid View, Continue Series & Card Quick Action Hardening, and Cancellation Propagation Fix (v1.3.4)
+
+### Summary
+Restores the dropped **Continue Series & Downloads Alternate View** setting on the new `v1.3.0` Downloads screen and fixes three additional bugs discovered during the codebase and live phone-logcat audit:
+
+1. **Downloads Screen Alternate Cover-Art Grid View (`DownloadsUiState.kt`, `DownloadsPresenter.kt`, `DownloadsUi.kt`)**:
+   * *Root Cause*: During the `v1.3.0` upstream merge (`e78c174e5`, Dec 7, 2026), upstream replaced `features/libraries/ui/.../downloads/` with the new `features/downloads/ui` module. While custom sorting and drag-and-drop reorder were ported, `observeContinueSeriesAlternateView()` and `DownloadedBookGridCard` were omitted.
+   * Added `alternateView: Boolean = false` and `progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap()` to `DownloadsUiState` and `DownloadList`.
+   * Observed `libraryViewSettings.observeContinueSeriesAlternateView()` synchronously via `.collectAsState()` in `DownloadsPresenter`.
+   * Switched `LazyVerticalGrid` between `GridCells.Adaptive(RowMinWidth)` (`340.dp`) and `GridCells.Adaptive(GridCardMinWidth)` (`160.dp`, 2 columns on phones), keeping `summary`, section headers, reorder hint banner, `inProgress`, `shows`, and `unavailable` rows spanning full width (`GridItemSpan(maxLineSpan)`).
+   * Implemented `DownloadedBookGridCard` for `sections.audiobooks` and `sections.ebooks` with square cover art, `MediaFinishedIndicator`, `MediaProgressBar`, `OfflineStatusIndicator` (or top-end drag handle when reordering), 1-tap play/read action button, marquee title, and marquee `author • size` subtitle.
+2. **Continue Series Screen Hardening (`ContinueSeriesPresenter.kt`, `ContinueSeriesUi.kt`)**:
+   * Switched `observeContinueSeriesAlternateView()` from `.collectAsState(false)` to `.collectAsState()` to eliminate the 1-frame list-view flash when Alternate View is enabled.
+   * Retained `offlineDownloads` across back-navigation with `rememberRetained(cacheScopeKey)` and hoisted `rememberLazyGridState()` / `rememberLazyListState()` in `ContinueSeriesUi.kt` above `PullToRefreshBox` / `when`.
+   * Scoped `companion object` `memoryCache` and `lastRefreshEpochMillis` by `cacheScopeKey = "${currentUser.id}:${currentUser.selectedLibraryId}"` via injected `UserRepository` so switching users or libraries never serves stale cached series.
+3. **Coroutine Cancellation Propagation (`SendRequests.kt`)**:
+   * Live device logcat (`RFCX816WP0Z`, `v1.3.3`) showed repeated `E SendRequests: Unexpected error in trySendRequest` entries with `JobCancellationException`. Added `catch (e: CancellationException) { throw e }` before `catch (t: Throwable)` in `trySendRequest(...)` to preserve Kotlin structured concurrency and stop false error logging.
+4. **Card Quick Action Safeguards (`ItemActionsOverlays.kt`, `DefaultLibraryItemActions.kt`, `ItemQuickActions.kt`)**:
+   * Enforced **Settings → Downloads** safeguards on long-press and right-click card quick actions (mirroring `ExpressiveControlSlot.kt` on Book Details):
+     * `ActionChoice.Quick` now captures `rememberIsCellularOrMeteredChecker()()` at tap time (Button-Action Check Principle) so `QuickAction.Download` honors `warnOnCellularDownload` before `showConfirmDownloadDialog`.
+     * `QuickAction.RemoveDownload` honors `confirmActions` (`"Delete Download"`).
+     * `QuickAction.MarkFinished` honors `confirmActions` (`"Mark as Finished"`) when the item is in progress (`!isFinished && (progress > 0f || currentTime > 0f)`).
+   * Added reusable `OverlayHost.showConfirmActionDialog(...)` helper in `ItemActionsOverlays.kt`.
+5. **Regression Tests**:
+   * `DownloadsPresenterTest.kt`: verified reactive `continueSeriesAlternateView` toggling and `progressByItemId` exposure.
+   * `DownloadsListRenderTest.kt`: added `the whole list in alternate grid view` render test (and provided `LocalContentLayout` in the test wrapper).
+   * `ContinueSeriesPresenterTest.kt`: verified first-frame `alternateView = true` and cache invalidation on library switch.
+   * `SendRequestsTest.kt` (new): verified `CancellationException` rethrow and `IOException` / unexpected `Throwable` wrapping.
+   * `DefaultLibraryItemActionsTest.kt`: verified `confirmActions = true` gates `RemoveDownload` and in-progress `MarkFinished`, and `warnOnCellularDownload = true` gates cellular `Download`.
+
+### Modified / Added Files:
+* `CHANGELOG.md`
+* `CUSTOM_MODIFICATIONS.md`
+* `gradle.properties`
+* `data/network/impl/src/commonMain/kotlin/app/campfire/network/SendRequests.kt`
+* `data/network/impl/src/commonTest/kotlin/app/campfire/network/SendRequestsTest.kt` (new)
+* `features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/{DownloadsPresenter.kt,DownloadsUi.kt,DownloadsUiState.kt}`
+* `features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/DownloadsPresenterTest.kt`
+* `features/downloads/ui/src/jvmTest/kotlin/app/campfire/downloads/ui/DownloadsListRenderTest.kt`
+* `features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/{DefaultLibraryItemActions.kt,ItemActionsOverlays.kt,ItemQuickActions.kt}`
+* `features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt`
+* `features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/{ContinueSeriesPresenter.kt,ContinueSeriesUi.kt}`
+* `features/series/ui/src/commonTest/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenterTest.kt`

@@ -11,17 +11,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
+import app.campfire.common.compose.layout.ContentLayout
+import app.campfire.common.compose.layout.LocalContentLayout
 import app.campfire.common.compose.theme.CampfireTheme
 import app.campfire.core.model.AudioTrack
 import app.campfire.core.model.FileMetadata
+import app.campfire.core.model.LibraryItemId
 import app.campfire.core.model.Media
+import app.campfire.core.model.MediaProgress
 import app.campfire.core.model.PodcastEpisode
 import app.campfire.core.model.preview.libraryItem
+import app.campfire.core.model.preview.mediaProgress
 import app.campfire.downloads.ui.composables.DownloadRow
 import app.campfire.offline.Download
 import app.campfire.offline.DownloadContent
@@ -115,19 +121,65 @@ class DownloadsListRenderTest {
   }
 
   @OptIn(ExperimentalSharedTransitionApi::class)
-  @Composable
-  private fun List(content: DownloadsContent) {
-    PreviewSharedElementTransitionLayout {
-      DownloadList(
-        content = content,
-        onFilterChange = {},
-        onShowClick = {},
-        onDeleteShow = { _, _ -> },
-        onClick = {},
-        onPlayClick = {},
-        onRetryClick = {},
-        onDelete = {},
+  @Test
+  fun `the whole list in alternate grid view`() {
+    val show = libraryItem(id = "podcast")
+    val episodes = (1..2).map { number ->
+      DownloadEntry.Episode(
+        show,
+        episode.copy(id = "episode_$number", title = "Episode $number of the show"),
+        download("podcast").copy(content = DownloadContent.Episode("podcast", "episode_$number")),
       )
+    }
+    val bookTwo = libraryItem(id = "audiobook_2").let { item ->
+      item.copy(media = (item.media as Media.Book).copy(tracks = listOf(m4bTrack)))
+    }
+    val going = DownloadEntry.Book(libraryItem(id = "going"), unfinished.first().download)
+    val ebookEntry = DownloadEntry.Ebook(
+      ebook,
+      download("ebook", contentLength = 18_637L).copy(content = DownloadContent.Ebook("ebook")),
+    )
+    val entries = listOf(
+      going,
+      downloaded.first(),
+      DownloadEntry.Book(bookTwo, download("audiobook_2", contentLength = 250_000_000L)),
+      ebookEntry,
+    ) + episodes + unfinished.takeLast(1)
+    val content = DownloadsContent(entries, entries.summary(), filter = null, sections = entries.asSections())
+    val progress = mapOf(
+      audiobook.id to mediaProgress(isFinished = false, progress = 0.6f).copy(libraryItemId = audiobook.id),
+      bookTwo.id to mediaProgress(isFinished = true).copy(libraryItemId = bookTwo.id),
+    )
+    render("downloads-alternate-grid", height = 1150) {
+      List(content, alternateView = true, progressByItemId = progress)
+    }
+    render("downloads-alternate-grid-wide", width = 900, height = 760) {
+      List(content, alternateView = true, progressByItemId = progress)
+    }
+  }
+
+  @OptIn(ExperimentalSharedTransitionApi::class)
+  @Composable
+  private fun List(
+    content: DownloadsContent,
+    alternateView: Boolean = false,
+    progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap(),
+  ) {
+    PreviewSharedElementTransitionLayout {
+      CompositionLocalProvider(LocalContentLayout provides ContentLayout.Root) {
+        DownloadList(
+          content = content,
+          onFilterChange = {},
+          onShowClick = {},
+          onDeleteShow = { _, _ -> },
+          onClick = {},
+          onPlayClick = {},
+          onRetryClick = {},
+          onDelete = {},
+          alternateView = alternateView,
+          progressByItemId = progressByItemId,
+        )
+      }
     }
   }
 

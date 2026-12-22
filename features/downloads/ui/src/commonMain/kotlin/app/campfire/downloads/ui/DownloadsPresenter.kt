@@ -102,6 +102,10 @@ class DownloadsPresenter(
       libraryViewSettings.observeDownloadsCustomOrder()
     }.collectAsState()
 
+    val alternateView by remember {
+      libraryViewSettings.observeContinueSeriesAlternateView()
+    }.collectAsState()
+
     var activeDragOrder by remember { mutableStateOf<List<String>?>(null) }
 
     var pendingDelete by remember { mutableStateOf<DownloadEntry?>(null) }
@@ -186,6 +190,8 @@ class DownloadsPresenter(
       pendingDelete = pendingDelete,
       audiobookSortMode = sortMode,
       audiobookSortAscending = sortAscending,
+      alternateView = alternateView,
+      progressByItemId = progressByItemId,
     ) { event ->
       when (event) {
         DownloadsUiEvent.Back -> navigator.pop()

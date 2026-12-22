@@ -452,6 +452,37 @@ class DownloadsPresenterTest {
     }
   }
 
+  @Test
+  fun `toggling continueSeriesAlternateView updates state alternateView and exposes progressByItemId`() = runTest {
+    libraryItemRepository.libraryItem = book
+    downloads.downloads.value = listOf(bookDownload)
+    val bookProgress = mediaProgress(isFinished = false, progress = 0.5f).copy(libraryItemId = book.id)
+    mediaProgressRepository.allProgressFlow.value = listOf(bookProgress)
+
+    presenter.test {
+      var state = awaitLoaded()
+      assertThat(state.alternateView).isEqualTo(false)
+      while (state.progressByItemId[book.id] != bookProgress) {
+        state = awaitItem()
+      }
+
+      libraryViewSettings.continueSeriesAlternateView = true
+      var enabledState = awaitItem()
+      while (!enabledState.alternateView) {
+        enabledState = awaitItem()
+      }
+      assertThat(enabledState.alternateView).isEqualTo(true)
+
+      libraryViewSettings.continueSeriesAlternateView = false
+      var disabledState = awaitItem()
+      while (disabledState.alternateView) {
+        disabledState = awaitItem()
+      }
+      assertThat(disabledState.alternateView).isEqualTo(false)
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
   /** The list loaded with [entries], every kind showing. */
   private fun loaded(vararg entries: DownloadEntry): LoadState<DownloadsContent> = LoadState.Loaded(
     DownloadsContent(

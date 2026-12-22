@@ -71,10 +71,12 @@ import app.campfire.common.compose.icons.rounded.QueuePlayNext
 import app.campfire.common.compose.icons.rounded.Replay
 import app.campfire.common.compose.icons.rounded.SelectAll
 import app.campfire.common.compose.icons.rounded.StopCircle
+import app.campfire.common.compose.network.rememberIsCellularOrMeteredChecker
 import app.campfire.common.compose.permission.PermissionState
 import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
 import app.campfire.common.compose.widgets.CoverImage
 import app.campfire.common.compose.widgets.coverImageShape
+import app.campfire.common.compose.widgets.dialog.ConfirmActionDialog
 import app.campfire.common.compose.widgets.dialog.ConfirmDownloadDialog
 import app.campfire.common.compose.widgets.placeholderBookPainter
 import app.campfire.common.compose.widgets.sheets.AdaptiveSheetOverlay
@@ -129,7 +131,10 @@ internal sealed interface ActionChoice {
   data object Dismissed : ActionChoice
   data object SelectMultiple : ActionChoice
   data class Picked(val action: ItemAction) : ActionChoice
-  data class Quick(val action: QuickAction) : ActionChoice
+  data class Quick(
+    val action: QuickAction,
+    val isCellularOrMetered: Boolean = false,
+  ) : ActionChoice
 }
 
 /**
@@ -151,11 +156,12 @@ internal suspend fun OverlayHost.showItemActionsSheet(
       ScreenViewEvent("ItemActions", ScreenType.Overlay)
     }
 
+    val isCellularOrMetered = rememberIsCellularOrMeteredChecker()
     ItemActionsSheet(
       item = model,
       quickActions = quickActions(model),
       actions = actions,
-      onQuickAction = { navigator.finish(ActionChoice.Quick(it)) },
+      onQuickAction = { navigator.finish(ActionChoice.Quick(it, isCellularOrMetered())) },
       onAction = { navigator.finish(ActionChoice.Picked(it)) },
       onSelectMultiple = if (hasSelectMultiple) {
         { navigator.finish(ActionChoice.SelectMultiple) }
@@ -207,6 +213,23 @@ internal suspend fun OverlayHost.showQuickMatchDialog(itemTitle: String, sourceN
 internal suspend fun OverlayHost.showConfirmDownloadDialog(item: LibraryItem): Boolean? {
   return (show(ConfirmDownloadOverlay(item)) as? DownloadAnswer.Download)?.doNotShowAgain
 }
+
+/** Shows a reusable confirmation dialog and returns true only if confirmed. */
+internal suspend fun OverlayHost.showConfirmActionDialog(
+  title: String,
+  message: String,
+  confirmButtonText: String,
+): Boolean = show(
+  DialogOverlay { finish ->
+    ConfirmActionDialog(
+      title = title,
+      message = message,
+      confirmButtonText = confirmButtonText,
+      onConfirm = { finish(true) },
+      onDismissRequest = { finish(false) },
+    )
+  },
+)
 
 /** Offers [item] to a playlist with [dialog], and returns the playlist it went to, if one */
 internal suspend fun OverlayHost.showAddToPlaylistDialog(
@@ -535,6 +558,7 @@ private class ItemActionsMenuOverlay(
   @Composable
   override fun Content(navigator: OverlayNavigator<ActionChoice>) {
     val quick = quickActions(item)
+    val isCellularOrMetered = rememberIsCellularOrMeteredChecker()
     // The pointer is in the window; the overlay may not start at the window's corner
     var origin by remember { mutableStateOf<Offset?>(null) }
     Box(
@@ -557,7 +581,7 @@ private class ItemActionsMenuOverlay(
                   DropdownMenuItem(
                     text = { Text(stringResource(action.description)) },
                     leadingIcon = { Icon(action.icon, contentDescription = null) },
-                    onClick = { navigator.finish(ActionChoice.Quick(action)) },
+                    onClick = { navigator.finish(ActionChoice.Quick(action, isCellularOrMetered())) },
                     modifier = Modifier.testTag(action.testTag),
                   )
                 }

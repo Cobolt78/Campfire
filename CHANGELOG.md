@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.4] - 2026-12-22
+
+### Fixed
+
+- Restored the Continue Series & Downloads Alternate View cover-art grid layout on the Downloads screen (with progress bars, finished badges, 1-tap play/read, and custom drag-and-drop reordering)
+- Fixed Continue Series screen 1-frame layout flash when Alternate View is enabled, preserved scroll position and offline indicators on back-navigation, and scoped its in-memory cache by user and library
+- Enforced Mobile Data Warning (`warnOnCellularDownload`) and Confirm Destructive Actions (`confirmActions`) on long-press and right-click card quick actions
+- Fixed `trySendRequest` swallowing coroutine `CancellationException` into error results and false logcat errors
+
 ## [1.3.3] - 2026-12-20
 
 ### Added

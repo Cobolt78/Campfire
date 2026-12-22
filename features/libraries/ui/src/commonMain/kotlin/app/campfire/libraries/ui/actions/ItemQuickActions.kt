@@ -98,6 +98,7 @@ class ItemQuickActions(
     navigator: Navigator,
     overlayHost: OverlayHost,
     snackbarHost: SnackbarHostState,
+    isCellularOrMetered: Boolean = false,
   ) {
     when (action) {
       is QuickAction.Play -> {
@@ -112,6 +113,14 @@ class ItemQuickActions(
 
       QuickAction.Download -> {
         if (!userRepository.userFlow.value.canDownload) return
+        if (libraryViewSettings.warnOnCellularDownload && isCellularOrMetered) {
+          val proceed = overlayHost.showConfirmActionDialog(
+            title = "Mobile Data Warning",
+            message = "You are currently on a mobile or metered connection. Downloading may result in extra data charges.",
+            confirmButtonText = "Download anyway",
+          )
+          if (!proceed) return
+        }
         if (libraryViewSettings.showConfirmDownload) {
           val doNotShowAgain = overlayHost.showConfirmDownloadDialog(item) ?: return
           libraryViewSettings.showConfirmDownload = !doNotShowAgain
@@ -126,11 +135,30 @@ class ItemQuickActions(
       }
 
       QuickAction.RemoveDownload -> {
+        if (libraryViewSettings.confirmActions) {
+          val proceed = overlayHost.showConfirmActionDialog(
+            title = "Delete Download",
+            message = "Are you sure you want to delete this download from your device?",
+            confirmButtonText = "Delete",
+          )
+          if (!proceed) return
+        }
         Analytics.send(ActionEvent("delete_download", Click, "card"))
         downloads.delete(item.downloadContent)
       }
 
       QuickAction.MarkFinished -> {
+        if (libraryViewSettings.confirmActions) {
+          val currentProgress = mediaProgressRepository.observeProgress(item.id).first() ?: item.userMediaProgress
+          if (currentProgress != null && !currentProgress.isFinished && (currentProgress.progress > 0f || currentProgress.currentTime > 0f)) {
+            val proceed = overlayHost.showConfirmActionDialog(
+              title = "Mark as Finished",
+              message = "You have not completed listening to this item yet. Are you sure you want to mark it as finished?",
+              confirmButtonText = "Mark finished",
+            )
+            if (!proceed) return
+          }
+        }
         Analytics.send(ActionEvent("mark_finished", Click, "card"))
         val isPlaying = sessionsRepository.observePlayingItem().first()?.libraryItemId == item.id
         val scope = coroutineScopeHolder.get()

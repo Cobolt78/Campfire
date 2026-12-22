@@ -11,14 +11,23 @@ index 1e69a3a0b..52e51f41c 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 84398c9e4..df0fbce20 100644
+index 84398c9e4..07f218e87 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -17,7 +17,837 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+@@ -17,7 +17,846 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ### Fixed
  
 -### Other Notes & Contributions
++## [1.3.4] - 2026-12-22
++
++### Fixed
++
++- Restored the Continue Series & Downloads Alternate View cover-art grid layout on the Downloads screen (with progress bars, finished badges, 1-tap play/read, and custom drag-and-drop reordering)
++- Fixed Continue Series screen 1-frame layout flash when Alternate View is enabled, preserved scroll position and offline indicators on back-navigation, and scoped its in-memory cache by user and library
++- Enforced Mobile Data Warning (`warnOnCellularDownload`) and Confirm Destructive Actions (`confirmActions`) on long-press and right-click card quick actions
++- Fixed `trySendRequest` swallowing coroutine `CancellationException` into error results and false logcat errors
++
 +## [1.3.3] - 2026-12-20
 +
 +### Added
@@ -868,10 +877,10 @@ index bdabdd341..4934cd750 100644
  ## Pre-commit Hook
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 000000000..78af035f7
+index 000000000..1fe233c28
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3820 @@
+@@ -0,0 +1,3866 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -4692,6 +4701,52 @@ index 000000000..78af035f7
 +* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeController.kt` (new)
 +* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/CampfireLoadErrorHandlingPolicyTest.kt` (new)
 +* `infra/audioplayer/impl/src/androidHostTest/kotlin/app/campfire/audioplayer/impl/networking/NetworkAutoResumeControllerTest.kt` (new)
++
++---
++
++## 122. Restore Downloads Alternate Grid View, Continue Series & Card Quick Action Hardening, and Cancellation Propagation Fix (v1.3.4)
++
++### Summary
++Restores the dropped **Continue Series & Downloads Alternate View** setting on the new `v1.3.0` Downloads screen and fixes three additional bugs discovered during the codebase and live phone-logcat audit:
++
++1. **Downloads Screen Alternate Cover-Art Grid View (`DownloadsUiState.kt`, `DownloadsPresenter.kt`, `DownloadsUi.kt`)**:
++   * *Root Cause*: During the `v1.3.0` upstream merge (`e78c174e5`, Dec 7, 2026), upstream replaced `features/libraries/ui/.../downloads/` with the new `features/downloads/ui` module. While custom sorting and drag-and-drop reorder were ported, `observeContinueSeriesAlternateView()` and `DownloadedBookGridCard` were omitted.
++   * Added `alternateView: Boolean = false` and `progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap()` to `DownloadsUiState` and `DownloadList`.
++   * Observed `libraryViewSettings.observeContinueSeriesAlternateView()` synchronously via `.collectAsState()` in `DownloadsPresenter`.
++   * Switched `LazyVerticalGrid` between `GridCells.Adaptive(RowMinWidth)` (`340.dp`) and `GridCells.Adaptive(GridCardMinWidth)` (`160.dp`, 2 columns on phones), keeping `summary`, section headers, reorder hint banner, `inProgress`, `shows`, and `unavailable` rows spanning full width (`GridItemSpan(maxLineSpan)`).
++   * Implemented `DownloadedBookGridCard` for `sections.audiobooks` and `sections.ebooks` with square cover art, `MediaFinishedIndicator`, `MediaProgressBar`, `OfflineStatusIndicator` (or top-end drag handle when reordering), 1-tap play/read action button, marquee title, and marquee `author • size` subtitle.
++2. **Continue Series Screen Hardening (`ContinueSeriesPresenter.kt`, `ContinueSeriesUi.kt`)**:
++   * Switched `observeContinueSeriesAlternateView()` from `.collectAsState(false)` to `.collectAsState()` to eliminate the 1-frame list-view flash when Alternate View is enabled.
++   * Retained `offlineDownloads` across back-navigation with `rememberRetained(cacheScopeKey)` and hoisted `rememberLazyGridState()` / `rememberLazyListState()` in `ContinueSeriesUi.kt` above `PullToRefreshBox` / `when`.
++   * Scoped `companion object` `memoryCache` and `lastRefreshEpochMillis` by `cacheScopeKey = "${currentUser.id}:${currentUser.selectedLibraryId}"` via injected `UserRepository` so switching users or libraries never serves stale cached series.
++3. **Coroutine Cancellation Propagation (`SendRequests.kt`)**:
++   * Live device logcat (`RFCX816WP0Z`, `v1.3.3`) showed repeated `E SendRequests: Unexpected error in trySendRequest` entries with `JobCancellationException`. Added `catch (e: CancellationException) { throw e }` before `catch (t: Throwable)` in `trySendRequest(...)` to preserve Kotlin structured concurrency and stop false error logging.
++4. **Card Quick Action Safeguards (`ItemActionsOverlays.kt`, `DefaultLibraryItemActions.kt`, `ItemQuickActions.kt`)**:
++   * Enforced **Settings → Downloads** safeguards on long-press and right-click card quick actions (mirroring `ExpressiveControlSlot.kt` on Book Details):
++     * `ActionChoice.Quick` now captures `rememberIsCellularOrMeteredChecker()()` at tap time (Button-Action Check Principle) so `QuickAction.Download` honors `warnOnCellularDownload` before `showConfirmDownloadDialog`.
++     * `QuickAction.RemoveDownload` honors `confirmActions` (`"Delete Download"`).
++     * `QuickAction.MarkFinished` honors `confirmActions` (`"Mark as Finished"`) when the item is in progress (`!isFinished && (progress > 0f || currentTime > 0f)`).
++   * Added reusable `OverlayHost.showConfirmActionDialog(...)` helper in `ItemActionsOverlays.kt`.
++5. **Regression Tests**:
++   * `DownloadsPresenterTest.kt`: verified reactive `continueSeriesAlternateView` toggling and `progressByItemId` exposure.
++   * `DownloadsListRenderTest.kt`: added `the whole list in alternate grid view` render test (and provided `LocalContentLayout` in the test wrapper).
++   * `ContinueSeriesPresenterTest.kt`: verified first-frame `alternateView = true` and cache invalidation on library switch.
++   * `SendRequestsTest.kt` (new): verified `CancellationException` rethrow and `IOException` / unexpected `Throwable` wrapping.
++   * `DefaultLibraryItemActionsTest.kt`: verified `confirmActions = true` gates `RemoveDownload` and in-progress `MarkFinished`, and `warnOnCellularDownload = true` gates cellular `Download`.
++
++### Modified / Added Files:
++* `CHANGELOG.md`
++* `CUSTOM_MODIFICATIONS.md`
++* `gradle.properties`
++* `data/network/impl/src/commonMain/kotlin/app/campfire/network/SendRequests.kt`
++* `data/network/impl/src/commonTest/kotlin/app/campfire/network/SendRequestsTest.kt` (new)
++* `features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/{DownloadsPresenter.kt,DownloadsUi.kt,DownloadsUiState.kt}`
++* `features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/DownloadsPresenterTest.kt`
++* `features/downloads/ui/src/jvmTest/kotlin/app/campfire/downloads/ui/DownloadsListRenderTest.kt`
++* `features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/{DefaultLibraryItemActions.kt,ItemActionsOverlays.kt,ItemQuickActions.kt}`
++* `features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt`
++* `features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/{ContinueSeriesPresenter.kt,ContinueSeriesUi.kt}`
++* `features/series/ui/src/commonTest/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenterTest.kt`
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 000000000..387259bd6
@@ -12210,12 +12265,23 @@ index ddf7fb207..1420d23c7 100644
        hydratedClientRequest("api/users/$currentUserId/listening-stats")
      }
 diff --git a/data/network/impl/src/commonMain/kotlin/app/campfire/network/SendRequests.kt b/data/network/impl/src/commonMain/kotlin/app/campfire/network/SendRequests.kt
-index 3ea8a32ae..cebc7e336 100644
+index 3ea8a32ae..32934ca0d 100644
 --- a/data/network/impl/src/commonMain/kotlin/app/campfire/network/SendRequests.kt
 +++ b/data/network/impl/src/commonMain/kotlin/app/campfire/network/SendRequests.kt
-@@ -61,6 +61,7 @@ internal suspend inline fun <reified T> trySendRequest(
+@@ -14,6 +14,7 @@ import io.ktor.http.HttpHeaders
+ import io.ktor.http.URLParserException
+ import io.ktor.http.isSuccess
+ import kotlin.coroutines.CoroutineContext
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.IO
+ import kotlinx.coroutines.withContext
+@@ -60,7 +61,10 @@ internal suspend inline fun <reified T> trySendRequest(
+   } catch (e: URLParserException) {
      bark("SendRequests", LogPriority.ERROR, throwable = e) { "Network request failed" }
      Result.failure(e)
++  } catch (e: CancellationException) {
++    throw e
    } catch (t: Throwable) {
 +    bark("SendRequests", LogPriority.ERROR, throwable = t) { "Unexpected error in trySendRequest" }
      Result.failure(t)
@@ -12506,6 +12572,65 @@ index 93843f341..63225640a 100644
    override suspend fun getExtraHeaders(userId: UserId): Map<String, String>? = extraHeaders
    override suspend fun setExtraHeaders(userId: UserId, headers: Map<String, String>) = Unit
    override fun observeExtraHeaders(userId: UserId): Flow<Map<String, String>> = emptyFlow()
+diff --git a/data/network/impl/src/commonTest/kotlin/app/campfire/network/SendRequestsTest.kt b/data/network/impl/src/commonTest/kotlin/app/campfire/network/SendRequestsTest.kt
+new file mode 100644
+index 000000000..0f97c2a94
+--- /dev/null
++++ b/data/network/impl/src/commonTest/kotlin/app/campfire/network/SendRequestsTest.kt
+@@ -0,0 +1,53 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.network
++
++import assertk.assertThat
++import assertk.assertions.isInstanceOf
++import assertk.assertions.isSameInstanceAs
++import assertk.assertions.isTrue
++import kotlin.test.Test
++import kotlin.test.assertFailsWith
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.test.runTest
++import kotlinx.io.IOException
++
++class SendRequestsTest {
++
++  @Test
++  fun trySendRequestRethrowsCancellationException() = runTest {
++    val cancellation = CancellationException("cancelled")
++
++    val thrown = assertFailsWith<CancellationException> {
++      trySendRequest<String>(context = Dispatchers.Unconfined) {
++        throw cancellation
++      }
++    }
++
++    assertThat(thrown).isSameInstanceAs(cancellation)
++  }
++
++  @Test
++  fun trySendRequestReturnsFailureForIOException() = runTest {
++    val ioError = IOException("network down")
++
++    val result = trySendRequest<String>(context = Dispatchers.Unconfined) {
++      throw ioError
++    }
++
++    assertThat(result.isFailure).isTrue()
++    assertThat(result.exceptionOrNull()).isSameInstanceAs(ioError)
++  }
++
++  @Test
++  fun trySendRequestReturnsFailureForUnexpectedThrowable() = runTest {
++    val result = trySendRequest<String>(context = Dispatchers.Unconfined) {
++      throw IllegalStateException("boom")
++    }
++
++    assertThat(result.isFailure).isTrue()
++    assertThat(result.exceptionOrNull()!!).isInstanceOf<IllegalStateException>()
++  }
++}
 diff --git a/data/network/impl/src/commonTest/kotlin/app/campfire/network/di/UserBearerAuthProviderTest.kt b/data/network/impl/src/commonTest/kotlin/app/campfire/network/di/UserBearerAuthProviderTest.kt
 new file mode 100644
 index 000000000..038689f27
@@ -14609,7 +14734,7 @@ index 0ed705089..4509d606d 100644
      }
    }
 diff --git a/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsPresenter.kt b/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsPresenter.kt
-index 42c1abdd4..ec2fda778 100644
+index 42c1abdd4..c7ef756e3 100644
 --- a/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsPresenter.kt
 +++ b/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsPresenter.kt
 @@ -22,17 +22,26 @@ import app.campfire.core.coroutines.CoroutineScopeHolder
@@ -14639,7 +14764,7 @@ index 42c1abdd4..ec2fda778 100644
  import kotlinx.coroutines.launch
  
  @CircuitInject(DownloadsScreen::class, UserScope::class)
-@@ -44,25 +53,56 @@ class DownloadsPresenter(
+@@ -44,25 +53,60 @@ class DownloadsPresenter(
    private val mediaProgressRepository: MediaProgressRepository,
    private val playbackController: PlaybackController,
    private val analytics: Analytics,
@@ -14698,11 +14823,15 @@ index 42c1abdd4..ec2fda778 100644
 +      libraryViewSettings.observeDownloadsCustomOrder()
 +    }.collectAsState()
 +
++    val alternateView by remember {
++      libraryViewSettings.observeContinueSeriesAlternateView()
++    }.collectAsState()
++
 +    var activeDragOrder by remember { mutableStateOf<List<String>?>(null) }
  
      var pendingDelete by remember { mutableStateOf<DownloadEntry?>(null) }
  
-@@ -84,21 +124,52 @@ class DownloadsPresenter(
+@@ -84,21 +128,52 @@ class DownloadsPresenter(
        onDispose { latestPendingDelete?.let(::delete) }
      }
  
@@ -14758,7 +14887,7 @@ index 42c1abdd4..ec2fda778 100644
                finishedBooks = listed.finishedBooks(finishedItemIds),
              ),
            )
-@@ -108,9 +179,13 @@ class DownloadsPresenter(
+@@ -108,9 +183,15 @@ class DownloadsPresenter(
        }
      }
  
@@ -14769,10 +14898,12 @@ index 42c1abdd4..ec2fda778 100644
        pendingDelete = pendingDelete,
 +      audiobookSortMode = sortMode,
 +      audiobookSortAscending = sortAscending,
++      alternateView = alternateView,
++      progressByItemId = progressByItemId,
      ) { event ->
        when (event) {
          DownloadsUiEvent.Back -> navigator.pop()
-@@ -190,6 +265,45 @@ class DownloadsPresenter(
+@@ -190,6 +271,45 @@ class DownloadsPresenter(
              pendingDelete = null
            }
          }
@@ -14819,15 +14950,16 @@ index 42c1abdd4..ec2fda778 100644
      }
    }
 diff --git a/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUi.kt b/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUi.kt
-index 11077a923..5682c2d53 100644
+index 11077a923..f5bb07de2 100644
 --- a/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUi.kt
 +++ b/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUi.kt
-@@ -3,23 +3,34 @@
+@@ -3,35 +3,55 @@
  
  package app.campfire.downloads.ui
  
 +import androidx.compose.animation.core.animateDpAsState
 +import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.foundation.basicMarquee
 +import androidx.compose.foundation.border
 +import androidx.compose.foundation.interaction.MutableInteractionSource
  import androidx.compose.foundation.layout.Arrangement
@@ -14839,10 +14971,12 @@ index 11077a923..5682c2d53 100644
 +import androidx.compose.foundation.layout.Spacer
  import androidx.compose.foundation.layout.WindowInsets
  import androidx.compose.foundation.layout.asPaddingValues
++import androidx.compose.foundation.layout.aspectRatio
  import androidx.compose.foundation.layout.calculateEndPadding
  import androidx.compose.foundation.layout.calculateStartPadding
  import androidx.compose.foundation.layout.fillMaxSize
 +import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
  import androidx.compose.foundation.layout.padding
 +import androidx.compose.foundation.layout.size
  import androidx.compose.foundation.layout.statusBars
@@ -14854,10 +14988,16 @@ index 11077a923..5682c2d53 100644
  import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
  import androidx.compose.foundation.lazy.grid.items
 +import androidx.compose.foundation.lazy.grid.rememberLazyGridState
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
  import androidx.compose.material3.AlertDialog
  import androidx.compose.material3.DropdownMenu
  import androidx.compose.material3.DropdownMenuItem
-@@ -29,9 +40,11 @@ import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.FilledTonalIconButton
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.IconButton
++import androidx.compose.material3.IconButtonDefaults
+ import androidx.compose.material3.MaterialTheme
  import androidx.compose.material3.Scaffold
  import androidx.compose.material3.SnackbarDuration
  import androidx.compose.material3.SnackbarResult
@@ -14869,13 +15009,14 @@ index 11077a923..5682c2d53 100644
  import androidx.compose.runtime.LaunchedEffect
  import androidx.compose.runtime.getValue
  import androidx.compose.runtime.mutableStateOf
-@@ -40,16 +53,28 @@ import androidx.compose.runtime.rememberUpdatedState
+@@ -40,29 +60,55 @@ import androidx.compose.runtime.rememberUpdatedState
  import androidx.compose.runtime.setValue
  import androidx.compose.ui.Alignment
  import androidx.compose.ui.Modifier
 +import androidx.compose.ui.graphics.graphicsLayer
 +import androidx.compose.ui.hapticfeedback.HapticFeedbackType
  import androidx.compose.ui.input.nestedscroll.nestedScroll
++import androidx.compose.ui.layout.ContentScale
 +import androidx.compose.ui.platform.LocalDensity
 +import androidx.compose.ui.platform.LocalHapticFeedback
  import androidx.compose.ui.platform.LocalLayoutDirection
@@ -14883,6 +15024,7 @@ index 11077a923..5682c2d53 100644
 +import androidx.compose.ui.platform.ViewConfiguration
 +import androidx.compose.ui.text.font.FontWeight
  import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.Dp
  import androidx.compose.ui.unit.dp
 +import androidx.compose.ui.zIndex
  import app.campfire.common.compose.CampfireWindowInsets
@@ -14891,22 +15033,48 @@ index 11077a923..5682c2d53 100644
  import app.campfire.common.compose.icons.rounded.DeleteForever
  import app.campfire.common.compose.icons.rounded.DeleteSweep
 +import app.campfire.common.compose.icons.rounded.DragIndicator
++import app.campfire.common.compose.icons.rounded.MenuBook
  import app.campfire.common.compose.icons.rounded.MoreVert
++import app.campfire.common.compose.icons.rounded.PlayArrow
  import app.campfire.common.compose.icons.rounded.Settings
 +import app.campfire.common.compose.icons.rounded.SortAsc
 +import app.campfire.common.compose.icons.rounded.SortDesc
  import app.campfire.common.compose.layout.LocalSnackBarHost
  import app.campfire.common.compose.widgets.CampfireTopAppBar
++import app.campfire.common.compose.widgets.CoverImage
++import app.campfire.common.compose.widgets.ElevatedContentCard
  import app.campfire.common.compose.widgets.EmptyState
-@@ -63,6 +88,7 @@ import app.campfire.core.coroutines.LoadState
+ import app.campfire.common.compose.widgets.ErrorListState
+ import app.campfire.common.compose.widgets.IconButtonTooltip
+ import app.campfire.common.compose.widgets.LoadingListState
++import app.campfire.common.compose.widgets.MediaFinishedIndicator
++import app.campfire.common.compose.widgets.MediaProgressBar
+ import app.campfire.common.compose.widgets.NavigationBackButton
++import app.campfire.common.compose.widgets.OfflineStatusIndicator
+ import app.campfire.common.compose.widgets.adaptiveEnterAlwaysScrollBehavior
++import app.campfire.common.compose.widgets.placeholderBookPainter
+ import app.campfire.common.screens.DownloadsScreen
+ import app.campfire.core.coroutines.LoadState
  import app.campfire.core.di.UserScope
  import app.campfire.core.extensions.asReadableBytes
  import app.campfire.core.model.LibraryItem
++import app.campfire.core.model.LibraryItemId
++import app.campfire.core.model.MediaProgress
++import app.campfire.core.offline.OfflineStatus
 +import app.campfire.core.settings.DownloadsSort
  import app.campfire.downloads.ui.composables.DownloadRow
  import app.campfire.downloads.ui.composables.DownloadSectionHeader
  import app.campfire.downloads.ui.composables.DownloadsSummaryHeader
-@@ -93,6 +119,10 @@ import campfire.features.downloads.ui.generated.resources.downloads_title
+@@ -73,6 +119,8 @@ import campfire.features.downloads.ui.generated.resources.action_delete_all
+ import campfire.features.downloads.ui.generated.resources.action_delete_finished
+ import campfire.features.downloads.ui.generated.resources.action_download_settings
+ import campfire.features.downloads.ui.generated.resources.action_more_options
++import campfire.features.downloads.ui.generated.resources.action_play_download
++import campfire.features.downloads.ui.generated.resources.action_read_download
+ import campfire.features.downloads.ui.generated.resources.action_undo_delete
+ import campfire.features.downloads.ui.generated.resources.dialog_action_cancel
+ import campfire.features.downloads.ui.generated.resources.dialog_action_delete
+@@ -93,6 +141,10 @@ import campfire.features.downloads.ui.generated.resources.downloads_title
  import campfire.features.downloads.ui.generated.resources.downloads_unknown_podcast
  import com.slack.circuit.codegen.annotations.CircuitInject
  import org.jetbrains.compose.resources.StringResource
@@ -14917,7 +15085,7 @@ index 11077a923..5682c2d53 100644
  import org.jetbrains.compose.resources.pluralStringResource
  import org.jetbrains.compose.resources.stringResource
  
-@@ -121,6 +151,7 @@ fun DownloadsUi(
+@@ -121,6 +173,7 @@ fun DownloadsUi(
    }
  
    val scrollBehavior = adaptiveEnterAlwaysScrollBehavior()
@@ -14925,7 +15093,7 @@ index 11077a923..5682c2d53 100644
    Scaffold(
      topBar = {
        CampfireTopAppBar(
-@@ -191,7 +222,16 @@ fun DownloadsUi(
+@@ -191,7 +244,18 @@ fun DownloadsUi(
            onPlayClick = { state.eventSink(DownloadsUiEvent.PlayClick(it)) },
            onRetryClick = { state.eventSink(DownloadsUiEvent.RetryDownload(it)) },
            onDelete = { state.eventSink(DownloadsUiEvent.DeleteDownload(it)) },
@@ -14937,12 +15105,14 @@ index 11077a923..5682c2d53 100644
 +            state.eventSink(DownloadsUiEvent.ReorderAudiobook(fromKey, toKey))
 +          },
 +          onReorderAudiobookStopped = { state.eventSink(DownloadsUiEvent.ReorderAudiobookStopped) },
++          alternateView = state.alternateView,
++          progressByItemId = state.progressByItemId,
            contentPadding = paddingValues,
 +          gridState = gridState,
          )
        }
      }
-@@ -346,117 +386,397 @@ internal fun DownloadList(
+@@ -346,119 +410,592 @@ internal fun DownloadList(
    onDelete: (DownloadEntry) -> Unit,
    modifier: Modifier = Modifier,
    contentPadding: PaddingValues = PaddingValues(),
@@ -14952,6 +15122,8 @@ index 11077a923..5682c2d53 100644
 +  onToggleAudiobookSortDirection: () -> Unit = {},
 +  onReorderAudiobook: (fromKey: String, toKey: String) -> Unit = { _, _ -> },
 +  onReorderAudiobookStopped: () -> Unit = {},
++  alternateView: Boolean = false,
++  progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap(),
 +  gridState: LazyGridState = rememberLazyGridState(),
  ) {
    val sections = content.sections
@@ -15055,17 +15227,18 @@ index 11077a923..5682c2d53 100644
 -          Res.string.dialog_delete_show_title,
 -          show.libraryItem.media.metadata.title ?: stringResource(Res.string.downloads_unknown_podcast),
 +  CompositionLocalProvider(LocalViewConfiguration provides reorderViewConfig) {
++    val itemSpacing = if (alternateView) GridSpacing else RowSpacing
 +    LazyVerticalGrid(
 +      state = gridState,
-+      columns = GridCells.Adaptive(RowMinWidth),
++      columns = GridCells.Adaptive(if (alternateView) GridCardMinWidth else RowMinWidth),
 +      contentPadding = PaddingValues(
 +        start = contentPadding.calculateStartPadding(layoutDirection) + ListPadding,
 +        end = contentPadding.calculateEndPadding(layoutDirection) + ListPadding,
 +        top = contentPadding.calculateTopPadding() + RowSpacing,
 +        bottom = contentPadding.calculateBottomPadding() + ListPadding,
 +      ),
-+      verticalArrangement = Arrangement.spacedBy(RowSpacing),
-+      horizontalArrangement = Arrangement.spacedBy(RowSpacing),
++      verticalArrangement = Arrangement.spacedBy(itemSpacing),
++      horizontalArrangement = Arrangement.spacedBy(itemSpacing),
 +      modifier = modifier.fillMaxSize(),
 +    ) {
 +      item(key = "summary", span = { GridItemSpan(maxLineSpan) }, contentType = "summary") {
@@ -15086,6 +15259,7 @@ index 11077a923..5682c2d53 100644
 +      fun rows(entries: List<DownloadEntry>) = items(
 +        items = entries,
 +        key = { it.key },
++        span = if (alternateView) ({ GridItemSpan(maxLineSpan) }) else null,
 +        contentType = { "download" },
 +      ) { entry ->
 +        DownloadRow(
@@ -15149,59 +15323,104 @@ index 11077a923..5682c2d53 100644
 +        items(
 +          items = sections.audiobooks,
 +          key = { it.key },
-+          contentType = { "download" },
++          contentType = { if (alternateView) "download_grid" else "download" },
 +        ) { entry ->
 +          ReorderableItem(reorderGridState, key = entry.key) { isDragging ->
 +            val interactionSource = remember { MutableInteractionSource() }
-+            DownloadRow(
-+              entry = entry,
-+              onClick = { onClick(entry) },
-+              onPlayClick = { onPlayClick(entry) },
-+              onRetryClick = { onRetryClick(entry) },
-+              onDelete = { onDelete(entry) },
-+              offersActions = !isReorderingAudiobooks,
-+              swipeToDeleteEnabled = !isReorderingAudiobooks,
-+              trailingContentOverride = if (isReorderingAudiobooks) {
-+                {
-+                  Box(
-+                    modifier = with(this@ReorderableItem) {
-+                      Modifier
-+                        .size(40.dp)
-+                        .draggableHandle(
-+                          interactionSource = interactionSource,
-+                          onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
-+                          onDragStopped = {
-+                            haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-+                            onReorderAudiobookStopped()
-+                          },
++            val reorderModifier = Modifier
++              .animateItem()
++              .downloadReorderModifier(
++                scope = this@ReorderableItem,
++                enabled = isReorderingAudiobooks,
++                isDragging = isDragging,
++                interactionSource = interactionSource,
++                onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
++                onDragStopped = {
++                  haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
++                  onReorderAudiobookStopped()
++                },
++              )
++            if (alternateView) {
++              DownloadedBookGridCard(
++                entry = entry,
++                progress = progressByItemId[entry.libraryItem.id],
++                onClick = { onClick(entry) },
++                onPlayClick = { onPlayClick(entry) },
++                isReordering = isReorderingAudiobooks,
++                dragHandle = if (isReorderingAudiobooks) {
++                  {
++                    Surface(
++                      shape = CircleShape,
++                      color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
++                      contentColor = MaterialTheme.colorScheme.onSurface,
++                    ) {
++                      Box(
++                        modifier = with(this@ReorderableItem) {
++                          Modifier
++                            .size(32.dp)
++                            .draggableHandle(
++                              interactionSource = interactionSource,
++                              onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
++                              onDragStopped = {
++                                haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
++                                onReorderAudiobookStopped()
++                              },
++                            )
++                        },
++                        contentAlignment = Alignment.Center,
++                      ) {
++                        Icon(
++                          imageVector = CampfireIcons.Rounded.DragIndicator,
++                          contentDescription = "Drag to reorder",
++                          modifier = Modifier.size(18.dp),
 +                        )
-+                    },
-+                    contentAlignment = Alignment.Center,
-+                  ) {
-+                    Icon(
-+                      imageVector = CampfireIcons.Rounded.DragIndicator,
-+                      contentDescription = "Drag to reorder",
-+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-+                    )
++                      }
++                    }
 +                  }
-+                }
-+              } else {
-+                null
-+              },
-+              modifier = Modifier
-+                .animateItem()
-+                .downloadReorderModifier(
-+                  scope = this@ReorderableItem,
-+                  enabled = isReorderingAudiobooks,
-+                  isDragging = isDragging,
-+                  interactionSource = interactionSource,
-+                  onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
-+                  onDragStopped = {
-+                    haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-+                    onReorderAudiobookStopped()
-+                  },
-+                ),
-+            )
++                } else {
++                  null
++                },
++                modifier = reorderModifier,
++              )
++            } else {
++              DownloadRow(
++                entry = entry,
++                onClick = { onClick(entry) },
++                onPlayClick = { onPlayClick(entry) },
++                onRetryClick = { onRetryClick(entry) },
++                onDelete = { onDelete(entry) },
++                offersActions = !isReorderingAudiobooks,
++                swipeToDeleteEnabled = !isReorderingAudiobooks,
++                trailingContentOverride = if (isReorderingAudiobooks) {
++                  {
++                    Box(
++                      modifier = with(this@ReorderableItem) {
++                        Modifier
++                          .size(40.dp)
++                          .draggableHandle(
++                            interactionSource = interactionSource,
++                            onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
++                            onDragStopped = {
++                              haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
++                              onReorderAudiobookStopped()
++                            },
++                          )
++                      },
++                      contentAlignment = Alignment.Center,
++                    ) {
++                      Icon(
++                        imageVector = CampfireIcons.Rounded.DragIndicator,
++                        contentDescription = "Drag to reorder",
++                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
++                      )
++                    }
++                  }
++                } else {
++                  null
++                },
++                modifier = reorderModifier,
++              )
++            }
 +          }
 +        }
 +      }
@@ -15215,6 +15434,7 @@ index 11077a923..5682c2d53 100644
 +        items(
 +          items = sections.shows,
 +          key = { "show:${it.libraryItem.id}" },
++          span = if (alternateView) ({ GridItemSpan(maxLineSpan) }) else null,
 +          contentType = { "show" },
 +        ) { show ->
 +          val deleteTitle = stringResource(
@@ -15239,7 +15459,24 @@ index 11077a923..5682c2d53 100644
 +          count = sections.ebooks.size,
 +          sizeInBytes = sections.ebooks.sumOf { it.sizeInBytes },
 +        )
-+        rows(sections.ebooks)
++        if (alternateView) {
++          items(
++            items = sections.ebooks,
++            key = { it.key },
++            contentType = { "download_grid" },
++          ) { entry ->
++            DownloadedBookGridCard(
++              entry = entry,
++              progress = entry.libraryItem?.id?.let { progressByItemId[it] },
++              onClick = { onClick(entry) },
++              onPlayClick = { onPlayClick(entry) },
++              isReordering = false,
++              modifier = Modifier.animateItem(),
++            )
++          }
++        } else {
++          rows(sections.ebooks)
++        }
 +      }
 +
 +      if (sections.unavailable.isNotEmpty()) {
@@ -15268,10 +15505,10 @@ index 11077a923..5682c2d53 100644
        sizeInBytes = sizeInBytes,
        modifier = Modifier.animateItem(),
 +      trailingContent = trailingContent,
-     )
-   }
- }
- 
++    )
++  }
++}
++
 +@Composable
 +private fun AudiobookSortControl(
 +  sortMode: DownloadsSort,
@@ -15372,10 +15609,10 @@ index 11077a923..5682c2d53 100644
 +      interactionSource = interactionSource,
 +      onDragStarted = { onDragStarted() },
 +      onDragStopped = onDragStopped,
-+    )
-+  }
-+}
-+
+     )
+   }
+ }
+ 
 +@Composable
 +private fun AudiobookReorderToggleBanner(
 +  isReordering: Boolean,
@@ -15420,31 +15657,164 @@ index 11077a923..5682c2d53 100644
 +  }
 +}
 +
++@Composable
++private fun DownloadedBookGridCard(
++  entry: DownloadEntry,
++  progress: MediaProgress?,
++  onClick: () -> Unit,
++  onPlayClick: () -> Unit,
++  isReordering: Boolean,
++  modifier: Modifier = Modifier,
++  dragHandle: (@Composable () -> Unit)? = null,
++) {
++  val item = entry.libraryItem ?: return
++  val isFinished = progress?.isFinished == true
++  val hasActiveProgress = !isFinished && progress != null && progress.actualProgress > 0f
++
++  ElevatedContentCard(
++    modifier = modifier,
++    onClick = onClick,
++  ) {
++    Column {
++      Box(modifier = Modifier.aspectRatio(1f).fillMaxWidth()) {
++        CoverImage(
++          imageUrl = item.media.coverImageUrl,
++          contentDescription = item.media.metadata.title,
++          placeholder = placeholderBookPainter(),
++          size = Dp.Unspecified,
++          requestSize = Dp.Unspecified,
++          shape = RoundedCornerShape(0.dp),
++          contentScale = ContentScale.Crop,
++          modifier = Modifier.fillMaxSize(),
++        )
++
++        if (isFinished) {
++          MediaFinishedIndicator(
++            size = 20.dp,
++            modifier = Modifier
++              .align(Alignment.TopStart)
++              .padding(8.dp),
++          )
++        }
++
++        Box(
++          modifier = Modifier
++            .align(Alignment.TopEnd)
++            .padding(8.dp),
++        ) {
++          if (isReordering && dragHandle != null) {
++            dragHandle()
++          } else {
++            OfflineStatusIndicator(
++              status = OfflineStatus.Available,
++              size = 18.dp,
++            )
++          }
++        }
++
++        if (!isReordering) {
++          val reads = entry is DownloadEntry.Ebook
++          val playLabel = stringResource(if (reads) Res.string.action_read_download else Res.string.action_play_download)
++          FilledTonalIconButton(
++            onClick = onPlayClick,
++            shape = CircleShape,
++            colors = IconButtonDefaults.filledTonalIconButtonColors(
++              containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
++              contentColor = MaterialTheme.colorScheme.onSurface,
++            ),
++            modifier = Modifier
++              .align(Alignment.BottomEnd)
++              .padding(end = 8.dp, bottom = if (hasActiveProgress) 10.dp else 8.dp)
++              .size(32.dp),
++          ) {
++            Icon(
++              imageVector = if (reads) CampfireIcons.Rounded.MenuBook else CampfireIcons.Rounded.PlayArrow,
++              contentDescription = playLabel,
++              modifier = Modifier.size(18.dp),
++            )
++          }
++        }
++
++        if (hasActiveProgress) {
++          MediaProgressBar(
++            mediaProgress = progress!!,
++            trackHeight = 4.dp,
++            modifier = Modifier
++              .align(Alignment.BottomCenter)
++              .fillMaxWidth(),
++          )
++        }
++      }
++
++      Column(modifier = Modifier.padding(12.dp)) {
++        Text(
++          text = entry.title(),
++          style = MaterialTheme.typography.titleSmall,
++          fontWeight = FontWeight.SemiBold,
++          maxLines = 1,
++          modifier = Modifier.basicMarquee(),
++        )
++
++        Spacer(modifier = Modifier.height(2.dp))
++
++        val subtitle = buildString {
++          item.media.metadata.authorName?.let { append(it) }
++          if (entry.sizeInBytes > 0L) {
++            if (isNotEmpty()) append(" • ")
++            append(entry.sizeInBytes.asReadableBytes())
++          }
++        }
++
++        if (subtitle.isNotEmpty()) {
++          Text(
++            text = subtitle,
++            style = MaterialTheme.typography.bodySmall,
++            maxLines = 1,
++            modifier = Modifier.basicMarquee(),
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++          )
++        }
++      }
++    }
++  }
++}
++
  private val ListPadding = 16.dp
  private val RowSpacing = 8.dp
++private val GridSpacing = 12.dp
  
+ /** The narrowest a row gets before the list takes fewer columns: a phone is one column wide. */
+ private val RowMinWidth = 340.dp
++
++/** The narrowest a grid card gets in alternate view: a phone shows two columns. */
++private val GridCardMinWidth = 160.dp
 diff --git a/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUiState.kt b/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUiState.kt
-index 8094bf9e5..4a986a2a0 100644
+index 8094bf9e5..1975f560e 100644
 --- a/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUiState.kt
 +++ b/features/downloads/ui/src/commonMain/kotlin/app/campfire/downloads/ui/DownloadsUiState.kt
-@@ -8,6 +8,7 @@ import androidx.compose.runtime.Stable
+@@ -7,7 +7,10 @@ import androidx.compose.runtime.Immutable
+ import androidx.compose.runtime.Stable
  import app.campfire.core.coroutines.LoadState
  import app.campfire.core.model.LibraryItem
++import app.campfire.core.model.LibraryItemId
++import app.campfire.core.model.MediaProgress
  import app.campfire.core.model.PodcastEpisode
 +import app.campfire.core.settings.DownloadsSort
  import app.campfire.offline.Download
  import com.slack.circuit.runtime.CircuitUiEvent
  import com.slack.circuit.runtime.CircuitUiState
-@@ -21,6 +22,8 @@ data class DownloadsUiState(
+@@ -21,6 +24,10 @@ data class DownloadsUiState(
     * this device on [DownloadsUiEvent.CommitDelete], when another is deleted, or on leaving.
     */
    val pendingDelete: DownloadEntry?,
 +  val audiobookSortMode: DownloadsSort = DownloadsSort.RecentlyPlayed,
 +  val audiobookSortAscending: Boolean = false,
++  val alternateView: Boolean = false,
++  val progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap(),
    val eventSink: (DownloadsUiEvent) -> Unit,
  ) : CircuitUiState
  
-@@ -121,4 +124,8 @@ sealed interface DownloadsUiEvent : CircuitUiEvent {
+@@ -121,4 +128,8 @@ sealed interface DownloadsUiEvent : CircuitUiEvent {
  
    /** Removes the [DownloadsUiState.pendingDelete] from this device, now it can't be undone. */
    data class CommitDelete(val entry: DownloadEntry) : DownloadsUiEvent
@@ -15589,7 +15959,7 @@ index 34c9d5f7a..018a4e517 100644
  
  private const val LOOKUP_MS = 300L
 diff --git a/features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/DownloadsPresenterTest.kt b/features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/DownloadsPresenterTest.kt
-index c2d82559d..1a0dce1fe 100644
+index c2d82559d..73cd90f47 100644
 --- a/features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/DownloadsPresenterTest.kt
 +++ b/features/downloads/ui/src/commonTest/kotlin/app/campfire/downloads/ui/DownloadsPresenterTest.kt
 @@ -3,6 +3,10 @@
@@ -15649,7 +16019,7 @@ index c2d82559d..1a0dce1fe 100644
      userScope = CoroutineScopeHolder { userScope },
    )
  
-@@ -371,6 +384,74 @@ class DownloadsPresenterTest {
+@@ -371,6 +384,105 @@ class DownloadsPresenterTest {
      }
    }
  
@@ -15721,9 +16091,146 @@ index c2d82559d..1a0dce1fe 100644
 +    }
 +  }
 +
++  @Test
++  fun `toggling continueSeriesAlternateView updates state alternateView and exposes progressByItemId`() = runTest {
++    libraryItemRepository.libraryItem = book
++    downloads.downloads.value = listOf(bookDownload)
++    val bookProgress = mediaProgress(isFinished = false, progress = 0.5f).copy(libraryItemId = book.id)
++    mediaProgressRepository.allProgressFlow.value = listOf(bookProgress)
++
++    presenter.test {
++      var state = awaitLoaded()
++      assertThat(state.alternateView).isEqualTo(false)
++      while (state.progressByItemId[book.id] != bookProgress) {
++        state = awaitItem()
++      }
++
++      libraryViewSettings.continueSeriesAlternateView = true
++      var enabledState = awaitItem()
++      while (!enabledState.alternateView) {
++        enabledState = awaitItem()
++      }
++      assertThat(enabledState.alternateView).isEqualTo(true)
++
++      libraryViewSettings.continueSeriesAlternateView = false
++      var disabledState = awaitItem()
++      while (disabledState.alternateView) {
++        disabledState = awaitItem()
++      }
++      assertThat(disabledState.alternateView).isEqualTo(false)
++      cancelAndIgnoreRemainingEvents()
++    }
++  }
++
    /** The list loaded with [entries], every kind showing. */
    private fun loaded(vararg entries: DownloadEntry): LoadState<DownloadsContent> = LoadState.Loaded(
      DownloadsContent(
+diff --git a/features/downloads/ui/src/jvmTest/kotlin/app/campfire/downloads/ui/DownloadsListRenderTest.kt b/features/downloads/ui/src/jvmTest/kotlin/app/campfire/downloads/ui/DownloadsListRenderTest.kt
+index 8239962dc..de17707a5 100644
+--- a/features/downloads/ui/src/jvmTest/kotlin/app/campfire/downloads/ui/DownloadsListRenderTest.kt
++++ b/features/downloads/ui/src/jvmTest/kotlin/app/campfire/downloads/ui/DownloadsListRenderTest.kt
+@@ -11,17 +11,23 @@ import androidx.compose.foundation.layout.padding
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Surface
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.ui.ImageComposeScene
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.unit.Density
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.use
++import app.campfire.common.compose.layout.ContentLayout
++import app.campfire.common.compose.layout.LocalContentLayout
+ import app.campfire.common.compose.theme.CampfireTheme
+ import app.campfire.core.model.AudioTrack
+ import app.campfire.core.model.FileMetadata
++import app.campfire.core.model.LibraryItemId
+ import app.campfire.core.model.Media
++import app.campfire.core.model.MediaProgress
+ import app.campfire.core.model.PodcastEpisode
+ import app.campfire.core.model.preview.libraryItem
++import app.campfire.core.model.preview.mediaProgress
+ import app.campfire.downloads.ui.composables.DownloadRow
+ import app.campfire.offline.Download
+ import app.campfire.offline.DownloadContent
+@@ -114,20 +120,66 @@ class DownloadsListRenderTest {
+     render("downloads-sections-wide", width = 900, height = 760) { List(content) }
+   }
+ 
++  @OptIn(ExperimentalSharedTransitionApi::class)
++  @Test
++  fun `the whole list in alternate grid view`() {
++    val show = libraryItem(id = "podcast")
++    val episodes = (1..2).map { number ->
++      DownloadEntry.Episode(
++        show,
++        episode.copy(id = "episode_$number", title = "Episode $number of the show"),
++        download("podcast").copy(content = DownloadContent.Episode("podcast", "episode_$number")),
++      )
++    }
++    val bookTwo = libraryItem(id = "audiobook_2").let { item ->
++      item.copy(media = (item.media as Media.Book).copy(tracks = listOf(m4bTrack)))
++    }
++    val going = DownloadEntry.Book(libraryItem(id = "going"), unfinished.first().download)
++    val ebookEntry = DownloadEntry.Ebook(
++      ebook,
++      download("ebook", contentLength = 18_637L).copy(content = DownloadContent.Ebook("ebook")),
++    )
++    val entries = listOf(
++      going,
++      downloaded.first(),
++      DownloadEntry.Book(bookTwo, download("audiobook_2", contentLength = 250_000_000L)),
++      ebookEntry,
++    ) + episodes + unfinished.takeLast(1)
++    val content = DownloadsContent(entries, entries.summary(), filter = null, sections = entries.asSections())
++    val progress = mapOf(
++      audiobook.id to mediaProgress(isFinished = false, progress = 0.6f).copy(libraryItemId = audiobook.id),
++      bookTwo.id to mediaProgress(isFinished = true).copy(libraryItemId = bookTwo.id),
++    )
++    render("downloads-alternate-grid", height = 1150) {
++      List(content, alternateView = true, progressByItemId = progress)
++    }
++    render("downloads-alternate-grid-wide", width = 900, height = 760) {
++      List(content, alternateView = true, progressByItemId = progress)
++    }
++  }
++
+   @OptIn(ExperimentalSharedTransitionApi::class)
+   @Composable
+-  private fun List(content: DownloadsContent) {
++  private fun List(
++    content: DownloadsContent,
++    alternateView: Boolean = false,
++    progressByItemId: Map<LibraryItemId, MediaProgress> = emptyMap(),
++  ) {
+     PreviewSharedElementTransitionLayout {
+-      DownloadList(
+-        content = content,
+-        onFilterChange = {},
+-        onShowClick = {},
+-        onDeleteShow = { _, _ -> },
+-        onClick = {},
+-        onPlayClick = {},
+-        onRetryClick = {},
+-        onDelete = {},
+-      )
++      CompositionLocalProvider(LocalContentLayout provides ContentLayout.Root) {
++        DownloadList(
++          content = content,
++          onFilterChange = {},
++          onShowClick = {},
++          onDeleteShow = { _, _ -> },
++          onClick = {},
++          onPlayClick = {},
++          onRetryClick = {},
++          onDelete = {},
++          alternateView = alternateView,
++          progressByItemId = progressByItemId,
++        )
++      }
+     }
+   }
+ 
 diff --git a/features/filters/ui/src/commonMain/composeResources/values/filters_ui_strings.xml b/features/filters/ui/src/commonMain/composeResources/values/filters_ui_strings.xml
 index 04dedfdae..f3240c1ba 100644
 --- a/features/filters/ui/src/commonMain/composeResources/values/filters_ui_strings.xml
@@ -18904,10 +19411,10 @@ index af0ce4bb8..d99446978 100644
          implementation(libs.swatchbuckler.coil)
          implementation(libs.androidx.paging.common)
 diff --git a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActions.kt b/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActions.kt
-index 5e1080523..dcf85ca2e 100644
+index 5e1080523..d60023c24 100644
 --- a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActions.kt
 +++ b/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActions.kt
-@@ -99,19 +99,33 @@ class DefaultLibraryItemActions(
+@@ -99,20 +99,41 @@ class DefaultLibraryItemActions(
      pointer: Offset?,
      overlayHost: OverlayHost,
      snackbarHost: SnackbarHostState,
@@ -18939,31 +19446,53 @@ index 5e1080523..dcf85ca2e 100644
  
      when (choice) {
        ActionChoice.Dismissed -> Unit
+-      is ActionChoice.Quick -> quickActions.take(choice.action, item, navigator, overlayHost, snackbarHost)
 +      ActionChoice.SelectMultiple -> selectMultipleCallback?.invoke()
-       is ActionChoice.Quick -> quickActions.take(choice.action, item, navigator, overlayHost, snackbarHost)
++      is ActionChoice.Quick -> quickActions.take(
++        action = choice.action,
++        item = item,
++        navigator = navigator,
++        overlayHost = overlayHost,
++        snackbarHost = snackbarHost,
++        isCellularOrMetered = choice.isCellularOrMetered,
++      )
        is ActionChoice.Picked -> manage(choice.action, item, overlayHost, snackbarHost)
      }
+   }
 diff --git a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemActionsOverlays.kt b/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemActionsOverlays.kt
-index fcdd4bca9..f4be9a58c 100644
+index fcdd4bca9..9a3c7d19b 100644
 --- a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemActionsOverlays.kt
 +++ b/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemActionsOverlays.kt
-@@ -69,6 +69,7 @@ import app.campfire.common.compose.icons.rounded.PlaylistAdd
+@@ -69,11 +69,14 @@ import app.campfire.common.compose.icons.rounded.PlaylistAdd
  import app.campfire.common.compose.icons.rounded.PlaylistAddCheck
  import app.campfire.common.compose.icons.rounded.QueuePlayNext
  import app.campfire.common.compose.icons.rounded.Replay
 +import app.campfire.common.compose.icons.rounded.SelectAll
  import app.campfire.common.compose.icons.rounded.StopCircle
++import app.campfire.common.compose.network.rememberIsCellularOrMeteredChecker
  import app.campfire.common.compose.permission.PermissionState
  import app.campfire.common.compose.permission.rememberPostNotificationPermissionState
-@@ -126,6 +127,7 @@ import org.jetbrains.compose.resources.stringResource
+ import app.campfire.common.compose.widgets.CoverImage
+ import app.campfire.common.compose.widgets.coverImageShape
++import app.campfire.common.compose.widgets.dialog.ConfirmActionDialog
+ import app.campfire.common.compose.widgets.dialog.ConfirmDownloadDialog
+ import app.campfire.common.compose.widgets.placeholderBookPainter
+ import app.campfire.common.compose.widgets.sheets.AdaptiveSheetOverlay
+@@ -126,8 +129,12 @@ import org.jetbrains.compose.resources.stringResource
  /** What was picked from an item's actions, or none when they were put away. */
  internal sealed interface ActionChoice {
    data object Dismissed : ActionChoice
 +  data object SelectMultiple : ActionChoice
    data class Picked(val action: ItemAction) : ActionChoice
-   data class Quick(val action: QuickAction) : ActionChoice
+-  data class Quick(val action: QuickAction) : ActionChoice
++  data class Quick(
++    val action: QuickAction,
++    val isCellularOrMetered: Boolean = false,
++  ) : ActionChoice
  }
-@@ -138,6 +140,7 @@ internal suspend fun OverlayHost.showItemActionsSheet(
+ 
+ /**
+@@ -138,6 +145,7 @@ internal suspend fun OverlayHost.showItemActionsSheet(
    item: LibraryItem,
    quickActions: @Composable (LibraryItem) -> List<QuickAction>,
    actions: List<ItemAction>,
@@ -18971,9 +19500,17 @@ index fcdd4bca9..f4be9a58c 100644
  ): ActionChoice = show(
    AdaptiveSheetOverlay<LibraryItem, ActionChoice>(
      model = item,
-@@ -154,6 +157,11 @@ internal suspend fun OverlayHost.showItemActionsSheet(
+@@ -148,12 +156,18 @@ internal suspend fun OverlayHost.showItemActionsSheet(
+       ScreenViewEvent("ItemActions", ScreenType.Overlay)
+     }
+ 
++    val isCellularOrMetered = rememberIsCellularOrMeteredChecker()
+     ItemActionsSheet(
+       item = model,
+       quickActions = quickActions(model),
        actions = actions,
-       onQuickAction = { navigator.finish(ActionChoice.Quick(it)) },
+-      onQuickAction = { navigator.finish(ActionChoice.Quick(it)) },
++      onQuickAction = { navigator.finish(ActionChoice.Quick(it, isCellularOrMetered())) },
        onAction = { navigator.finish(ActionChoice.Picked(it)) },
 +      onSelectMultiple = if (hasSelectMultiple) {
 +        { navigator.finish(ActionChoice.SelectMultiple) }
@@ -18983,7 +19520,7 @@ index fcdd4bca9..f4be9a58c 100644
      )
    },
  )
-@@ -167,7 +175,8 @@ internal suspend fun OverlayHost.showItemActionsMenu(
+@@ -167,7 +181,8 @@ internal suspend fun OverlayHost.showItemActionsMenu(
    quickActions: @Composable (LibraryItem) -> List<QuickAction>,
    actions: List<ItemAction>,
    pointer: Offset,
@@ -18993,7 +19530,31 @@ index fcdd4bca9..f4be9a58c 100644
  
  /**
   * Asks how to delete the item titled [itemTitle], starting with deleting its files chosen if
-@@ -239,6 +248,7 @@ internal fun ItemActionsSheet(
+@@ -199,6 +214,23 @@ internal suspend fun OverlayHost.showConfirmDownloadDialog(item: LibraryItem): B
+   return (show(ConfirmDownloadOverlay(item)) as? DownloadAnswer.Download)?.doNotShowAgain
+ }
+ 
++/** Shows a reusable confirmation dialog and returns true only if confirmed. */
++internal suspend fun OverlayHost.showConfirmActionDialog(
++  title: String,
++  message: String,
++  confirmButtonText: String,
++): Boolean = show(
++  DialogOverlay { finish ->
++    ConfirmActionDialog(
++      title = title,
++      message = message,
++      confirmButtonText = confirmButtonText,
++      onConfirm = { finish(true) },
++      onDismissRequest = { finish(false) },
++    )
++  },
++)
++
+ /** Offers [item] to a playlist with [dialog], and returns the playlist it went to, if one */
+ internal suspend fun OverlayHost.showAddToPlaylistDialog(
+   item: LibraryItem,
+@@ -239,6 +271,7 @@ internal fun ItemActionsSheet(
    onQuickAction: (QuickAction) -> Unit,
    onAction: (ItemAction) -> Unit,
    modifier: Modifier = Modifier,
@@ -19001,7 +19562,7 @@ index fcdd4bca9..f4be9a58c 100644
  ) {
    val isSideSheet = LocalSheetPresentation.current == SheetPresentation.Side
    Column(
-@@ -263,8 +273,27 @@ internal fun ItemActionsSheet(
+@@ -263,8 +296,27 @@ internal fun ItemActionsSheet(
        )
      }
  
@@ -19030,7 +19591,7 @@ index fcdd4bca9..f4be9a58c 100644
        actions.forEachIndexed { index, action ->
          // Deleting stands apart from the rest
          if (action == ItemAction.Delete && index > 0) HorizontalDivider()
-@@ -500,6 +529,7 @@ private class ItemActionsMenuOverlay(
+@@ -500,11 +552,13 @@ private class ItemActionsMenuOverlay(
    private val quickActions: @Composable (LibraryItem) -> List<QuickAction>,
    private val actions: List<ItemAction>,
    private val pointer: Offset,
@@ -19038,7 +19599,13 @@ index fcdd4bca9..f4be9a58c 100644
  ) : Overlay<ActionChoice> {
  
    @Composable
-@@ -519,7 +549,7 @@ private class ItemActionsMenuOverlay(
+   override fun Content(navigator: OverlayNavigator<ActionChoice>) {
+     val quick = quickActions(item)
++    val isCellularOrMetered = rememberIsCellularOrMeteredChecker()
+     // The pointer is in the window; the overlay may not start at the window's corner
+     var origin by remember { mutableStateOf<Offset?>(null) }
+     Box(
+@@ -519,7 +573,7 @@ private class ItemActionsMenuOverlay(
              actions = actions,
              onAction = { navigator.finish(ActionChoice.Picked(it)) },
              onDismissRequest = { navigator.finish(ActionChoice.Dismissed) },
@@ -19047,7 +19614,12 @@ index fcdd4bca9..f4be9a58c 100644
                null
              } else {
                {
-@@ -531,6 +561,14 @@ private class ItemActionsMenuOverlay(
+@@ -527,10 +581,18 @@ private class ItemActionsMenuOverlay(
+                   DropdownMenuItem(
+                     text = { Text(stringResource(action.description)) },
+                     leadingIcon = { Icon(action.icon, contentDescription = null) },
+-                    onClick = { navigator.finish(ActionChoice.Quick(action)) },
++                    onClick = { navigator.finish(ActionChoice.Quick(action, isCellularOrMetered())) },
                      modifier = Modifier.testTag(action.testTag),
                    )
                  }
@@ -19062,6 +19634,64 @@ index fcdd4bca9..f4be9a58c 100644
                }
              },
            )
+diff --git a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemQuickActions.kt b/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemQuickActions.kt
+index 3e7b3b550..27417d79c 100644
+--- a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemQuickActions.kt
++++ b/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/actions/ItemQuickActions.kt
+@@ -98,6 +98,7 @@ class ItemQuickActions(
+     navigator: Navigator,
+     overlayHost: OverlayHost,
+     snackbarHost: SnackbarHostState,
++    isCellularOrMetered: Boolean = false,
+   ) {
+     when (action) {
+       is QuickAction.Play -> {
+@@ -112,6 +113,14 @@ class ItemQuickActions(
+ 
+       QuickAction.Download -> {
+         if (!userRepository.userFlow.value.canDownload) return
++        if (libraryViewSettings.warnOnCellularDownload && isCellularOrMetered) {
++          val proceed = overlayHost.showConfirmActionDialog(
++            title = "Mobile Data Warning",
++            message = "You are currently on a mobile or metered connection. Downloading may result in extra data charges.",
++            confirmButtonText = "Download anyway",
++          )
++          if (!proceed) return
++        }
+         if (libraryViewSettings.showConfirmDownload) {
+           val doNotShowAgain = overlayHost.showConfirmDownloadDialog(item) ?: return
+           libraryViewSettings.showConfirmDownload = !doNotShowAgain
+@@ -126,11 +135,30 @@ class ItemQuickActions(
+       }
+ 
+       QuickAction.RemoveDownload -> {
++        if (libraryViewSettings.confirmActions) {
++          val proceed = overlayHost.showConfirmActionDialog(
++            title = "Delete Download",
++            message = "Are you sure you want to delete this download from your device?",
++            confirmButtonText = "Delete",
++          )
++          if (!proceed) return
++        }
+         Analytics.send(ActionEvent("delete_download", Click, "card"))
+         downloads.delete(item.downloadContent)
+       }
+ 
+       QuickAction.MarkFinished -> {
++        if (libraryViewSettings.confirmActions) {
++          val currentProgress = mediaProgressRepository.observeProgress(item.id).first() ?: item.userMediaProgress
++          if (currentProgress != null && !currentProgress.isFinished && (currentProgress.progress > 0f || currentProgress.currentTime > 0f)) {
++            val proceed = overlayHost.showConfirmActionDialog(
++              title = "Mark as Finished",
++              message = "You have not completed listening to this item yet. Are you sure you want to mark it as finished?",
++              confirmButtonText = "Mark finished",
++            )
++            if (!proceed) return
++          }
++        }
+         Analytics.send(ActionEvent("mark_finished", Click, "card"))
+         val isPlaying = sessionsRepository.observePlayingItem().first()?.libraryItemId == item.id
+         val scope = coroutineScopeHolder.get()
 diff --git a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/detail/LibraryItemUi.kt b/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/detail/LibraryItemUi.kt
 index dea820177..d4b8cca00 100644
 --- a/features/libraries/ui/src/commonMain/kotlin/app/campfire/libraries/ui/detail/LibraryItemUi.kt
@@ -20413,6 +21043,144 @@ index 5f0f0e680..5c1ddc231 100644
    data object AddPodcastClick : LibraryUiEvent
    data object ServerDownloadsClick : LibraryUiEvent
  }
+diff --git a/features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt b/features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt
+index 389845c2c..d37ccd6e3 100644
+--- a/features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt
++++ b/features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt
+@@ -7,6 +7,9 @@ import androidx.compose.material3.SnackbarHostState
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.geometry.Offset
+ import androidx.compose.ui.test.ComposeUiTest
+@@ -22,6 +25,7 @@ import app.campfire.audioplayer.test.PlaybackControllerSession
+ import app.campfire.audioplayer.test.history.FakePlaybackHistoryRecorder
+ import app.campfire.collections.api.ui.AddToCollectionDialog
+ import app.campfire.common.compose.LocalWindowSizeClass
++import app.campfire.common.test.mediaProgress
+ import app.campfire.common.test.user
+ import app.campfire.core.coroutines.CoroutineScopeHolder
+ import app.campfire.core.model.LibraryItem
+@@ -37,6 +41,7 @@ import app.campfire.libraries.ui.detail.manage.FakeQuickMatchRepository
+ import app.campfire.libraries.ui.detail.manage.quickMatcher
+ import app.campfire.management.api.match.QuickMatchResult
+ import app.campfire.management.api.screen.ItemEditorScreen
++import app.campfire.offline.Download
+ import app.campfire.offline.DownloadContent
+ import app.campfire.offline.test.FakeDownloads
+ import app.campfire.playlists.api.dialog.AddToPlaylistDialog
+@@ -419,6 +424,107 @@ class DefaultLibraryItemActionsTest {
+     awaitSnackbar("Couldn't delete this. Check your connection and try again.")
+   }
+ 
++  @Test
++  fun removingDownloadWithConfirmActionsEnabledAsksFirst() = runComposeUiTest {
++    signIn(User.Type.User, delete = false, update = false)
++    libraryViewSettings.confirmActions = true
++    downloads.downloads.value = listOf(Download(DownloadContent.Audiobook(item.id), Download.State.Downloaded))
++    showActions()
++
++    onNodeWithTag("quick_action_remove_download").performClick()
++    waitForIdle()
++
++    onNodeWithText("Delete Download").assertExists()
++    assertThat(downloads.invocations).isEmpty()
++
++    onNodeWithText("Delete").performClick()
++    waitForIdle()
++
++    assertThat(downloads.invocations)
++      .containsExactly(FakeDownloads.Invocation.Delete(DownloadContent.Audiobook(item.id)))
++  }
++
++  @Test
++  fun markingInProgressBookFinishedWithConfirmActionsEnabledAsksFirst() = runComposeUiTest {
++    signIn(User.Type.User, delete = false, update = false)
++    libraryViewSettings.confirmActions = true
++    mediaProgressRepository.progressFlow.value =
++      mediaProgress(libraryItemId = item.id, isFinished = false, progress = 0.4f, currentTime = 400f)
++
++    var trigger by mutableIntStateOf(1)
++    setContent {
++      CompositionLocalProvider(LocalWindowSizeClass provides WindowSizeClass(minWidthDp = 400, minHeightDp = 800)) {
++        ContentWithOverlays {
++          val overlayHost = LocalOverlayHost.current
++          LaunchedEffect(trigger) {
++            if (trigger > 0) {
++              quickActions.take(QuickAction.MarkFinished, item, navigator, overlayHost, snackbarHost)
++            }
++          }
++        }
++      }
++    }
++    waitForIdle()
++
++    onNodeWithText("Mark as Finished").assertExists()
++    onNodeWithText("Cancel").performClick()
++    waitForIdle()
++
++    assertThat(mediaProgressRepository.invocations.filterIsInstance<FakeMediaProgressRepository.Invocation.MarkFinished>())
++      .isEmpty()
++
++    trigger = 2
++    waitForIdle()
++    onNodeWithText("Mark as Finished").assertExists()
++    onNodeWithText("Mark finished").performClick()
++
++    awaitSnackbar("Marked as finished")
++    assertThat(mediaProgressRepository.invocations)
++      .contains(FakeMediaProgressRepository.Invocation.MarkFinished(item.id, null))
++  }
++
++  @Test
++  fun downloadingOnCellularWithWarnOnCellularEnabledAsksFirst() = runComposeUiTest {
++    signIn(User.Type.User, delete = false, update = false)
++    libraryViewSettings.warnOnCellularDownload = true
++    libraryViewSettings.showConfirmDownload = false
++
++    var trigger by mutableIntStateOf(1)
++    setContent {
++      CompositionLocalProvider(LocalWindowSizeClass provides WindowSizeClass(minWidthDp = 400, minHeightDp = 800)) {
++        ContentWithOverlays {
++          val overlayHost = LocalOverlayHost.current
++          LaunchedEffect(trigger) {
++            if (trigger > 0) {
++              quickActions.take(
++                action = QuickAction.Download,
++                item = item,
++                navigator = navigator,
++                overlayHost = overlayHost,
++                snackbarHost = snackbarHost,
++                isCellularOrMetered = true,
++              )
++            }
++          }
++        }
++      }
++    }
++    waitForIdle()
++
++    onNodeWithText("Mobile Data Warning").assertExists()
++    onNodeWithText("Cancel").performClick()
++    waitForIdle()
++    assertThat(downloads.invocations).isEmpty()
++
++    trigger = 2
++    waitForIdle()
++    onNodeWithText("Mobile Data Warning").assertExists()
++    onNodeWithText("Download anyway").performClick()
++    waitForIdle()
++    assertThat(downloads.invocations)
++      .containsExactly(FakeDownloads.Invocation.Download(listOf(DownloadContent.Audiobook(item.id))))
++  }
++
+   private fun signIn(type: User.Type, delete: Boolean, update: Boolean = true) {
+     userRepository.currentStatefulUserFlow.value = user(
+       id = "user-1",
 diff --git a/features/playlists/api/src/commonMain/kotlin/app/campfire/playlists/api/PlaylistsRepository.kt b/features/playlists/api/src/commonMain/kotlin/app/campfire/playlists/api/PlaylistsRepository.kt
 index 916408b92..50d5820b4 100644
 --- a/features/playlists/api/src/commonMain/kotlin/app/campfire/playlists/api/PlaylistsRepository.kt
@@ -24505,10 +25273,10 @@ index 251eaa62b..1ce2c912a 100644
  </resources>
 diff --git a/features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenter.kt b/features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenter.kt
 new file mode 100644
-index 000000000..26fa08902
+index 000000000..f8c61291f
 --- /dev/null
 +++ b/features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenter.kt
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,218 @@
 +// Copyright 2026, Drew Heavner and the Campfire project contributors
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -24522,7 +25290,6 @@ index 000000000..26fa08902
 +import androidx.compose.runtime.remember
 +import androidx.compose.runtime.rememberCoroutineScope
 +import androidx.compose.runtime.setValue
-+import androidx.compose.runtime.snapshotFlow
 +import app.campfire.analytics.Analytics
 +import app.campfire.analytics.events.ActionEvent
 +import app.campfire.analytics.events.ContentSelected
@@ -24533,15 +25300,18 @@ index 000000000..26fa08902
 +import app.campfire.core.di.UserScope
 +import app.campfire.core.lifecycle.ForegroundResumeTracker
 +import app.campfire.core.lifecycle.NoOpForegroundResumeTracker
++import app.campfire.core.model.LibraryItemId
 +import app.campfire.core.time.FatherTime
 +import app.campfire.core.time.GrandFatherTime
 +import app.campfire.libraries.api.screen.LibraryItemScreen
 +import app.campfire.offline.Downloads
++import app.campfire.offline.ItemDownloads
 +import app.campfire.offline.observeByItem
 +import app.campfire.series.api.SeriesRepository
 +import app.campfire.series.api.resolveContinueSeries
 +import app.campfire.settings.api.LibraryViewSettings
 +import app.campfire.user.api.MediaProgressRepository
++import app.campfire.user.api.UserRepository
 +import com.slack.circuit.codegen.annotations.CircuitInject
 +import com.slack.circuit.foundation.NonPausablePresenter
 +import com.slack.circuit.retained.rememberRetained
@@ -24552,11 +25322,9 @@ index 000000000..26fa08902
 +import kotlinx.coroutines.ExperimentalCoroutinesApi
 +import kotlinx.coroutines.launch
 +import kotlinx.coroutines.flow.combine
-+import kotlinx.coroutines.flow.distinctUntilChanged
-+import kotlinx.coroutines.flow.filterNotNull
-+import kotlinx.coroutines.flow.flatMapLatest
 +import kotlinx.coroutines.flow.flowOn
 +import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.onEach
 +
 +@CircuitInject(ContinueSeriesScreen::class, UserScope::class)
 +@Inject
@@ -24566,6 +25334,7 @@ index 000000000..26fa08902
 +  private val mediaProgressRepository: MediaProgressRepository,
 +  private val downloads: Downloads,
 +  private val libraryViewSettings: LibraryViewSettings,
++  private val userRepository: UserRepository,
 +  private val analytics: Analytics,
 +  private val foregroundResumeTracker: ForegroundResumeTracker = NoOpForegroundResumeTracker,
 +  private val fatherTime: FatherTime = GrandFatherTime,
@@ -24574,7 +25343,10 @@ index 000000000..26fa08902
 +  @OptIn(ExperimentalCoroutinesApi::class)
 +  @Composable
 +  override fun present(): ContinueSeriesUiState {
-+    val alternateView by remember { libraryViewSettings.observeContinueSeriesAlternateView() }.collectAsState(false)
++    val alternateView by remember { libraryViewSettings.observeContinueSeriesAlternateView() }.collectAsState()
++    val currentUser by userRepository.userFlow.collectAsState()
++    val cacheScopeKey = "${currentUser.id}:${currentUser.selectedLibraryId}"
++
 +    var sortMode by rememberRetainedSaveable {
 +      mutableStateOf(ContinueSeriesSort.Recent)
 +    }
@@ -24583,15 +25355,16 @@ index 000000000..26fa08902
 +      mutableStateOf(false)
 +    }
 +
-+    var cachedItems by rememberRetained {
-+      mutableStateOf(memoryCache)
++    var cachedItems by rememberRetained(cacheScopeKey) {
++      mutableStateOf(memoryCache.takeIf { memoryCacheScopeKey == cacheScopeKey })
 +    }
 +
 +    val coroutineScope = rememberCoroutineScope()
 +    var isRefreshing by remember { mutableStateOf(false) }
 +
 +    fun refresh(force: Boolean = false) {
-+      if (!force && memoryCache != null && fatherTime.nowInEpochMillis() - lastRefreshEpochMillis < 300_000L) {
++      val hasValidCache = memoryCache != null && memoryCacheScopeKey == cacheScopeKey
++      if (!force && hasValidCache && fatherTime.nowInEpochMillis() - lastRefreshEpochMillis < 300_000L) {
 +        return
 +      }
 +      coroutineScope.launch {
@@ -24606,7 +25379,7 @@ index 000000000..26fa08902
 +      }
 +    }
 +
-+    LaunchedEffect(Unit) {
++    LaunchedEffect(cacheScopeKey) {
 +      refresh(force = false)
 +    }
 +
@@ -24618,7 +25391,7 @@ index 000000000..26fa08902
 +      seriesRepository.refreshContinueSeries()
 +    }
 +
-+    LaunchedEffect(sortMode, sortAscending) {
++    LaunchedEffect(cacheScopeKey, sortMode, sortAscending) {
 +      combine(
 +        seriesRepository.observeContinueSeries(),
 +        mediaProgressRepository.observeAllProgress().map { it.associateBy { p -> p.libraryItemId } },
@@ -24646,6 +25419,7 @@ index 000000000..26fa08902
 +      }
 +      .flowOn(Dispatchers.Default)
 +      .collect {
++        memoryCacheScopeKey = cacheScopeKey
 +        memoryCache = it
 +        cachedItems = it
 +      }
@@ -24653,9 +25427,13 @@ index 000000000..26fa08902
 +
 +    val isLoading = cachedItems == null
 +
-+    val offlineDownloads by remember {
++    var retainedOfflineDownloads by rememberRetained(cacheScopeKey) {
++      mutableStateOf<Map<LibraryItemId, ItemDownloads>>(emptyMap())
++    }
++    val offlineDownloads by remember(cacheScopeKey) {
 +      downloads.observeByItem()
-+    }.collectAsState(emptyMap())
++        .onEach { retainedOfflineDownloads = it }
++    }.collectAsState(retainedOfflineDownloads)
 +
 +    return ContinueSeriesUiState(
 +      items = cachedItems ?: emptyList(),
@@ -24702,12 +25480,16 @@ index 000000000..26fa08902
 +
 +  companion object {
 +    @kotlin.concurrent.Volatile
++    private var memoryCacheScopeKey: String? = null
++
++    @kotlin.concurrent.Volatile
 +    private var memoryCache: List<ContinueSeriesItem>? = null
 +
 +    @kotlin.concurrent.Volatile
 +    private var lastRefreshEpochMillis: Long = 0L
 +
 +    internal fun clearMemoryCache() {
++      memoryCacheScopeKey = null
 +      memoryCache = null
 +      lastRefreshEpochMillis = 0L
 +    }
@@ -24715,10 +25497,10 @@ index 000000000..26fa08902
 +}
 diff --git a/features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesUi.kt b/features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesUi.kt
 new file mode 100644
-index 000000000..188e15435
+index 000000000..49dc5d01f
 --- /dev/null
 +++ b/features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesUi.kt
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,473 @@
 +// Copyright 2026, Drew Heavner and the Campfire project contributors
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -24747,7 +25529,9 @@ index 000000000..188e15435
 +import androidx.compose.foundation.lazy.grid.GridCells
 +import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 +import androidx.compose.foundation.lazy.grid.items
++import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 +import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.lazy.rememberLazyListState
 +import androidx.compose.foundation.shape.RoundedCornerShape
 +import androidx.compose.material3.Card
 +import androidx.compose.material3.CardDefaults
@@ -24812,6 +25596,8 @@ index 000000000..188e15435
 +  AttachScrollBehaviorToLocalNavigationBar(scrollBehavior)
 +  var showSortMenu by remember { mutableStateOf(false) }
 +  val ptrState = rememberPullToRefreshState()
++  val gridState = rememberLazyGridState()
++  val listState = rememberLazyListState()
 +
 +  Scaffold(
 +    topBar = {
@@ -24907,6 +25693,7 @@ index 000000000..188e15435
 +        else -> {
 +          if (state.alternateView) {
 +            LazyVerticalGrid(
++              state = gridState,
 +              columns = GridCells.Adaptive(minSize = 160.dp),
 +              modifier = Modifier.fillMaxSize(),
 +              contentPadding = PaddingValues(
@@ -24931,6 +25718,7 @@ index 000000000..188e15435
 +            }
 +          } else {
 +            LazyColumn(
++              state = listState,
 +              modifier = Modifier.fillMaxSize(),
 +              contentPadding = PaddingValues(
 +                top = 8.dp,
@@ -26457,10 +27245,10 @@ index 48a8685a0..4c2515be8 100644
    data object ToggleDisplayState : SeriesUiEvent
 diff --git a/features/series/ui/src/commonTest/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenterTest.kt b/features/series/ui/src/commonTest/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenterTest.kt
 new file mode 100644
-index 000000000..51ba0abac
+index 000000000..01637750b
 --- /dev/null
 +++ b/features/series/ui/src/commonTest/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenterTest.kt
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,140 @@
 +// Copyright 2026, Drew Heavner and the Campfire project contributors
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -26477,6 +27265,7 @@ index 000000000..51ba0abac
 +import app.campfire.series.test.FakeSeriesRepository
 +import app.campfire.settings.test.TestLibraryViewSettings
 +import app.campfire.user.test.FakeMediaProgressRepository
++import app.campfire.user.test.FakeUserRepository
 +import assertk.assertThat
 +import assertk.assertions.isEmpty
 +import assertk.assertions.isEqualTo
@@ -26491,6 +27280,7 @@ index 000000000..51ba0abac
 +  private val seriesRepository = FakeSeriesRepository()
 +  private val mediaProgressRepository = FakeMediaProgressRepository()
 +  private val libraryViewSettings = TestLibraryViewSettings()
++  private val userRepository = FakeUserRepository()
 +  private val navigator = FakeNavigator(ContinueSeriesScreen)
 +  private val downloads = FakeDownloads()
 +  private val analytics = FakeAnalytics()
@@ -26499,6 +27289,7 @@ index 000000000..51ba0abac
 +    seriesRepository = seriesRepository,
 +    mediaProgressRepository = mediaProgressRepository,
 +    libraryViewSettings = libraryViewSettings,
++    userRepository = userRepository,
 +    navigator = navigator,
 +    downloads = downloads,
 +    analytics = analytics,
@@ -26551,6 +27342,50 @@ index 000000000..51ba0abac
 +      }
 +      assertThat(state.items.size).isEqualTo(1)
 +      assertThat(state.items.first().nextUpBook.id).isEqualTo("b2")
++    }
++  }
++
++  @Test
++  fun alternateViewEnabledEmitsTrueOnFirstFrame() = runTest {
++    libraryViewSettings.continueSeriesAlternateView = true
++
++    presenter().test {
++      val firstState = awaitItem()
++      assertThat(firstState.alternateView).isEqualTo(true)
++      cancelAndIgnoreRemainingEvents()
++    }
++  }
++
++  @Test
++  fun switchingSelectedLibraryInvalidatesMemoryCache() = runTest {
++    val book1 = libraryItem(id = "b1", media = media(metadata = mediaMetadata(title = "Book 1")))
++    val book2 = libraryItem(id = "b2", media = media(metadata = mediaMetadata(title = "Book 2")))
++    val testSeries = series(id = "s1", name = "Alex Cross", books = listOf(book1, book2))
++    val p1 = mediaProgress(libraryItemId = "b1", isFinished = true, progress = 1f, currentTime = 1000f)
++
++    userRepository.currentStatefulUserFlow.value =
++      userRepository.currentStatefulUserFlow.value.copy(id = "user-1", selectedLibraryId = "lib-1")
++    seriesRepository.continueSeriesFlow.tryEmit(listOf(testSeries))
++    mediaProgressRepository.allProgressFlow.tryEmit(listOf(p1))
++
++    presenter().test {
++      var state = awaitItem()
++      while (state.items.isEmpty()) {
++        state = awaitItem()
++      }
++      assertThat(state.items.size).isEqualTo(1)
++      cancelAndIgnoreRemainingEvents()
++    }
++
++    // Switch to another library with no in-progress series
++    userRepository.currentStatefulUserFlow.value =
++      userRepository.currentStatefulUserFlow.value.copy(id = "user-1", selectedLibraryId = "lib-2")
++    seriesRepository.continueSeriesFlow.tryEmit(emptyList())
++
++    presenter().test {
++      val firstState = awaitItem()
++      assertThat(firstState.items).isEmpty()
++      cancelAndIgnoreRemainingEvents()
 +    }
 +  }
 +}
@@ -35336,7 +36171,7 @@ index 143783214..c4b739a72 100644
    fun observeCurrentUser_isEmptyWhileTheAccountNeedsToSignInAgain() = testDb { db ->
      val signedIn = networkUser(download = true)
 diff --git a/gradle.properties b/gradle.properties
-index a538141cb..2f2ec0fdb 100644
+index a538141cb..c92ac6f10 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -35344,13 +36179,13 @@ index a538141cb..2f2ec0fdb 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.3.0
-+campfire.version=1.3.3
++campfire.version=1.3.4
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1030099
-+campfire.versionCode=1030399
++campfire.versionCode=1030499
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in

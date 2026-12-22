@@ -14,6 +14,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.URLParserException
 import io.ktor.http.isSuccess
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
@@ -60,6 +61,8 @@ internal suspend inline fun <reified T> trySendRequest(
   } catch (e: URLParserException) {
     bark("SendRequests", LogPriority.ERROR, throwable = e) { "Network request failed" }
     Result.failure(e)
+  } catch (e: CancellationException) {
+    throw e
   } catch (t: Throwable) {
     bark("SendRequests", LogPriority.ERROR, throwable = t) { "Unexpected error in trySendRequest" }
     Result.failure(t)
