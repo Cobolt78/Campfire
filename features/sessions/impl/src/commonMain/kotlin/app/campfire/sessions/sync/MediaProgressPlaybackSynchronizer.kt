@@ -89,12 +89,10 @@ class MediaProgressPlaybackSynchronizer(
     }
 
     // Inversely, if the player finishes or loses state then we want to remove
-    // the playback mark to avoid erroneous progress syncs.
-    if (state == AudioPlayer.State.Finished) {
-      userPlayCache.remove(libraryItemId)
-      lastSyncTimeMs = 0L
-      component.mediaProgressRepository.markFinished(libraryItemId)
-    } else if (state == AudioPlayer.State.Disabled) {
+    // the playback mark to avoid erroneous progress syncs. Do NOT call markFinished here:
+    // DefaultPlaybackSessionManager's onFinished listener already marks the exact finished
+    // session (scoped to episodeId for podcasts) finished without risking a cross-book race.
+    if (state == AudioPlayer.State.Finished || state == AudioPlayer.State.Disabled) {
       userPlayCache.remove(libraryItemId)
       lastSyncTimeMs = 0L
     }

@@ -13,11 +13,13 @@ import app.campfire.core.logging.bark
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.scan
 
@@ -49,18 +51,35 @@ class DefaultAudioPlayerHolder(
     synchronizerJobs.forEach { it.cancel() }
   }
 
+  private data class TrackedState(
+    val sessionId: Uuid?,
+    val state: AudioPlayer.State,
+  )
+
   private fun registerSynchronizer(player: AudioPlayer) {
-    synchronizerJobs += player.state
-      .scan(player.state.value) { lastState, state ->
-        val session = player.preparedSession ?: return@scan state
-        val libraryItemId = session.libraryItem.id
+    val stateFlow = player.sessionState ?: player.state.map { state ->
+      AudioPlayer.SessionState(player.preparedSession, state)
+    }
+    synchronizerJobs += stateFlow
+      .scan(TrackedState(player.preparedSession?.id, player.state.value)) { last, current ->
+        val session = current.session ?: return@scan TrackedState(null, current.state)
+        val previousState = if (last.sessionId == session.id) {
+          last.state
+        } else {
+          AudioPlayer.State.Disabled
+        }
         try {
-          synchronizer.onStateChanged(session.id, libraryItemId, state, lastState)
+          synchronizer.onStateChanged(
+            sessionId = session.id,
+            libraryItemId = session.libraryItem.id,
+            state = current.state,
+            previousState = previousState,
+          )
         } catch (e: Exception) {
           if (e is CancellationException) throw e
           bark(LogPriority.ERROR, throwable = e) { "Unable to update with synchronizer" }
         }
-        state
+        TrackedState(session.id, current.state)
       }
       .launchIn(scope)
 
@@ -78,10 +97,13 @@ class DefaultAudioPlayerHolder(
       }
       .launchIn(scope)
 
-    synchronizerJobs += player.overallTime
-      .onEach { overallTime ->
-        val libraryItemId = player.preparedSession?.libraryItem?.id ?: return@onEach
-        synchronizer.onOverallTimeChanged(libraryItemId, overallTime)
+    val overallTimeFlow = player.sessionOverallTime ?: player.overallTime.map { overallTime ->
+      AudioPlayer.SessionTime(player.preparedSession?.libraryItem?.id, overallTime)
+    }
+    synchronizerJobs += overallTimeFlow
+      .onEach { sessionTime ->
+        val libraryItemId = sessionTime.libraryItemId ?: return@onEach
+        synchronizer.onOverallTimeChanged(libraryItemId, sessionTime.time)
       }
       .launchIn(scope)
 

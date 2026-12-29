@@ -3864,3 +3864,43 @@ Restores the dropped **Continue Series & Downloads Alternate View** setting on t
 * `features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt`
 * `features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/{ContinueSeriesPresenter.kt,ContinueSeriesUi.kt}`
 * `features/series/ui/src/commonTest/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenterTest.kt`
+
+---
+
+## 123. Cross-Book Playback Position Loss & Reset Fixes (v1.3.5)
+
+### Summary
+Fixes four interacting bugs in the playback transition and sync pipeline that could cause an auto-played or switched book (such as after another book hit `STATE_ENDED`) to be marked Finished or have its listening position reset to `0:00`:
+
+1. **Atomic Session Identity on Player State & Position Flows (`AudioPlayer.kt`, `DefaultAudioPlayerHolder.kt`, `ExoPlayerAudioPlayer.kt`, `DesktopAudioPlayer.kt`, `IosAudioPlayer.kt`, `MediaProgressPlaybackSynchronizer.kt`)**:
+   * Added optional `sessionState: StateFlow<SessionState>?` and `sessionOverallTime: StateFlow<SessionTime>?` (defaulting to `null` for compatibility) on `AudioPlayer`, implemented in `ExoPlayerAudioPlayer` and `DesktopAudioPlayer` with `publishState(...)` and `publishOverallTime(...)` helpers.
+   * Updated `DefaultAudioPlayerHolder` to dispatch `onStateChanged` and `onOverallTimeChanged` using the atomically paired session / `libraryItemId` instead of re-reading mutable `player.preparedSession`, and to reset `previousState` to `Disabled` on session ID change.
+   * Synchronously captured `finishedItemId` and `finishedListener` before `scope.launch` in `ExoPlayerAudioPlayer.onPlaybackStateChanged(STATE_ENDED)` and `IosAudioPlayer`'s `onFinished` handler.
+   * Removed the redundant, un-episode-scoped `mediaProgressRepository.markFinished(libraryItemId)` call from `MediaProgressPlaybackSynchronizer.onStateChanged(Finished)` since `DefaultPlaybackSessionManager`'s `onFinished` callback already marks the exact finished session/episode finished.
+2. **Suppress Spurious `0:00` Emissions During `ExoPlayerAudioPlayer.prepare()` (`ExoPlayerAudioPlayer.kt`)**:
+   * Guarded `onTimelineChanged`, `onMediaMetadataChanged`, and `onEvents` with `isPreparing = true` strictly around `setMediaItems(..., true)`, `setPlaybackParameters(...)`, and the seek/hydration block (clearing `isPreparing = false` in `finally` *before* `player.prepare()` so synchronous local `STATE_BUFFERING`/`STATE_READY` transitions are never dropped).
+   * Switched `onTimelineChanged` and `onMediaMetadataChanged` on coarse queues from `updateProgress(player)` to `refreshProgress(player)`, and initialized `currentTime` / `overallTime` to `0.seconds` in the `else` branch for brand-new books starting at `0:00`.
+3. **Per-Item Tracking Maps in `LocalSessionUpdateSynchronizer` (`LocalSessionUpdateSynchronizer.kt`)**:
+   * Replaced unkeyed `lastPlayedTime`, `lastCurrentTimeUpdateMs`, and `lastKnownOverallTime` fields with `libraryItemId`-keyed `MutableMap`s guarded by a `Mutex` so finishing or pausing one book can never flush another book's timestamp or listening delta.
+4. **Outgoing Session & `MediaProgress` Flush on Book Switch (`DefaultPlaybackSessionManager.kt`)**:
+   * Injected `FatherTime = GrandFatherTime` and split `startSession(...)` into `startSessionInternal(..., flushCurrent: Boolean)`.
+   * On explicit book switches (`flushCurrent = true`), flushes the outgoing session's live `overallTime` to `sessionsRepository.updateCurrentTime` and `mediaProgressRepository.updateProgress(force = true, skipUpload = false)` before creating the next session so paused seeks or sub-15s plays are never lost.
+   * Auto-advances from `onFinished` pass `flushCurrent = false` so the outgoing flush never overwrites the freshly marked `isFinished = true` progress.
+5. **Regression Tests**:
+   * `DefaultAudioPlayerHolderTest.kt` (new): verifies atomic session/item pairing across `preparedSession` switches and `previousState` reset.
+   * `DefaultPlaybackSessionManagerTest.kt`: verifies outgoing live-position flush on book switch and confirms `onFinished` auto-advance does not overwrite `MarkFinished`.
+   * `LocalSessionUpdateSynchronizerTest.kt` (new): verifies per-item isolation for `lastKnownOverallTime` and state cleanup.
+
+### Modified / Added Files:
+* `CHANGELOG.md`
+* `CUSTOM_MODIFICATIONS.md`
+* `gradle.properties`
+* `features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/{LocalSessionUpdateSynchronizer.kt,MediaProgressPlaybackSynchronizer.kt}`
+* `features/sessions/impl/src/commonTest/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizerTest.kt` (new)
+* `infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/AudioPlayer.kt`
+* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt`
+* `infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/{DefaultAudioPlayerHolder.kt,DefaultPlaybackSessionManager.kt}`
+* `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolderTest.kt` (new)
+* `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt`
+* `infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt`
+* `infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt`

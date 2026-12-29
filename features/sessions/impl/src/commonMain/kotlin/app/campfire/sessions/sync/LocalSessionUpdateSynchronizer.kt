@@ -20,6 +20,8 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @ContributesTo(UserScope::class)
 interface LocalSessionComponent {
@@ -40,9 +42,10 @@ class LocalSessionUpdateSynchronizer(
   private val component: LocalSessionComponent
     get() = ComponentHolder.component<LocalSessionComponent>()
 
-  private var lastPlayedTime: Long? = null
-  private var lastCurrentTimeUpdateMs = 0L
-  private var lastKnownOverallTime: Duration? = null
+  private val stateMutex = Mutex()
+  private val lastPlayedTimes = mutableMapOf<LibraryItemId, Long>()
+  private val lastCurrentTimeUpdateMsByItem = mutableMapOf<LibraryItemId, Long>()
+  private val lastKnownOverallTimes = mutableMapOf<LibraryItemId, Duration>()
 
   private val positionThrottle = PositionSaveThrottle(fatherTime::nowInEpochMillis)
 
@@ -64,21 +67,26 @@ class LocalSessionUpdateSynchronizer(
     }
 
     if (state == AudioPlayer.State.Playing) {
-      lastPlayedTime = fatherTime.nowInEpochMillis()
-      ibark { "Setting lastPlayedTime to $lastPlayedTime" }
+      val now = fatherTime.nowInEpochMillis()
+      stateMutex.withLock {
+        lastPlayedTimes[libraryItemId] = now
+      }
+      ibark { "Setting lastPlayedTime to $now" }
     } else if (
       state == AudioPlayer.State.Paused ||
       state == AudioPlayer.State.Disabled ||
       state == AudioPlayer.State.Finished
     ) {
-      lastKnownOverallTime?.let { time ->
+      val (knownOverallTime, previousPlayedTime) = stateMutex.withLock {
+        lastKnownOverallTimes[libraryItemId] to lastPlayedTimes.remove(libraryItemId)
+      }
+      knownOverallTime?.let { time ->
         component.sessionsRepository.updateCurrentTime(libraryItemId, time)
       }
-      if (lastPlayedTime != null) {
-        val elapsed = (fatherTime.nowInEpochMillis() - lastPlayedTime!!).milliseconds
+      if (previousPlayedTime != null) {
+        val elapsed = (fatherTime.nowInEpochMillis() - previousPlayedTime).milliseconds
         ibark { "Adding $elapsed time listening for ${sessionId.toHexDashString()})" }
         component.sessionsRepository.addTimeListening(libraryItemId, elapsed)
-        lastPlayedTime = null
       }
       component.remoteSessionsUpdater.update(skipInterval = true)
     }
@@ -95,37 +103,57 @@ class LocalSessionUpdateSynchronizer(
     }
 
     if (state == AudioPlayer.State.Disabled || state == AudioPlayer.State.Finished) {
-      lastCurrentTimeUpdateMs = 0L
-      lastKnownOverallTime = null
+      stateMutex.withLock {
+        lastCurrentTimeUpdateMsByItem.remove(libraryItemId)
+        lastKnownOverallTimes.remove(libraryItemId)
+        lastPlayedTimes.remove(libraryItemId)
+      }
     }
   }
 
   override suspend fun onOverallTimeChanged(libraryItemId: LibraryItemId, overallTime: Duration) {
-    lastKnownOverallTime = overallTime
     val now = fatherTime.nowInEpochMillis()
+    val (elapsedToAdd, shouldUpdateCurrentTime) = stateMutex.withLock {
+      lastKnownOverallTimes[libraryItemId] = overallTime
+
+      val previousPlayedTime = lastPlayedTimes[libraryItemId]
+      val elapsed = if (previousPlayedTime == null) {
+        lastPlayedTimes[libraryItemId] = now
+        null
+      } else {
+        val delta = (now - previousPlayedTime).milliseconds
+        if (delta >= MAX_TIME_LISTENING_INTERVAL) {
+          lastPlayedTimes[libraryItemId] = now
+          delta
+        } else {
+          null
+        }
+      }
+
+      val lastUpdateMs = lastCurrentTimeUpdateMsByItem[libraryItemId] ?: 0L
+      val updateNow = now - lastUpdateMs >= CURRENT_TIME_UPDATE_INTERVAL_MS
+      if (updateNow) {
+        lastCurrentTimeUpdateMsByItem[libraryItemId] = now
+      }
+      elapsed to updateNow
+    }
+
     if (positionThrottle.onPosition(libraryItemId, overallTime)) {
       component.sessionsRepository.updateCurrentTime(libraryItemId, overallTime)
     }
 
     // Check if its been too long since we synced listening time
-    if (lastPlayedTime == null) {
-      lastPlayedTime = now
-    } else {
-      val elapsed = (now - lastPlayedTime!!).milliseconds
-      if (elapsed >= MAX_TIME_LISTENING_INTERVAL) {
-        ibark { "Timeout adding $elapsed time listening)" }
-        // The new listening time is what makes the next sync report in, so save the exact position
-        // it should report alongside it
-        positionThrottle.flush(libraryItemId)?.let { position ->
-          component.sessionsRepository.updateCurrentTime(libraryItemId, position)
-        }
-        component.sessionsRepository.addTimeListening(libraryItemId, elapsed)
-        lastPlayedTime = now
+    if (elapsedToAdd != null) {
+      ibark { "Timeout adding $elapsedToAdd time listening)" }
+      // The new listening time is what makes the next sync report in, so save the exact position
+      // it should report alongside it
+      positionThrottle.flush(libraryItemId)?.let { position ->
+        component.sessionsRepository.updateCurrentTime(libraryItemId, position)
       }
+      component.sessionsRepository.addTimeListening(libraryItemId, elapsedToAdd)
     }
 
-    if (now - lastCurrentTimeUpdateMs >= CURRENT_TIME_UPDATE_INTERVAL_MS) {
-      lastCurrentTimeUpdateMs = now
+    if (shouldUpdateCurrentTime) {
       component.sessionsRepository.updateCurrentTime(libraryItemId, overallTime)
       // Periodic sync while playing (throttled to 15s/60s-metered inside the updater).
       // This was disabled in #682 out of caution for multi-device sync, but the protection

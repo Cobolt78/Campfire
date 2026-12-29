@@ -331,6 +331,7 @@ class ExoPlayerAudioPlayer(
   private var singleItemQueue = false
   private var hlsQueueActive = false
   private var hlsFallbackAttempted = false
+  private var isPreparing = false
 
   // Not reset by prepare(), which the recovery itself calls: one eviction per item, so a file
   // that's genuinely damaged on the server fails normally instead of re-downloading in a loop
@@ -360,10 +361,24 @@ class ExoPlayerAudioPlayer(
   private var finishedListener: OnFinishedListener? = null
 
   override val state = MutableStateFlow(AudioPlayer.State.Disabled)
+  private val _sessionState = MutableStateFlow(AudioPlayer.SessionState(null, AudioPlayer.State.Disabled))
+  override val sessionState: StateFlow<AudioPlayer.SessionState> = _sessionState
 
   private val _error = MutableStateFlow<Throwable?>(null)
   override val error: StateFlow<Throwable?> = _error
   override val overallTime = MutableStateFlow(0.seconds)
+  private val _sessionOverallTime = MutableStateFlow(AudioPlayer.SessionTime(null, 0.seconds))
+  override val sessionOverallTime: StateFlow<AudioPlayer.SessionTime> = _sessionOverallTime
+
+  private fun publishState(newState: AudioPlayer.State, session: Session? = preparedSession) {
+    _sessionState.value = AudioPlayer.SessionState(session, newState)
+    state.value = newState
+  }
+
+  private fun publishOverallTime(newTime: Duration, session: Session? = preparedSession) {
+    _sessionOverallTime.value = AudioPlayer.SessionTime(session?.libraryItem?.id, newTime)
+    overallTime.value = newTime
+  }
   override val currentTime = MutableStateFlow(0.seconds)
   override val currentDuration = MutableStateFlow(0.seconds)
   override val currentMetadata = MutableStateFlow(Metadata())
@@ -418,7 +433,7 @@ class ExoPlayerAudioPlayer(
     updateEqualizer(equalizerSettings.equalizerProfileFor(session.libraryItem.id))
     networkAutoResume.reset()
     _error.value = null
-    state.value = AudioPlayer.State.Initializing
+    publishState(AudioPlayer.State.Initializing, session)
 
     val mediaItems = MediaItemBuilder.build(session, playbackSpeed.value).asPlatformMediaItems(context)
 
@@ -438,142 +453,150 @@ class ExoPlayerAudioPlayer(
     val podcastEpisode = session.episode
 
     player.run {
-      // Set the media list
-      setMediaItems(mediaItems, true)
+      isPreparing = true
+      try {
+        // Set the media list
+        setMediaItems(mediaItems, true)
 
-      // Set the playback speed and pitch
-      val effectivePitch = if (currentEqualizerProfile.enabled) currentEqualizerProfile.pitchFactor else 1.0f
-      setPlaybackParameters(PlaybackParameters(playbackSpeed.value, effectivePitch))
+        // Set the playback speed and pitch
+        val effectivePitch = if (currentEqualizerProfile.enabled) currentEqualizerProfile.pitchFactor else 1.0f
+        setPlaybackParameters(PlaybackParameters(playbackSpeed.value, effectivePitch))
 
-      // Seek the media player
-      if (podcastEpisode != null) {
-        // Podcast episodes are a single MediaItem at index 0; chapter/track logic
-        // doesn't apply. Seek to the resume position within the episode if any.
-        val resumeMs = session.currentTime
-          .takeIf { it.isFinite() && it > 0.seconds }
-          ?.inWholeMilliseconds
-          ?: 0L
-        seekTo(0, resumeMs)
-        currentTime.value = resumeMs.milliseconds
-        currentDuration.value = podcastEpisode.duration
-        currentMetadata.value = Metadata(
-          title = podcastEpisode.title,
-          artworkUri = session.libraryItem.media.coverImageUrl,
-        )
-        overallTime.value = resumeMs.milliseconds
-      } else if (singleItemQueue) {
-        // Single stream item: every position is absolute, so both an explicit chapter and
-        // a resume point reduce to one absolute seek on item 0.
-        val resume = when {
-          chapterId != null ->
-            session.libraryItem.media.chapters.find { it.id == chapterId }?.start?.seconds
-              ?: session.currentTime
-          else -> session.currentTime
-        }.takeIf { it.isFinite() && it > 0.seconds } ?: 0.seconds
-
-        seekTo(0, resume.inWholeMilliseconds)
-        overallTime.value = resume
-        lastBoundaryCheckTime = resume
-
-        val progress = chapterTimeline?.progressAt(resume)
-        if (progress != null) {
-          currentTime.value = progress.position
-          currentDuration.value = progress.duration
+        // Seek the media player
+        if (podcastEpisode != null) {
+          // Podcast episodes are a single MediaItem at index 0; chapter/track logic
+          // doesn't apply. Seek to the resume position within the episode if any.
+          val resumeMs = session.currentTime
+            .takeIf { it.isFinite() && it > 0.seconds }
+            ?.inWholeMilliseconds
+            ?: 0L
+          seekTo(0, resumeMs)
+          currentTime.value = resumeMs.milliseconds
+          currentDuration.value = podcastEpisode.duration
           currentMetadata.value = Metadata(
-            title = progress.chapter.title,
+            title = podcastEpisode.title,
             artworkUri = session.libraryItem.media.coverImageUrl,
           )
-        } else {
-          currentTime.value = resume
-          currentDuration.value = session.duration
-          currentMetadata.value = Metadata(
-            title = session.libraryItem.media.metadata.title,
-            artworkUri = session.libraryItem.media.coverImageUrl,
-          )
-        }
-      } else if (chapterId != null) {
-        if (session.libraryItem.media.chapters.isNotEmpty()) {
-          // If the Chapter Id is passed explicitly then we can take that intention as
-          // starting playback directly at that chapter
-          val chapter = session.libraryItem.media.chapters.find { it.id == chapterId }
-            ?: error("Unable to find chapter to start")
+          publishOverallTime(resumeMs.milliseconds, session)
+        } else if (singleItemQueue) {
+          // Single stream item: every position is absolute, so both an explicit chapter and
+          // a resume point reduce to one absolute seek on item 0.
+          val resume = when {
+            chapterId != null ->
+              session.libraryItem.media.chapters.find { it.id == chapterId }?.start?.seconds
+                ?: session.currentTime
+            else -> session.currentTime
+          }.takeIf { it.isFinite() && it > 0.seconds } ?: 0.seconds
 
-          val overallProgressOfChapterMs = session.libraryItem.media.chapters.fold(0L) { acc, c ->
-            if (c.id < chapterId) {
-              acc + c.duration.inWholeMilliseconds
-            } else {
-              acc
-            }
+          seekTo(0, resume.inWholeMilliseconds)
+          publishOverallTime(resume, session)
+          lastBoundaryCheckTime = resume
+
+          val progress = chapterTimeline?.progressAt(resume)
+          if (progress != null) {
+            currentTime.value = progress.position
+            currentDuration.value = progress.duration
+            currentMetadata.value = Metadata(
+              title = progress.chapter.title,
+              artworkUri = session.libraryItem.media.coverImageUrl,
+            )
+          } else {
+            currentTime.value = resume
+            currentDuration.value = session.duration
+            currentMetadata.value = Metadata(
+              title = session.libraryItem.media.metadata.title,
+              artworkUri = session.libraryItem.media.coverImageUrl,
+            )
           }
+        } else if (chapterId != null) {
+          if (session.libraryItem.media.chapters.isNotEmpty()) {
+            // If the Chapter Id is passed explicitly then we can take that intention as
+            // starting playback directly at that chapter
+            val chapter = session.libraryItem.media.chapters.find { it.id == chapterId }
+              ?: error("Unable to find chapter to start")
 
-          seekTo(chapterId)
-          currentTime.value = 0.seconds
-          currentDuration.value = chapter.duration
-          currentMetadata.value = Metadata(
-            title = chapter.title,
-            artworkUri = session.libraryItem.media.coverImageUrl,
-          )
-          overallTime.value = overallProgressOfChapterMs.milliseconds
-        } else if (session.libraryItem.media.tracks.isNotEmpty()) {
-          // If the Chapter Id is passed explicitly then we can take that intention as
-          // starting playback directly at that chapter
-          val track = session.libraryItem.media.tracks.find { it.index == chapterId }
-            ?: error("Unable to find audio track to start")
+            val overallProgressOfChapterMs = session.libraryItem.media.chapters.fold(0L) { acc, c ->
+              if (c.id < chapterId) {
+                acc + c.duration.inWholeMilliseconds
+              } else {
+                acc
+              }
+            }
 
-          seekTo(chapterId)
-          currentTime.value = 0.seconds
-          currentDuration.value = track.duration.seconds
-          currentMetadata.value = Metadata(
-            title = track.taggedTitle,
-            artworkUri = session.libraryItem.media.coverImageUrl,
-          )
-          overallTime.value = track.startOffset.seconds
+            seekTo(chapterId)
+            currentTime.value = 0.seconds
+            currentDuration.value = chapter.duration
+            currentMetadata.value = Metadata(
+              title = chapter.title,
+              artworkUri = session.libraryItem.media.coverImageUrl,
+            )
+            publishOverallTime(overallProgressOfChapterMs.milliseconds, session)
+          } else if (session.libraryItem.media.tracks.isNotEmpty()) {
+            // If the Chapter Id is passed explicitly then we can take that intention as
+            // starting playback directly at that chapter
+            val track = session.libraryItem.media.tracks.find { it.index == chapterId }
+              ?: error("Unable to find audio track to start")
+
+            seekTo(chapterId)
+            currentTime.value = 0.seconds
+            currentDuration.value = track.duration.seconds
+            currentMetadata.value = Metadata(
+              title = track.taggedTitle,
+              artworkUri = session.libraryItem.media.coverImageUrl,
+            )
+            publishOverallTime(track.startOffset.seconds, session)
+          } else {
+            CrashReporter.record(
+              InvalidPlaybackSessionException(
+                session,
+                "Chapter/Track Prepare Failed: No Chapters / Tracks",
+              ),
+            )
+          }
+        } else if (session.currentTime.isFinite() && session.currentTime > 0.seconds) {
+          val chapter = session.chapter
+          val track = session.audioTrack
+          if (chapter != null) {
+            val progressInChapterMs = (session.currentTime - chapter.start.seconds)
+              .inWholeMilliseconds.coerceAtLeast(0L)
+            seekTo(chapter.id, progressInChapterMs)
+
+            // Hydrate the current states so the UI reflects appropriately
+            currentTime.value = progressInChapterMs.milliseconds
+            currentDuration.value = chapter.duration
+            currentMetadata.value = Metadata(
+              title = chapter.title,
+              artworkUri = session.libraryItem.media.coverImageUrl,
+            )
+            publishOverallTime(session.currentTime, session)
+          } else if (track != null) {
+            val progressInTrackMs = (session.currentTime - track.startOffset.seconds)
+              .inWholeMilliseconds.coerceAtLeast(0L)
+            // AudioTrack indexes start at 1
+            seekTo(track.index - 1, progressInTrackMs)
+
+            // Hydrate the current states so the UI reflects appropriately
+            currentTime.value = progressInTrackMs.milliseconds
+            currentDuration.value = track.duration.seconds
+            currentMetadata.value = Metadata(
+              title = track.taggedTitle,
+              artworkUri = session.libraryItem.media.coverImageUrl,
+            )
+            publishOverallTime(session.currentTime, session)
+          } else {
+            CrashReporter.record(
+              InvalidPlaybackSessionException(
+                session,
+                "Session Time is > 0, unable to find chapter/track info",
+              ),
+            )
+          }
         } else {
-          CrashReporter.record(
-            InvalidPlaybackSessionException(
-              session,
-              "Chapter/Track Prepare Failed: No Chapters / Tracks",
-            ),
-          )
+          currentTime.value = 0.seconds
+          publishOverallTime(0.seconds, session)
         }
-      } else if (session.currentTime.isFinite() && session.currentTime > 0.seconds) {
-        val chapter = session.chapter
-        val track = session.audioTrack
-        if (chapter != null) {
-          val progressInChapterMs = (session.currentTime - chapter.start.seconds)
-            .inWholeMilliseconds.coerceAtLeast(0L)
-          seekTo(chapter.id, progressInChapterMs)
-
-          // Hydrate the current states so the UI reflects appropriately
-          currentTime.value = progressInChapterMs.milliseconds
-          currentDuration.value = chapter.duration
-          currentMetadata.value = Metadata(
-            title = chapter.title,
-            artworkUri = session.libraryItem.media.coverImageUrl,
-          )
-          overallTime.value = session.currentTime
-        } else if (track != null) {
-          val progressInTrackMs = (session.currentTime - track.startOffset.seconds)
-            .inWholeMilliseconds.coerceAtLeast(0L)
-          // AudioTrack indexes start at 1
-          seekTo(track.index - 1, progressInTrackMs)
-
-          // Hydrate the current states so the UI reflects appropriately
-          currentTime.value = progressInTrackMs.milliseconds
-          currentDuration.value = track.duration.seconds
-          currentMetadata.value = Metadata(
-            title = track.taggedTitle,
-            artworkUri = session.libraryItem.media.coverImageUrl,
-          )
-          overallTime.value = session.currentTime
-        } else {
-          CrashReporter.record(
-            InvalidPlaybackSessionException(
-              session,
-              "Session Time is > 0, unable to find chapter/track info",
-            ),
-          )
-        }
+      } finally {
+        isPreparing = false
       }
 
       if (playImmediately) {
@@ -591,6 +614,7 @@ class ExoPlayerAudioPlayer(
   override fun release() {
     networkAutoResume.reset()
     sleepTimerManager.release()
+    publishState(AudioPlayer.State.Disabled, session = preparedSession)
     preparedSession = null
     finishedListener = null
     audioEffects.release()
@@ -647,6 +671,7 @@ class ExoPlayerAudioPlayer(
     networkAutoResume.reset()
     _error.value = null
     sleepTimerManager.release()
+    publishState(AudioPlayer.State.Disabled, session = preparedSession)
     preparedSession = null
     chapterTimeline = null
     lastBoundaryCheckTime = null
@@ -712,7 +737,7 @@ class ExoPlayerAudioPlayer(
         val progressInMediaItem = (timestampInMillis - mediaItemOffsetMs).coerceIn(0L, mediaItemDuration)
         player.seekTo(index, progressInMediaItem)
         currentTime.value = progressInMediaItem.milliseconds
-        overallTime.value = (mediaItemOffsetMs + progressInMediaItem).milliseconds
+        publishOverallTime((mediaItemOffsetMs + progressInMediaItem).milliseconds)
         lastBoundaryCheckTime = overallTime.value
         if (play) {
           player.play()
@@ -1036,8 +1061,12 @@ class ExoPlayerAudioPlayer(
 
     if (playbackState == Player.STATE_ENDED) {
       dbark { "Playback has ended! Mark the item as finished" }
-      scope.launch {
-        finishedListener?.invoke(preparedSession?.libraryItem?.id ?: return@launch)
+      val finishedItemId = preparedSession?.libraryItem?.id
+      val listener = finishedListener
+      if (finishedItemId != null && listener != null) {
+        scope.launch {
+          listener(finishedItemId)
+        }
       }
     } else if (
       playbackState == Player.STATE_READY &&
@@ -1050,14 +1079,16 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+    if (isPreparing) return
     if (queueShape != QueueShape.CHAPTERS) {
-      updateProgress(player)
+      refreshProgress(player)
       return
     }
     currentDuration.value = player.duration.milliseconds
   }
 
   override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+    if (isPreparing) return
     if (queueShape != QueueShape.CHAPTERS) {
       // Item metadata is stream/track-granular on coarse queues; chapter-relative
       // title/duration are derived from the absolute position in updateProgress instead
@@ -1065,7 +1096,7 @@ class ExoPlayerAudioPlayer(
         artworkUri = mediaMetadata.artworkUri?.toString()
           ?: currentMetadata.value.artworkUri,
       )
-      updateProgress(player)
+      refreshProgress(player)
       return
     }
     currentDuration.value = player.duration.milliseconds
@@ -1076,6 +1107,7 @@ class ExoPlayerAudioPlayer(
   }
 
   override fun onEvents(player: Player, events: Player.Events) {
+    if (isPreparing) return
     eventLogger.vbark {
       buildString {
         appendLine("onEvents {")
@@ -1092,25 +1124,27 @@ class ExoPlayerAudioPlayer(
         EVENT_IS_PLAYING_CHANGED,
       )
     ) {
-      state.value = when (player.playbackState) {
-        Player.STATE_BUFFERING -> AudioPlayer.State.Buffering
-        Player.STATE_READY -> when {
-          player.isPlaying -> AudioPlayer.State.Playing
-          player.playWhenReady -> AudioPlayer.State.Buffering
-          else -> AudioPlayer.State.Paused
-        }
+      publishState(
+        when (player.playbackState) {
+          Player.STATE_BUFFERING -> AudioPlayer.State.Buffering
+          Player.STATE_READY -> when {
+            player.isPlaying -> AudioPlayer.State.Playing
+            player.playWhenReady -> AudioPlayer.State.Buffering
+            else -> AudioPlayer.State.Paused
+          }
 
-        Player.STATE_ENDED -> AudioPlayer.State.Finished
+          Player.STATE_ENDED -> AudioPlayer.State.Finished
 
-        else -> if (events.contains(EVENT_DEVICE_INFO_CHANGED)) {
-          // This is likely due to changing media routes, i.e. Google Cast, and we should
-          // just update the state as buffering and assume that future events will update the
-          // state appropriately
-          AudioPlayer.State.Buffering
-        } else {
-          AudioPlayer.State.Disabled
-        }
-      }
+          else -> if (events.contains(EVENT_DEVICE_INFO_CHANGED)) {
+            // This is likely due to changing media routes, i.e. Google Cast, and we should
+            // just update the state as buffering and assume that future events will update the
+            // state appropriately
+            AudioPlayer.State.Buffering
+          } else {
+            AudioPlayer.State.Disabled
+          }
+        },
+      )
 
       eventLogger.vbark { "PlaybackState[${player.playbackStateAsDebugLog}] Changed: ${state.value}" }
 
@@ -1185,7 +1219,7 @@ class ExoPlayerAudioPlayer(
       }
       if (overall != null) {
         detectChapterBoundary(timeline, overall)
-        overallTime.value = overall
+        publishOverallTime(overall)
         updateCoarseChapterState(timeline, overall, player)
         if (shape == QueueShape.SINGLE) {
           // Chapter crossings mid-item produce no player event; the session projection
@@ -1197,7 +1231,7 @@ class ExoPlayerAudioPlayer(
     }
     currentTime.value = player.currentPosition.milliseconds
     currentDuration.value = player.duration.milliseconds
-    overallTime.value = player.overallPosition.milliseconds
+    publishOverallTime(player.overallPosition.milliseconds)
     updatePlaylistMetadata()
   }
 
@@ -1245,7 +1279,7 @@ class ExoPlayerAudioPlayer(
       val position = timeline.trackPositionAt(timestamp) ?: return
       player.seekTo(position.queueIndex, position.offset.inWholeMilliseconds)
     }
-    overallTime.value = timestamp
+    publishOverallTime(timestamp)
     chapterTimeline?.let { updateCoarseChapterState(it, timestamp, player) }
     // A deliberate seek is not a chapter boundary crossing
     lastBoundaryCheckTime = timestamp

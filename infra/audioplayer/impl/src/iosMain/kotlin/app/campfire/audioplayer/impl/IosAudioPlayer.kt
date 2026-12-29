@@ -79,10 +79,12 @@ class IosAudioPlayer(
     scope = scope,
     skipToPreviousResetThreshold = settings.trackResetThreshold,
     onFinished = {
-      scope.launch {
-        finishedListener?.invoke(
-          preparedSession?.libraryItem?.id ?: return@launch,
-        )
+      val finishedItemId = preparedSession?.libraryItem?.id
+      val listener = finishedListener
+      if (finishedItemId != null && listener != null) {
+        scope.launch {
+          listener(finishedItemId)
+        }
       }
     },
   )

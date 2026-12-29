@@ -11,14 +11,23 @@ index 1e69a3a0b..52e51f41c 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 84398c9e4..07f218e87 100644
+index 84398c9e4..61f222fe9 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -17,7 +17,846 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+@@ -17,7 +17,855 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ### Fixed
  
 -### Other Notes & Contributions
++## [1.3.5] - 2026-12-29
++
++### Fixed
++
++- Fixed cross-book playback transition race where finishing one book and auto-advancing to the next queued book could mark the next book finished or reset its listening position to 0:00
++- [Android] Suppressed spurious 0:00 timeline/metadata position updates emitted during ExoPlayer `prepare()` before seeking to the book's resume point
++- Scoped `LocalSessionUpdateSynchronizer` position and listening-time tracking per library item to prevent cross-book timestamp leakage
++- Flushed the outgoing book's live playback position to both the local session and `MediaProgress` before switching to another book
++
 +## [1.3.4] - 2026-12-22
 +
 +### Fixed
@@ -877,10 +886,10 @@ index bdabdd341..4934cd750 100644
  ## Pre-commit Hook
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 000000000..1fe233c28
+index 000000000..6e461c063
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3866 @@
+@@ -0,0 +1,3906 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -4747,6 +4756,46 @@ index 000000000..1fe233c28
 +* `features/libraries/ui/src/commonTest/kotlin/app/campfire/libraries/ui/actions/DefaultLibraryItemActionsTest.kt`
 +* `features/series/ui/src/commonMain/kotlin/app/campfire/series/ui/continueseries/{ContinueSeriesPresenter.kt,ContinueSeriesUi.kt}`
 +* `features/series/ui/src/commonTest/kotlin/app/campfire/series/ui/continueseries/ContinueSeriesPresenterTest.kt`
++
++---
++
++## 123. Cross-Book Playback Position Loss & Reset Fixes (v1.3.5)
++
++### Summary
++Fixes four interacting bugs in the playback transition and sync pipeline that could cause an auto-played or switched book (such as after another book hit `STATE_ENDED`) to be marked Finished or have its listening position reset to `0:00`:
++
++1. **Atomic Session Identity on Player State & Position Flows (`AudioPlayer.kt`, `DefaultAudioPlayerHolder.kt`, `ExoPlayerAudioPlayer.kt`, `DesktopAudioPlayer.kt`, `IosAudioPlayer.kt`, `MediaProgressPlaybackSynchronizer.kt`)**:
++   * Added optional `sessionState: StateFlow<SessionState>?` and `sessionOverallTime: StateFlow<SessionTime>?` (defaulting to `null` for compatibility) on `AudioPlayer`, implemented in `ExoPlayerAudioPlayer` and `DesktopAudioPlayer` with `publishState(...)` and `publishOverallTime(...)` helpers.
++   * Updated `DefaultAudioPlayerHolder` to dispatch `onStateChanged` and `onOverallTimeChanged` using the atomically paired session / `libraryItemId` instead of re-reading mutable `player.preparedSession`, and to reset `previousState` to `Disabled` on session ID change.
++   * Synchronously captured `finishedItemId` and `finishedListener` before `scope.launch` in `ExoPlayerAudioPlayer.onPlaybackStateChanged(STATE_ENDED)` and `IosAudioPlayer`'s `onFinished` handler.
++   * Removed the redundant, un-episode-scoped `mediaProgressRepository.markFinished(libraryItemId)` call from `MediaProgressPlaybackSynchronizer.onStateChanged(Finished)` since `DefaultPlaybackSessionManager`'s `onFinished` callback already marks the exact finished session/episode finished.
++2. **Suppress Spurious `0:00` Emissions During `ExoPlayerAudioPlayer.prepare()` (`ExoPlayerAudioPlayer.kt`)**:
++   * Guarded `onTimelineChanged`, `onMediaMetadataChanged`, and `onEvents` with `isPreparing = true` strictly around `setMediaItems(..., true)`, `setPlaybackParameters(...)`, and the seek/hydration block (clearing `isPreparing = false` in `finally` *before* `player.prepare()` so synchronous local `STATE_BUFFERING`/`STATE_READY` transitions are never dropped).
++   * Switched `onTimelineChanged` and `onMediaMetadataChanged` on coarse queues from `updateProgress(player)` to `refreshProgress(player)`, and initialized `currentTime` / `overallTime` to `0.seconds` in the `else` branch for brand-new books starting at `0:00`.
++3. **Per-Item Tracking Maps in `LocalSessionUpdateSynchronizer` (`LocalSessionUpdateSynchronizer.kt`)**:
++   * Replaced unkeyed `lastPlayedTime`, `lastCurrentTimeUpdateMs`, and `lastKnownOverallTime` fields with `libraryItemId`-keyed `MutableMap`s guarded by a `Mutex` so finishing or pausing one book can never flush another book's timestamp or listening delta.
++4. **Outgoing Session & `MediaProgress` Flush on Book Switch (`DefaultPlaybackSessionManager.kt`)**:
++   * Injected `FatherTime = GrandFatherTime` and split `startSession(...)` into `startSessionInternal(..., flushCurrent: Boolean)`.
++   * On explicit book switches (`flushCurrent = true`), flushes the outgoing session's live `overallTime` to `sessionsRepository.updateCurrentTime` and `mediaProgressRepository.updateProgress(force = true, skipUpload = false)` before creating the next session so paused seeks or sub-15s plays are never lost.
++   * Auto-advances from `onFinished` pass `flushCurrent = false` so the outgoing flush never overwrites the freshly marked `isFinished = true` progress.
++5. **Regression Tests**:
++   * `DefaultAudioPlayerHolderTest.kt` (new): verifies atomic session/item pairing across `preparedSession` switches and `previousState` reset.
++   * `DefaultPlaybackSessionManagerTest.kt`: verifies outgoing live-position flush on book switch and confirms `onFinished` auto-advance does not overwrite `MarkFinished`.
++   * `LocalSessionUpdateSynchronizerTest.kt` (new): verifies per-item isolation for `lastKnownOverallTime` and state cleanup.
++
++### Modified / Added Files:
++* `CHANGELOG.md`
++* `CUSTOM_MODIFICATIONS.md`
++* `gradle.properties`
++* `features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/{LocalSessionUpdateSynchronizer.kt,MediaProgressPlaybackSynchronizer.kt}`
++* `features/sessions/impl/src/commonTest/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizerTest.kt` (new)
++* `infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/AudioPlayer.kt`
++* `infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt`
++* `infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/{DefaultAudioPlayerHolder.kt,DefaultPlaybackSessionManager.kt}`
++* `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolderTest.kt` (new)
++* `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt`
++* `infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt`
++* `infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt`
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 000000000..387259bd6
@@ -27605,59 +27654,109 @@ index 8849b49b5..636f42358 100644
        playMethod = session.playMethod,
        mediaPlayer = session.mediaPlayer,
 diff --git a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizer.kt b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizer.kt
-index 41280fcd8..5e7e2a977 100644
+index 41280fcd8..fa2d01d5d 100644
 --- a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizer.kt
 +++ b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizer.kt
-@@ -18,7 +18,7 @@ import dev.zacsweers.metro.Inject
+@@ -18,8 +18,10 @@ import dev.zacsweers.metro.Inject
  import dev.zacsweers.metro.SingleIn
  import kotlin.time.Duration
  import kotlin.time.Duration.Companion.milliseconds
 -import kotlin.time.Duration.Companion.minutes
 +import kotlin.time.Duration.Companion.seconds
  import kotlin.uuid.Uuid
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
  
  @ContributesTo(UserScope::class)
-@@ -41,6 +41,8 @@ class LocalSessionUpdateSynchronizer(
+ interface LocalSessionComponent {
+@@ -40,7 +42,10 @@ class LocalSessionUpdateSynchronizer(
+   private val component: LocalSessionComponent
      get() = ComponentHolder.component<LocalSessionComponent>()
  
-   private var lastPlayedTime: Long? = null
-+  private var lastCurrentTimeUpdateMs = 0L
-+  private var lastKnownOverallTime: Duration? = null
+-  private var lastPlayedTime: Long? = null
++  private val stateMutex = Mutex()
++  private val lastPlayedTimes = mutableMapOf<LibraryItemId, Long>()
++  private val lastCurrentTimeUpdateMsByItem = mutableMapOf<LibraryItemId, Long>()
++  private val lastKnownOverallTimes = mutableMapOf<LibraryItemId, Duration>()
  
    private val positionThrottle = PositionSaveThrottle(fatherTime::nowInEpochMillis)
  
-@@ -69,13 +71,16 @@ class LocalSessionUpdateSynchronizer(
+@@ -62,20 +67,28 @@ class LocalSessionUpdateSynchronizer(
+     }
+ 
+     if (state == AudioPlayer.State.Playing) {
+-      lastPlayedTime = fatherTime.nowInEpochMillis()
+-      ibark { "Setting lastPlayedTime to $lastPlayedTime" }
++      val now = fatherTime.nowInEpochMillis()
++      stateMutex.withLock {
++        lastPlayedTimes[libraryItemId] = now
++      }
++      ibark { "Setting lastPlayedTime to $now" }
+     } else if (
+       state == AudioPlayer.State.Paused ||
        state == AudioPlayer.State.Disabled ||
        state == AudioPlayer.State.Finished
      ) {
-+      lastKnownOverallTime?.let { time ->
+-      if (lastPlayedTime != null) {
+-        val elapsed = (fatherTime.nowInEpochMillis() - lastPlayedTime!!).milliseconds
++      val (knownOverallTime, previousPlayedTime) = stateMutex.withLock {
++        lastKnownOverallTimes[libraryItemId] to lastPlayedTimes.remove(libraryItemId)
++      }
++      knownOverallTime?.let { time ->
 +        component.sessionsRepository.updateCurrentTime(libraryItemId, time)
 +      }
-       if (lastPlayedTime != null) {
-         val elapsed = (fatherTime.nowInEpochMillis() - lastPlayedTime!!).milliseconds
++      if (previousPlayedTime != null) {
++        val elapsed = (fatherTime.nowInEpochMillis() - previousPlayedTime).milliseconds
          ibark { "Adding $elapsed time listening for ${sessionId.toHexDashString()})" }
          component.sessionsRepository.addTimeListening(libraryItemId, elapsed)
 -        component.remoteSessionsUpdater.update(skipInterval = true)
-         lastPlayedTime = null
+-        lastPlayedTime = null
        }
 +      component.remoteSessionsUpdater.update(skipInterval = true)
      }
  
      // Update the sessions last "Played" time. This way we can keep track of when
-@@ -88,17 +93,26 @@ class LocalSessionUpdateSynchronizer(
+@@ -88,37 +101,71 @@ class LocalSessionUpdateSynchronizer(
      ) {
        component.sessionsRepository.updateLastPlayed(libraryItemId)
      }
 +
 +    if (state == AudioPlayer.State.Disabled || state == AudioPlayer.State.Finished) {
-+      lastCurrentTimeUpdateMs = 0L
-+      lastKnownOverallTime = null
++      stateMutex.withLock {
++        lastCurrentTimeUpdateMsByItem.remove(libraryItemId)
++        lastKnownOverallTimes.remove(libraryItemId)
++        lastPlayedTimes.remove(libraryItemId)
++      }
 +    }
    }
  
    override suspend fun onOverallTimeChanged(libraryItemId: LibraryItemId, overallTime: Duration) {
-+    lastKnownOverallTime = overallTime
 +    val now = fatherTime.nowInEpochMillis()
++    val (elapsedToAdd, shouldUpdateCurrentTime) = stateMutex.withLock {
++      lastKnownOverallTimes[libraryItemId] = overallTime
++
++      val previousPlayedTime = lastPlayedTimes[libraryItemId]
++      val elapsed = if (previousPlayedTime == null) {
++        lastPlayedTimes[libraryItemId] = now
++        null
++      } else {
++        val delta = (now - previousPlayedTime).milliseconds
++        if (delta >= MAX_TIME_LISTENING_INTERVAL) {
++          lastPlayedTimes[libraryItemId] = now
++          delta
++        } else {
++          null
++        }
++      }
++
++      val lastUpdateMs = lastCurrentTimeUpdateMsByItem[libraryItemId] ?: 0L
++      val updateNow = now - lastUpdateMs >= CURRENT_TIME_UPDATE_INTERVAL_MS
++      if (updateNow) {
++        lastCurrentTimeUpdateMsByItem[libraryItemId] = now
++      }
++      elapsed to updateNow
++    }
++
      if (positionThrottle.onPosition(libraryItemId, overallTime)) {
        component.sessionsRepository.updateCurrentTime(libraryItemId, overallTime)
      }
@@ -27666,21 +27765,22 @@ index 41280fcd8..5e7e2a977 100644
 -    if (lastPlayedTime != null) {
 -      val elapsed = (fatherTime.nowInEpochMillis() - lastPlayedTime!!).milliseconds
 -      if (elapsed > MAX_TIME_LISTENING_INTERVAL) {
-+    if (lastPlayedTime == null) {
-+      lastPlayedTime = now
-+    } else {
-+      val elapsed = (now - lastPlayedTime!!).milliseconds
-+      if (elapsed >= MAX_TIME_LISTENING_INTERVAL) {
-         ibark { "Timeout adding $elapsed time listening)" }
-         // The new listening time is what makes the next sync report in, so save the exact position
-         // it should report alongside it
-@@ -106,19 +120,24 @@ class LocalSessionUpdateSynchronizer(
-           component.sessionsRepository.updateCurrentTime(libraryItemId, position)
-         }
-         component.sessionsRepository.addTimeListening(libraryItemId, elapsed)
+-        ibark { "Timeout adding $elapsed time listening)" }
+-        // The new listening time is what makes the next sync report in, so save the exact position
+-        // it should report alongside it
+-        positionThrottle.flush(libraryItemId)?.let { position ->
+-          component.sessionsRepository.updateCurrentTime(libraryItemId, position)
+-        }
+-        component.sessionsRepository.addTimeListening(libraryItemId, elapsed)
 -        lastPlayedTime = fatherTime.nowInEpochMillis()
-+        lastPlayedTime = now
++    if (elapsedToAdd != null) {
++      ibark { "Timeout adding $elapsedToAdd time listening)" }
++      // The new listening time is what makes the next sync report in, so save the exact position
++      // it should report alongside it
++      positionThrottle.flush(libraryItemId)?.let { position ->
++        component.sessionsRepository.updateCurrentTime(libraryItemId, position)
        }
++      component.sessionsRepository.addTimeListening(libraryItemId, elapsedToAdd)
      }
  
 -    // Periodic sync while playing (throttled to 15s/60s-metered inside the updater).
@@ -27689,8 +27789,7 @@ index 41280fcd8..5e7e2a977 100644
 -    // keeps a device's own server echoes from clobbering fresher local state, and the
 -    // progress PATCH path pushed on this same cadence all along.
 -    component.remoteSessionsUpdater.update()
-+    if (now - lastCurrentTimeUpdateMs >= CURRENT_TIME_UPDATE_INTERVAL_MS) {
-+      lastCurrentTimeUpdateMs = now
++    if (shouldUpdateCurrentTime) {
 +      component.sessionsRepository.updateCurrentTime(libraryItemId, overallTime)
 +      // Periodic sync while playing (throttled to 15s/60s-metered inside the updater).
 +      // This was disabled in #682 out of caution for multi-device sync, but the protection
@@ -27708,7 +27807,7 @@ index 41280fcd8..5e7e2a977 100644
    }
  }
 diff --git a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/MediaProgressPlaybackSynchronizer.kt b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/MediaProgressPlaybackSynchronizer.kt
-index 21dacbbed..511af539d 100644
+index 21dacbbed..2b1223445 100644
 --- a/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/MediaProgressPlaybackSynchronizer.kt
 +++ b/features/sessions/impl/src/commonMain/kotlin/app/campfire/sessions/sync/MediaProgressPlaybackSynchronizer.kt
 @@ -12,6 +12,7 @@ import app.campfire.core.extensions.asSeconds
@@ -27759,22 +27858,21 @@ index 21dacbbed..511af539d 100644
        syncProgress(libraryItemId, force = true)
      }
  
-@@ -81,8 +90,13 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
+@@ -80,9 +89,12 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
+     }
  
      // Inversely, if the player finishes or loses state then we want to remove
-     // the playback mark to avoid erroneous progress syncs.
--    if (state == AudioPlayer.State.Finished || state == AudioPlayer.State.Disabled) {
-+    if (state == AudioPlayer.State.Finished) {
+-    // the playback mark to avoid erroneous progress syncs.
++    // the playback mark to avoid erroneous progress syncs. Do NOT call markFinished here:
++    // DefaultPlaybackSessionManager's onFinished listener already marks the exact finished
++    // session (scoped to episodeId for podcasts) finished without risking a cross-book race.
+     if (state == AudioPlayer.State.Finished || state == AudioPlayer.State.Disabled) {
        userPlayCache.remove(libraryItemId)
-+      lastSyncTimeMs = 0L
-+      component.mediaProgressRepository.markFinished(libraryItemId)
-+    } else if (state == AudioPlayer.State.Disabled) {
-+      userPlayCache.remove(libraryItemId)
 +      lastSyncTimeMs = 0L
      }
    }
  
-@@ -93,6 +107,10 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
+@@ -93,6 +105,10 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
      }
      if (!force && !isNewRow) return
  
@@ -27785,7 +27883,7 @@ index 21dacbbed..511af539d 100644
      val updatedProgress = MediaProgress(
        id = MediaProgress.UNKNOWN_ID,
        userId = session.userId,
-@@ -105,13 +123,13 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
+@@ -105,13 +121,13 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
        // session.duration is episode-aware (falls back to the parent item's duration only
        // when episodeId is null), so podcast episodes report the correct per-episode total.
        duration = session.duration.asSeconds(),
@@ -27804,7 +27902,7 @@ index 21dacbbed..511af539d 100644
          session.updatedAt.epochMilliseconds
        } else {
          null
-@@ -130,12 +148,15 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
+@@ -130,12 +146,15 @@ class MediaProgressPlaybackSynchronizer : PlaybackSynchronizer {
        source = MediaProgress.Source.Local,
      )
  
@@ -28146,6 +28244,107 @@ index 2b7ac2287..6e6fad86d 100644
 +
 +private class FakeRemoteSessionsUpdater : RemoteSessionsUpdater {
 +  override suspend fun update(skipInterval: Boolean) = Unit
++}
+diff --git a/features/sessions/impl/src/commonTest/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizerTest.kt b/features/sessions/impl/src/commonTest/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizerTest.kt
+new file mode 100644
+index 000000000..a95845301
+--- /dev/null
++++ b/features/sessions/impl/src/commonTest/kotlin/app/campfire/sessions/sync/LocalSessionUpdateSynchronizerTest.kt
+@@ -0,0 +1,95 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.sessions.sync
++
++import app.campfire.audioplayer.AudioPlayer
++import app.campfire.core.di.ComponentHolder
++import app.campfire.core.time.FatherTime
++import app.campfire.sessions.api.SessionsRepository
++import app.campfire.sessions.test.FakeSessionsRepository
++import assertk.assertThat
++import assertk.assertions.isEmpty
++import assertk.assertions.isEqualTo
++import kotlin.test.AfterTest
++import kotlin.test.BeforeTest
++import kotlin.test.Test
++import kotlin.time.Duration.Companion.seconds
++import kotlin.uuid.Uuid
++import kotlinx.coroutines.test.runTest
++import kotlinx.datetime.LocalDate
++import kotlinx.datetime.LocalDateTime
++
++class LocalSessionUpdateSynchronizerTest {
++
++  private var nowMs = 1_000L
++  private val fatherTime = object : FatherTime {
++    override fun now(): LocalDateTime = LocalDateTime(2026, 12, 29, 12, 0)
++    override fun today(): LocalDate = LocalDate(2026, 12, 29)
++    override fun nowInEpochMillis(): Long = nowMs
++  }
++
++  private val sessionsRepository = FakeSessionsRepository()
++  private val remoteUpdater = object : RemoteSessionsUpdater {
++    var calls = 0
++    override suspend fun update(skipInterval: Boolean) {
++      calls++
++    }
++  }
++
++  private val component = object : LocalSessionComponent {
++    override val sessionsRepository: SessionsRepository = this@LocalSessionUpdateSynchronizerTest.sessionsRepository
++    override val remoteSessionsUpdater: RemoteSessionsUpdater = remoteUpdater
++  }
++
++  @BeforeTest
++  fun setUp() {
++    ComponentHolder.components += component
++  }
++
++  @AfterTest
++  fun tearDown() {
++    ComponentHolder.removeComponent(component)
++  }
++
++  @Test
++  fun `finishing book A does not flush book A overall time into book B`() = runTest {
++    val synchronizer = LocalSessionUpdateSynchronizer(fatherTime)
++    val sessionA = Uuid.random()
++    val sessionB = Uuid.random()
++
++    synchronizer.onStateChanged(sessionA, "book-a", AudioPlayer.State.Playing, AudioPlayer.State.Disabled)
++    synchronizer.onOverallTimeChanged("book-a", 3000.seconds)
++
++    nowMs = 2_000L
++    // Switch to book B and pause before book B emits any overallTime
++    synchronizer.onStateChanged(sessionB, "book-b", AudioPlayer.State.Playing, AudioPlayer.State.Disabled)
++    synchronizer.onStateChanged(sessionB, "book-b", AudioPlayer.State.Paused, AudioPlayer.State.Playing)
++
++    val bookBTimeUpdates = sessionsRepository.invocations
++      .filterIsInstance<FakeSessionsRepository.Invocation.UpdateCurrentTime>()
++      .filter { it.libraryItemId == "book-b" }
++    assertThat(bookBTimeUpdates).isEmpty()
++  }
++
++  @Test
++  fun `finishing book A clears only book A tracked state`() = runTest {
++    val synchronizer = LocalSessionUpdateSynchronizer(fatherTime)
++    val sessionA = Uuid.random()
++    val sessionB = Uuid.random()
++
++    synchronizer.onOverallTimeChanged("book-a", 900.seconds)
++    nowMs = 2_000L
++    synchronizer.onOverallTimeChanged("book-b", 450.seconds)
++    nowMs = 3_000L
++    sessionsRepository.invocations.clear()
++
++    synchronizer.onStateChanged(sessionA, "book-a", AudioPlayer.State.Finished, AudioPlayer.State.Playing)
++    synchronizer.onStateChanged(sessionB, "book-b", AudioPlayer.State.Paused, AudioPlayer.State.Playing)
++
++    val timeUpdates = sessionsRepository.invocations
++      .filterIsInstance<FakeSessionsRepository.Invocation.UpdateCurrentTime>()
++    assertThat(timeUpdates.first { it.libraryItemId == "book-a" }.currentTime).isEqualTo(900.seconds)
++    assertThat(timeUpdates.first { it.libraryItemId == "book-b" }.currentTime).isEqualTo(450.seconds)
++  }
 +}
 diff --git a/features/sessions/ui/src/commonMain/composeResources/values/sessions_ui_strings.xml b/features/sessions/ui/src/commonMain/composeResources/values/sessions_ui_strings.xml
 index 399469b41..1b84ec83d 100644
@@ -36171,7 +36370,7 @@ index 143783214..c4b739a72 100644
    fun observeCurrentUser_isEmptyWhileTheAccountNeedsToSignInAgain() = testDb { db ->
      val signedIn = networkUser(download = true)
 diff --git a/gradle.properties b/gradle.properties
-index a538141cb..c92ac6f10 100644
+index a538141cb..3c2bb747c 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -36179,13 +36378,13 @@ index a538141cb..c92ac6f10 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.3.0
-+campfire.version=1.3.4
++campfire.version=1.3.5
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1030099
-+campfire.versionCode=1030499
++campfire.versionCode=1030599
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in
@@ -36210,10 +36409,39 @@ index 270a7c163..325e35667 100644
 -private val SEMVER_REGEX = """^v?(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?$""".toRegex(RegexOption.IGNORE_CASE)
 +private val SEMVER_REGEX = """^v?(\d+)\.(\d+)\.(\d+)(?:-(rc|test)(\d+))?$""".toRegex(RegexOption.IGNORE_CASE)
 diff --git a/infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/AudioPlayer.kt b/infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/AudioPlayer.kt
-index 0d63ee030..23d3f060b 100644
+index 0d63ee030..788f0f0c0 100644
 --- a/infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/AudioPlayer.kt
 +++ b/infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/AudioPlayer.kt
-@@ -102,6 +102,9 @@ interface AudioPlayer {
+@@ -35,6 +35,14 @@ interface AudioPlayer {
+    */
+   val state: StateFlow<State>
+ 
++  /**
++   * Optional atomic pairing of [preparedSession] and [state], used by synchronizers to prevent
++   * cross-book races when a session transitions to another item while [state] is collected
++   * asynchronously.
++   */
++  val sessionState: StateFlow<SessionState>?
++    get() = null
++
+   /**
+    * A flow of any playback error that has occurred. Cleared on the next [prepare] call.
+    */
+@@ -45,6 +53,13 @@ interface AudioPlayer {
+    */
+   val overallTime: StateFlow<Duration>
+ 
++  /**
++   * Optional atomic pairing of the owning [LibraryItemId] and [overallTime], used by synchronizers
++   * to prevent attributing one book's position to the next book during transitions.
++   */
++  val sessionOverallTime: StateFlow<SessionTime>?
++    get() = null
++
+   /**
+    * A flow of the time in the current media item/track/chapter.
+    */
+@@ -102,6 +117,9 @@ interface AudioPlayer {
    fun seekTo(itemIndex: Int)
    fun seekTo(progress: Float)
    fun seekTo(timestamp: Duration)
@@ -36223,14 +36451,26 @@ index 0d63ee030..23d3f060b 100644
  
    fun skipToNext()
    fun skipToPrevious()
-@@ -112,6 +115,7 @@ interface AudioPlayer {
+@@ -112,8 +130,19 @@ interface AudioPlayer {
    fun setPlaybackSpeed(speed: Float)
    fun setEqualizer(profile: EqualizerProfile)
    fun setTimer(timer: PlaybackTimer)
 +  fun adjustTimer(deltaMillis: Long) {}
    fun clearTimer()
  
++  data class SessionState(
++    val session: Session?,
++    val state: State,
++  )
++
++  data class SessionTime(
++    val libraryItemId: LibraryItemId?,
++    val time: Duration,
++  )
++
    enum class State {
+     /**
+      * The [AudioPlayer] is in a limited resource state and requires prepare() to be called
 diff --git a/infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/battery/BatteryOptimization.kt b/infra/audioplayer/api/src/commonMain/kotlin/app/campfire/audioplayer/battery/BatteryOptimization.kt
 new file mode 100644
 index 000000000..f1ef8acff
@@ -37163,7 +37403,7 @@ index 7647cac87..09d6f5505 100644
      session?.run {
        player.stop()
 diff --git a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt
-index bc9569e9b..5cc1cf087 100644
+index bc9569e9b..264a53e92 100644
 --- a/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt
 +++ b/infra/audioplayer/impl/src/androidMain/kotlin/app/campfire/audioplayer/impl/ExoPlayerAudioPlayer.kt
 @@ -10,6 +10,7 @@ import androidx.media3.common.C
@@ -37404,7 +37644,40 @@ index bc9569e9b..5cc1cf087 100644
    private var progressJob: Job? = null
    private var fadeJob: Job? = null
    private var isRemotePlayback = false
-@@ -325,6 +396,8 @@ class ExoPlayerAudioPlayer(
+@@ -260,6 +331,7 @@ class ExoPlayerAudioPlayer(
+   private var singleItemQueue = false
+   private var hlsQueueActive = false
+   private var hlsFallbackAttempted = false
++  private var isPreparing = false
+ 
+   // Not reset by prepare(), which the recovery itself calls: one eviction per item, so a file
+   // that's genuinely damaged on the server fails normally instead of re-downloading in a loop
+@@ -289,10 +361,24 @@ class ExoPlayerAudioPlayer(
+   private var finishedListener: OnFinishedListener? = null
+ 
+   override val state = MutableStateFlow(AudioPlayer.State.Disabled)
++  private val _sessionState = MutableStateFlow(AudioPlayer.SessionState(null, AudioPlayer.State.Disabled))
++  override val sessionState: StateFlow<AudioPlayer.SessionState> = _sessionState
+ 
+   private val _error = MutableStateFlow<Throwable?>(null)
+   override val error: StateFlow<Throwable?> = _error
+   override val overallTime = MutableStateFlow(0.seconds)
++  private val _sessionOverallTime = MutableStateFlow(AudioPlayer.SessionTime(null, 0.seconds))
++  override val sessionOverallTime: StateFlow<AudioPlayer.SessionTime> = _sessionOverallTime
++
++  private fun publishState(newState: AudioPlayer.State, session: Session? = preparedSession) {
++    _sessionState.value = AudioPlayer.SessionState(session, newState)
++    state.value = newState
++  }
++
++  private fun publishOverallTime(newTime: Duration, session: Session? = preparedSession) {
++    _sessionOverallTime.value = AudioPlayer.SessionTime(session?.libraryItem?.id, newTime)
++    overallTime.value = newTime
++  }
+   override val currentTime = MutableStateFlow(0.seconds)
+   override val currentDuration = MutableStateFlow(0.seconds)
+   override val currentMetadata = MutableStateFlow(Metadata())
+@@ -325,6 +411,8 @@ class ExoPlayerAudioPlayer(
      }
    }
  
@@ -37413,32 +37686,300 @@ index bc9569e9b..5cc1cf087 100644
    override val runningTimer: StateFlow<RunningTimer?>
      get() = sleepTimerManager.runningTimer
  
-@@ -343,10 +416,11 @@ class ExoPlayerAudioPlayer(
+@@ -343,10 +431,11 @@ class ExoPlayerAudioPlayer(
      finishedListener = onFinished
      playbackSpeed.value = settings.playbackSpeedFor(session.libraryItem.id)
      updateEqualizer(equalizerSettings.equalizerProfileFor(session.libraryItem.id))
 +    networkAutoResume.reset()
      _error.value = null
-     state.value = AudioPlayer.State.Initializing
+-    state.value = AudioPlayer.State.Initializing
++    publishState(AudioPlayer.State.Initializing, session)
  
 -    val mediaItems = MediaItemBuilder.build(session).asPlatformMediaItems(context)
 +    val mediaItems = MediaItemBuilder.build(session, playbackSpeed.value).asPlatformMediaItems(context)
  
      ibark {
        """
-@@ -367,8 +441,9 @@ class ExoPlayerAudioPlayer(
-       // Set the media list
-       setMediaItems(mediaItems, true)
+@@ -364,141 +453,150 @@ class ExoPlayerAudioPlayer(
+     val podcastEpisode = session.episode
  
+     player.run {
+-      // Set the media list
+-      setMediaItems(mediaItems, true)
+-
 -      // Set the playback speed
 -      setPlaybackSpeed(playbackSpeed.value)
-+      // Set the playback speed and pitch
-+      val effectivePitch = if (currentEqualizerProfile.enabled) currentEqualizerProfile.pitchFactor else 1.0f
-+      setPlaybackParameters(PlaybackParameters(playbackSpeed.value, effectivePitch))
+-
+-      // Seek the media player
+-      if (podcastEpisode != null) {
+-        // Podcast episodes are a single MediaItem at index 0; chapter/track logic
+-        // doesn't apply. Seek to the resume position within the episode if any.
+-        val resumeMs = session.currentTime
+-          .takeIf { it.isFinite() && it > 0.seconds }
+-          ?.inWholeMilliseconds
+-          ?: 0L
+-        seekTo(0, resumeMs)
+-        currentTime.value = resumeMs.milliseconds
+-        currentDuration.value = podcastEpisode.duration
+-        currentMetadata.value = Metadata(
+-          title = podcastEpisode.title,
+-          artworkUri = session.libraryItem.media.coverImageUrl,
+-        )
+-        overallTime.value = resumeMs.milliseconds
+-      } else if (singleItemQueue) {
+-        // Single stream item: every position is absolute, so both an explicit chapter and
+-        // a resume point reduce to one absolute seek on item 0.
+-        val resume = when {
+-          chapterId != null ->
+-            session.libraryItem.media.chapters.find { it.id == chapterId }?.start?.seconds
+-              ?: session.currentTime
+-          else -> session.currentTime
+-        }.takeIf { it.isFinite() && it > 0.seconds } ?: 0.seconds
+-
+-        seekTo(0, resume.inWholeMilliseconds)
+-        overallTime.value = resume
+-        lastBoundaryCheckTime = resume
+-
+-        val progress = chapterTimeline?.progressAt(resume)
+-        if (progress != null) {
+-          currentTime.value = progress.position
+-          currentDuration.value = progress.duration
++      isPreparing = true
++      try {
++        // Set the media list
++        setMediaItems(mediaItems, true)
++
++        // Set the playback speed and pitch
++        val effectivePitch = if (currentEqualizerProfile.enabled) currentEqualizerProfile.pitchFactor else 1.0f
++        setPlaybackParameters(PlaybackParameters(playbackSpeed.value, effectivePitch))
++
++        // Seek the media player
++        if (podcastEpisode != null) {
++          // Podcast episodes are a single MediaItem at index 0; chapter/track logic
++          // doesn't apply. Seek to the resume position within the episode if any.
++          val resumeMs = session.currentTime
++            .takeIf { it.isFinite() && it > 0.seconds }
++            ?.inWholeMilliseconds
++            ?: 0L
++          seekTo(0, resumeMs)
++          currentTime.value = resumeMs.milliseconds
++          currentDuration.value = podcastEpisode.duration
+           currentMetadata.value = Metadata(
+-            title = progress.chapter.title,
++            title = podcastEpisode.title,
+             artworkUri = session.libraryItem.media.coverImageUrl,
+           )
+-        } else {
+-          currentTime.value = resume
+-          currentDuration.value = session.duration
+-          currentMetadata.value = Metadata(
+-            title = session.libraryItem.media.metadata.title,
+-            artworkUri = session.libraryItem.media.coverImageUrl,
+-          )
+-        }
+-      } else if (chapterId != null) {
+-        if (session.libraryItem.media.chapters.isNotEmpty()) {
+-          // If the Chapter Id is passed explicitly then we can take that intention as
+-          // starting playback directly at that chapter
+-          val chapter = session.libraryItem.media.chapters.find { it.id == chapterId }
+-            ?: error("Unable to find chapter to start")
+-
+-          val overallProgressOfChapterMs = session.libraryItem.media.chapters.fold(0L) { acc, c ->
+-            if (c.id < chapterId) {
+-              acc + c.duration.inWholeMilliseconds
+-            } else {
+-              acc
+-            }
++          publishOverallTime(resumeMs.milliseconds, session)
++        } else if (singleItemQueue) {
++          // Single stream item: every position is absolute, so both an explicit chapter and
++          // a resume point reduce to one absolute seek on item 0.
++          val resume = when {
++            chapterId != null ->
++              session.libraryItem.media.chapters.find { it.id == chapterId }?.start?.seconds
++                ?: session.currentTime
++            else -> session.currentTime
++          }.takeIf { it.isFinite() && it > 0.seconds } ?: 0.seconds
++
++          seekTo(0, resume.inWholeMilliseconds)
++          publishOverallTime(resume, session)
++          lastBoundaryCheckTime = resume
++
++          val progress = chapterTimeline?.progressAt(resume)
++          if (progress != null) {
++            currentTime.value = progress.position
++            currentDuration.value = progress.duration
++            currentMetadata.value = Metadata(
++              title = progress.chapter.title,
++              artworkUri = session.libraryItem.media.coverImageUrl,
++            )
++          } else {
++            currentTime.value = resume
++            currentDuration.value = session.duration
++            currentMetadata.value = Metadata(
++              title = session.libraryItem.media.metadata.title,
++              artworkUri = session.libraryItem.media.coverImageUrl,
++            )
+           }
++        } else if (chapterId != null) {
++          if (session.libraryItem.media.chapters.isNotEmpty()) {
++            // If the Chapter Id is passed explicitly then we can take that intention as
++            // starting playback directly at that chapter
++            val chapter = session.libraryItem.media.chapters.find { it.id == chapterId }
++              ?: error("Unable to find chapter to start")
++
++            val overallProgressOfChapterMs = session.libraryItem.media.chapters.fold(0L) { acc, c ->
++              if (c.id < chapterId) {
++                acc + c.duration.inWholeMilliseconds
++              } else {
++                acc
++              }
++            }
  
-       // Seek the media player
-       if (podcastEpisode != null) {
-@@ -509,10 +584,13 @@ class ExoPlayerAudioPlayer(
+-          seekTo(chapterId)
+-          currentTime.value = 0.seconds
+-          currentDuration.value = chapter.duration
+-          currentMetadata.value = Metadata(
+-            title = chapter.title,
+-            artworkUri = session.libraryItem.media.coverImageUrl,
+-          )
+-          overallTime.value = overallProgressOfChapterMs.milliseconds
+-        } else if (session.libraryItem.media.tracks.isNotEmpty()) {
+-          // If the Chapter Id is passed explicitly then we can take that intention as
+-          // starting playback directly at that chapter
+-          val track = session.libraryItem.media.tracks.find { it.index == chapterId }
+-            ?: error("Unable to find audio track to start")
+-
+-          seekTo(chapterId)
+-          currentTime.value = 0.seconds
+-          currentDuration.value = track.duration.seconds
+-          currentMetadata.value = Metadata(
+-            title = track.taggedTitle,
+-            artworkUri = session.libraryItem.media.coverImageUrl,
+-          )
+-          overallTime.value = track.startOffset.seconds
+-        } else {
+-          CrashReporter.record(
+-            InvalidPlaybackSessionException(
+-              session,
+-              "Chapter/Track Prepare Failed: No Chapters / Tracks",
+-            ),
+-          )
+-        }
+-      } else if (session.currentTime.isFinite() && session.currentTime > 0.seconds) {
+-        val chapter = session.chapter
+-        val track = session.audioTrack
+-        if (chapter != null) {
+-          val progressInChapterMs = (session.currentTime - chapter.start.seconds)
+-            .inWholeMilliseconds.coerceAtLeast(0L)
+-          seekTo(chapter.id, progressInChapterMs)
+-
+-          // Hydrate the current states so the UI reflects appropriately
+-          currentTime.value = progressInChapterMs.milliseconds
+-          currentDuration.value = chapter.duration
+-          currentMetadata.value = Metadata(
+-            title = chapter.title,
+-            artworkUri = session.libraryItem.media.coverImageUrl,
+-          )
+-          overallTime.value = session.currentTime
+-        } else if (track != null) {
+-          val progressInTrackMs = (session.currentTime - track.startOffset.seconds)
+-            .inWholeMilliseconds.coerceAtLeast(0L)
+-          // AudioTrack indexes start at 1
+-          seekTo(track.index - 1, progressInTrackMs)
+-
+-          // Hydrate the current states so the UI reflects appropriately
+-          currentTime.value = progressInTrackMs.milliseconds
+-          currentDuration.value = track.duration.seconds
+-          currentMetadata.value = Metadata(
+-            title = track.taggedTitle,
+-            artworkUri = session.libraryItem.media.coverImageUrl,
+-          )
+-          overallTime.value = session.currentTime
++            seekTo(chapterId)
++            currentTime.value = 0.seconds
++            currentDuration.value = chapter.duration
++            currentMetadata.value = Metadata(
++              title = chapter.title,
++              artworkUri = session.libraryItem.media.coverImageUrl,
++            )
++            publishOverallTime(overallProgressOfChapterMs.milliseconds, session)
++          } else if (session.libraryItem.media.tracks.isNotEmpty()) {
++            // If the Chapter Id is passed explicitly then we can take that intention as
++            // starting playback directly at that chapter
++            val track = session.libraryItem.media.tracks.find { it.index == chapterId }
++              ?: error("Unable to find audio track to start")
++
++            seekTo(chapterId)
++            currentTime.value = 0.seconds
++            currentDuration.value = track.duration.seconds
++            currentMetadata.value = Metadata(
++              title = track.taggedTitle,
++              artworkUri = session.libraryItem.media.coverImageUrl,
++            )
++            publishOverallTime(track.startOffset.seconds, session)
++          } else {
++            CrashReporter.record(
++              InvalidPlaybackSessionException(
++                session,
++                "Chapter/Track Prepare Failed: No Chapters / Tracks",
++              ),
++            )
++          }
++        } else if (session.currentTime.isFinite() && session.currentTime > 0.seconds) {
++          val chapter = session.chapter
++          val track = session.audioTrack
++          if (chapter != null) {
++            val progressInChapterMs = (session.currentTime - chapter.start.seconds)
++              .inWholeMilliseconds.coerceAtLeast(0L)
++            seekTo(chapter.id, progressInChapterMs)
++
++            // Hydrate the current states so the UI reflects appropriately
++            currentTime.value = progressInChapterMs.milliseconds
++            currentDuration.value = chapter.duration
++            currentMetadata.value = Metadata(
++              title = chapter.title,
++              artworkUri = session.libraryItem.media.coverImageUrl,
++            )
++            publishOverallTime(session.currentTime, session)
++          } else if (track != null) {
++            val progressInTrackMs = (session.currentTime - track.startOffset.seconds)
++              .inWholeMilliseconds.coerceAtLeast(0L)
++            // AudioTrack indexes start at 1
++            seekTo(track.index - 1, progressInTrackMs)
++
++            // Hydrate the current states so the UI reflects appropriately
++            currentTime.value = progressInTrackMs.milliseconds
++            currentDuration.value = track.duration.seconds
++            currentMetadata.value = Metadata(
++              title = track.taggedTitle,
++              artworkUri = session.libraryItem.media.coverImageUrl,
++            )
++            publishOverallTime(session.currentTime, session)
++          } else {
++            CrashReporter.record(
++              InvalidPlaybackSessionException(
++                session,
++                "Session Time is > 0, unable to find chapter/track info",
++              ),
++            )
++          }
+         } else {
+-          CrashReporter.record(
+-            InvalidPlaybackSessionException(
+-              session,
+-              "Session Time is > 0, unable to find chapter/track info",
+-            ),
+-          )
++          currentTime.value = 0.seconds
++          publishOverallTime(0.seconds, session)
+         }
++      } finally {
++        isPreparing = false
+       }
+ 
+       if (playImmediately) {
+@@ -509,10 +607,14 @@ class ExoPlayerAudioPlayer(
        // Set when to play, and prepare
        playWhenReady = playImmediately
        prepare()
@@ -37449,10 +37990,11 @@ index bc9569e9b..5cc1cf087 100644
    override fun release() {
 +    networkAutoResume.reset()
 +    sleepTimerManager.release()
++    publishState(AudioPlayer.State.Disabled, session = preparedSession)
      preparedSession = null
      finishedListener = null
      audioEffects.release()
-@@ -520,11 +598,13 @@ class ExoPlayerAudioPlayer(
+@@ -520,11 +622,13 @@ class ExoPlayerAudioPlayer(
    }
  
    override fun pause() {
@@ -37466,7 +38008,7 @@ index bc9569e9b..5cc1cf087 100644
  
      // Nothing else attenuates output here — there is no app-level volume on this platform, so
      // the fade's multiplier is the whole gain and it releases back to unity on its own.
-@@ -534,21 +614,39 @@ class ExoPlayerAudioPlayer(
+@@ -534,21 +638,40 @@ class ExoPlayerAudioPlayer(
        tickRate = tickRate,
        setFade = { player.volume = it },
        onPause = { player.pause() },
@@ -37504,10 +38046,11 @@ index bc9569e9b..5cc1cf087 100644
 +    networkAutoResume.reset()
 +    _error.value = null
 +    sleepTimerManager.release()
++    publishState(AudioPlayer.State.Disabled, session = preparedSession)
      preparedSession = null
      chapterTimeline = null
      lastBoundaryCheckTime = null
-@@ -561,6 +659,8 @@ class ExoPlayerAudioPlayer(
+@@ -561,6 +684,8 @@ class ExoPlayerAudioPlayer(
    }
  
    override fun seekTo(itemIndex: Int) {
@@ -37516,7 +38059,7 @@ index bc9569e9b..5cc1cf087 100644
      if (queueShape != QueueShape.CHAPTERS) {
        val absolute = chapterTimeline?.startOfLocalQueueIndex(itemIndex)
        if (absolute != null) {
-@@ -568,11 +668,14 @@ class ExoPlayerAudioPlayer(
+@@ -568,11 +693,14 @@ class ExoPlayerAudioPlayer(
          return
        }
      }
@@ -37531,7 +38074,7 @@ index bc9569e9b..5cc1cf087 100644
      if (queueShape != QueueShape.CHAPTERS) {
        val chapter = chapterTimeline?.chapterAt(overallTime.value)
        if (chapter != null) {
-@@ -590,21 +693,27 @@ class ExoPlayerAudioPlayer(
+@@ -590,21 +718,27 @@ class ExoPlayerAudioPlayer(
      seekTo(timestamp, play = true)
    }
  
@@ -37558,12 +38101,12 @@ index bc9569e9b..5cc1cf087 100644
 +        val progressInMediaItem = (timestampInMillis - mediaItemOffsetMs).coerceIn(0L, mediaItemDuration)
          player.seekTo(index, progressInMediaItem)
 +        currentTime.value = progressInMediaItem.milliseconds
-+        overallTime.value = (mediaItemOffsetMs + progressInMediaItem).milliseconds
++        publishOverallTime((mediaItemOffsetMs + progressInMediaItem).milliseconds)
 +        lastBoundaryCheckTime = overallTime.value
          if (play) {
            player.play()
          }
-@@ -615,6 +724,8 @@ class ExoPlayerAudioPlayer(
+@@ -615,6 +749,8 @@ class ExoPlayerAudioPlayer(
    }
  
    override fun skipToNext() {
@@ -37572,7 +38115,7 @@ index bc9569e9b..5cc1cf087 100644
      if (queueShape != QueueShape.CHAPTERS) {
        // Coarse queues (per-track, single stream/file) don't transition on chapters; skip by
        // chapter on the absolute timeline instead
-@@ -624,10 +735,13 @@ class ExoPlayerAudioPlayer(
+@@ -624,10 +760,13 @@ class ExoPlayerAudioPlayer(
          return
        }
      }
@@ -37586,7 +38129,7 @@ index bc9569e9b..5cc1cf087 100644
      if (queueShape != QueueShape.CHAPTERS) {
        val target = chapterTimeline?.previousChapterTarget(overallTime.value, settings.trackResetThreshold)
        if (target != null) {
-@@ -635,6 +749,7 @@ class ExoPlayerAudioPlayer(
+@@ -635,6 +774,7 @@ class ExoPlayerAudioPlayer(
          return
        }
      }
@@ -37594,7 +38137,7 @@ index bc9569e9b..5cc1cf087 100644
      if (player.currentPosition.milliseconds > settings.trackResetThreshold) {
        player.seekToDefaultPosition()
        player.play()
-@@ -644,30 +759,76 @@ class ExoPlayerAudioPlayer(
+@@ -644,30 +784,76 @@ class ExoPlayerAudioPlayer(
    }
  
    override fun seekForward() {
@@ -37646,7 +38189,7 @@ index bc9569e9b..5cc1cf087 100644
 +    if (player.mediaItemCount <= 0) {
        player.seekBack()
 +      return
-     }
++    }
 +    val currentIndex = player.currentMediaItemIndex
 +    val target = resolveBackwardSkipTarget(
 +      startItemIndex = currentIndex,
@@ -37671,7 +38214,7 @@ index bc9569e9b..5cc1cf087 100644
 +    if (index == player.currentMediaItemIndex) {
 +      val currentDuration = player.duration
 +      if (currentDuration != C.TIME_UNSET && currentDuration > 0L) return currentDuration
-+    }
+     }
 +    return 0L
    }
  
@@ -37685,7 +38228,7 @@ index bc9569e9b..5cc1cf087 100644
    }
  
    override fun setEqualizer(profile: EqualizerProfile) {
-@@ -687,7 +848,11 @@ class ExoPlayerAudioPlayer(
+@@ -687,7 +873,11 @@ class ExoPlayerAudioPlayer(
        equalizer.value = EqualizerState.Unavailable(profile)
      } else {
        equalizer.value = EqualizerState.Available(profile)
@@ -37698,7 +38241,7 @@ index bc9569e9b..5cc1cf087 100644
      }
    }
  
-@@ -695,6 +860,10 @@ class ExoPlayerAudioPlayer(
+@@ -695,6 +885,10 @@ class ExoPlayerAudioPlayer(
      sleepTimerManager.setTimer(timer)
    }
  
@@ -37709,7 +38252,7 @@ index bc9569e9b..5cc1cf087 100644
    override fun clearTimer() {
      sleepTimerManager.clearTimer()
    }
-@@ -764,6 +933,18 @@ class ExoPlayerAudioPlayer(
+@@ -764,6 +958,18 @@ class ExoPlayerAudioPlayer(
      )
    }
  
@@ -37728,7 +38271,7 @@ index bc9569e9b..5cc1cf087 100644
    override fun onPlayerError(error: PlaybackException) {
      ebark { "Playback error: errorCode=${error.errorCode} message=${error.message}" }
      CrashReporter.record(error)
-@@ -823,7 +1004,17 @@ class ExoPlayerAudioPlayer(
+@@ -823,7 +1029,17 @@ class ExoPlayerAudioPlayer(
        return
      }
  
@@ -37747,7 +38290,7 @@ index bc9569e9b..5cc1cf087 100644
    }
  
    override fun onPlaybackStateChanged(playbackState: Int) {
-@@ -838,6 +1029,11 @@ class ExoPlayerAudioPlayer(
+@@ -838,10 +1054,19 @@ class ExoPlayerAudioPlayer(
        }
      }
  
@@ -37758,22 +38301,93 @@ index bc9569e9b..5cc1cf087 100644
 +
      if (playbackState == Player.STATE_ENDED) {
        dbark { "Playback has ended! Mark the item as finished" }
-       scope.launch {
-@@ -898,9 +1094,10 @@ class ExoPlayerAudioPlayer(
+-      scope.launch {
+-        finishedListener?.invoke(preparedSession?.libraryItem?.id ?: return@launch)
++      val finishedItemId = preparedSession?.libraryItem?.id
++      val listener = finishedListener
++      if (finishedItemId != null && listener != null) {
++        scope.launch {
++          listener(finishedItemId)
++        }
+       }
+     } else if (
+       playbackState == Player.STATE_READY &&
+@@ -854,14 +1079,16 @@ class ExoPlayerAudioPlayer(
+   }
+ 
+   override fun onTimelineChanged(timeline: Timeline, reason: Int) {
++    if (isPreparing) return
+     if (queueShape != QueueShape.CHAPTERS) {
+-      updateProgress(player)
++      refreshProgress(player)
+       return
+     }
+     currentDuration.value = player.duration.milliseconds
+   }
+ 
+   override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
++    if (isPreparing) return
+     if (queueShape != QueueShape.CHAPTERS) {
+       // Item metadata is stream/track-granular on coarse queues; chapter-relative
+       // title/duration are derived from the absolute position in updateProgress instead
+@@ -869,7 +1096,7 @@ class ExoPlayerAudioPlayer(
+         artworkUri = mediaMetadata.artworkUri?.toString()
+           ?: currentMetadata.value.artworkUri,
+       )
+-      updateProgress(player)
++      refreshProgress(player)
+       return
+     }
+     currentDuration.value = player.duration.milliseconds
+@@ -880,6 +1107,7 @@ class ExoPlayerAudioPlayer(
+   }
+ 
+   override fun onEvents(player: Player, events: Player.Events) {
++    if (isPreparing) return
+     eventLogger.vbark {
+       buildString {
+         appendLine("onEvents {")
+@@ -896,27 +1124,34 @@ class ExoPlayerAudioPlayer(
+         EVENT_IS_PLAYING_CHANGED,
+       )
      ) {
-       state.value = when (player.playbackState) {
-         Player.STATE_BUFFERING -> AudioPlayer.State.Buffering
+-      state.value = when (player.playbackState) {
+-        Player.STATE_BUFFERING -> AudioPlayer.State.Buffering
 -        Player.STATE_READY -> when (player.isPlaying) {
 -          true -> AudioPlayer.State.Playing
 -          false -> AudioPlayer.State.Paused
-+        Player.STATE_READY -> when {
-+          player.isPlaying -> AudioPlayer.State.Playing
-+          player.playWhenReady -> AudioPlayer.State.Buffering
-+          else -> AudioPlayer.State.Paused
-         }
+-        }
++      publishState(
++        when (player.playbackState) {
++          Player.STATE_BUFFERING -> AudioPlayer.State.Buffering
++          Player.STATE_READY -> when {
++            player.isPlaying -> AudioPlayer.State.Playing
++            player.playWhenReady -> AudioPlayer.State.Buffering
++            else -> AudioPlayer.State.Paused
++          }
  
-         Player.STATE_ENDED -> AudioPlayer.State.Finished
-@@ -917,6 +1114,10 @@ class ExoPlayerAudioPlayer(
+-        Player.STATE_ENDED -> AudioPlayer.State.Finished
++          Player.STATE_ENDED -> AudioPlayer.State.Finished
+ 
+-        else -> if (events.contains(EVENT_DEVICE_INFO_CHANGED)) {
+-          // This is likely due to changing media routes, i.e. Google Cast, and we should
+-          // just update the state as buffering and assume that future events will update the
+-          // state appropriately
+-          AudioPlayer.State.Buffering
+-        } else {
+-          AudioPlayer.State.Disabled
+-        }
+-      }
++          else -> if (events.contains(EVENT_DEVICE_INFO_CHANGED)) {
++            // This is likely due to changing media routes, i.e. Google Cast, and we should
++            // just update the state as buffering and assume that future events will update the
++            // state appropriately
++            AudioPlayer.State.Buffering
++          } else {
++            AudioPlayer.State.Disabled
++          }
++        },
++      )
  
        eventLogger.vbark { "PlaybackState[${player.playbackStateAsDebugLog}] Changed: ${state.value}" }
  
@@ -37784,7 +38398,7 @@ index bc9569e9b..5cc1cf087 100644
        if (player.isPlaying) {
          observeProgress(player)
        } else {
-@@ -933,10 +1134,18 @@ class ExoPlayerAudioPlayer(
+@@ -933,10 +1168,18 @@ class ExoPlayerAudioPlayer(
        refreshProgress(player)
      }
  
@@ -37807,18 +38421,31 @@ index bc9569e9b..5cc1cf087 100644
        sleepTimerManager.endOfChapter()
      }
    }
-@@ -989,6 +1198,7 @@ class ExoPlayerAudioPlayer(
+@@ -976,7 +1219,7 @@ class ExoPlayerAudioPlayer(
+       }
+       if (overall != null) {
+         detectChapterBoundary(timeline, overall)
+-        overallTime.value = overall
++        publishOverallTime(overall)
+         updateCoarseChapterState(timeline, overall, player)
+         if (shape == QueueShape.SINGLE) {
+           // Chapter crossings mid-item produce no player event; the session projection
+@@ -988,7 +1231,8 @@ class ExoPlayerAudioPlayer(
+     }
      currentTime.value = player.currentPosition.milliseconds
      currentDuration.value = player.duration.milliseconds
-     overallTime.value = player.overallPosition.milliseconds
+-    overallTime.value = player.overallPosition.milliseconds
++    publishOverallTime(player.overallPosition.milliseconds)
 +    updatePlaylistMetadata()
    }
  
    /**
-@@ -1036,11 +1246,70 @@ class ExoPlayerAudioPlayer(
+@@ -1035,12 +1279,71 @@ class ExoPlayerAudioPlayer(
+       val position = timeline.trackPositionAt(timestamp) ?: return
        player.seekTo(position.queueIndex, position.offset.inWholeMilliseconds)
      }
-     overallTime.value = timestamp
+-    overallTime.value = timestamp
++    publishOverallTime(timestamp)
 +    chapterTimeline?.let { updateCoarseChapterState(it, timestamp, player) }
      // A deliberate seek is not a chapter boundary crossing
      lastBoundaryCheckTime = timestamp
@@ -41740,6 +42367,246 @@ index bf0c0272b..8e3e41726 100644
        albumTitle = media.metadata.title,
        artworkUri = media.coverImageUrl,
        durationMs = track.duration.seconds.inWholeMilliseconds,
+diff --git a/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolder.kt b/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolder.kt
+index 186e1b18d..d2b80f104 100644
+--- a/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolder.kt
++++ b/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolder.kt
+@@ -13,11 +13,13 @@ import app.campfire.core.logging.bark
+ import dev.zacsweers.metro.ContributesBinding
+ import dev.zacsweers.metro.Inject
+ import dev.zacsweers.metro.SingleIn
++import kotlin.uuid.Uuid
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.launchIn
++import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.onEach
+ import kotlinx.coroutines.flow.scan
+ 
+@@ -49,18 +51,35 @@ class DefaultAudioPlayerHolder(
+     synchronizerJobs.forEach { it.cancel() }
+   }
+ 
++  private data class TrackedState(
++    val sessionId: Uuid?,
++    val state: AudioPlayer.State,
++  )
++
+   private fun registerSynchronizer(player: AudioPlayer) {
+-    synchronizerJobs += player.state
+-      .scan(player.state.value) { lastState, state ->
+-        val session = player.preparedSession ?: return@scan state
+-        val libraryItemId = session.libraryItem.id
++    val stateFlow = player.sessionState ?: player.state.map { state ->
++      AudioPlayer.SessionState(player.preparedSession, state)
++    }
++    synchronizerJobs += stateFlow
++      .scan(TrackedState(player.preparedSession?.id, player.state.value)) { last, current ->
++        val session = current.session ?: return@scan TrackedState(null, current.state)
++        val previousState = if (last.sessionId == session.id) {
++          last.state
++        } else {
++          AudioPlayer.State.Disabled
++        }
+         try {
+-          synchronizer.onStateChanged(session.id, libraryItemId, state, lastState)
++          synchronizer.onStateChanged(
++            sessionId = session.id,
++            libraryItemId = session.libraryItem.id,
++            state = current.state,
++            previousState = previousState,
++          )
+         } catch (e: Exception) {
+           if (e is CancellationException) throw e
+           bark(LogPriority.ERROR, throwable = e) { "Unable to update with synchronizer" }
+         }
+-        state
++        TrackedState(session.id, current.state)
+       }
+       .launchIn(scope)
+ 
+@@ -78,10 +97,13 @@ class DefaultAudioPlayerHolder(
+       }
+       .launchIn(scope)
+ 
+-    synchronizerJobs += player.overallTime
+-      .onEach { overallTime ->
+-        val libraryItemId = player.preparedSession?.libraryItem?.id ?: return@onEach
+-        synchronizer.onOverallTimeChanged(libraryItemId, overallTime)
++    val overallTimeFlow = player.sessionOverallTime ?: player.overallTime.map { overallTime ->
++      AudioPlayer.SessionTime(player.preparedSession?.libraryItem?.id, overallTime)
++    }
++    synchronizerJobs += overallTimeFlow
++      .onEach { sessionTime ->
++        val libraryItemId = sessionTime.libraryItemId ?: return@onEach
++        synchronizer.onOverallTimeChanged(libraryItemId, sessionTime.time)
+       }
+       .launchIn(scope)
+ 
+diff --git a/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManager.kt b/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManager.kt
+index f0b38c256..617f93801 100644
+--- a/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManager.kt
++++ b/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManager.kt
+@@ -3,18 +3,25 @@
+ 
+ package app.campfire.audioplayer.impl.session
+ 
++import app.campfire.audioplayer.AudioPlayer
+ import app.campfire.audioplayer.AudioPlayerHolder
+ import app.campfire.audioplayer.QueueOnStop
+ import app.campfire.audioplayer.history.PlaybackHistoryRecorder
+ import app.campfire.audioplayer.history.recordFinished
+ import app.campfire.core.coroutines.DispatcherProvider
+ import app.campfire.core.di.UserScope
++import app.campfire.core.extensions.asSeconds
++import app.campfire.core.extensions.epochMilliseconds
++import app.campfire.core.extensions.progressOver
+ import app.campfire.core.logging.Corked
+ import app.campfire.core.model.LibraryItemId
++import app.campfire.core.model.MediaProgress
+ import app.campfire.core.model.PlayMethod
+ import app.campfire.core.model.PodcastEpisodeId
+ import app.campfire.core.model.Session
+ import app.campfire.core.model.loggableId
++import app.campfire.core.time.FatherTime
++import app.campfire.core.time.GrandFatherTime
+ import app.campfire.offline.DownloadContent
+ import app.campfire.offline.Downloads
+ import app.campfire.offline.download
+@@ -27,6 +34,7 @@ import app.campfire.user.api.UserRepository
+ import dev.zacsweers.metro.ContributesBinding
+ import dev.zacsweers.metro.Inject
+ import dev.zacsweers.metro.SingleIn
++import kotlin.time.Duration
+ import kotlinx.coroutines.withContext
+ 
+ @SingleIn(UserScope::class)
+@@ -43,6 +51,7 @@ class DefaultPlaybackSessionManager(
+   private val downloadSettings: DownloadSettings,
+   private val userRepository: UserRepository,
+   private val dispatcherProvider: DispatcherProvider,
++  private val fatherTime: FatherTime = GrandFatherTime,
+ ) : PlaybackSessionManager {
+ 
+   override suspend fun startSession(
+@@ -52,10 +61,35 @@ class DefaultPlaybackSessionManager(
+     episodeId: PodcastEpisodeId?,
+     methodOverride: PlayMethod?,
+     requeueCurrent: Boolean,
++  ) {
++    startSessionInternal(
++      libraryItemId = libraryItemId,
++      playImmediately = playImmediately,
++      chapterId = chapterId,
++      episodeId = episodeId,
++      methodOverride = methodOverride,
++      requeueCurrent = requeueCurrent,
++      flushCurrent = true,
++    )
++  }
++
++  private suspend fun startSessionInternal(
++    libraryItemId: LibraryItemId,
++    playImmediately: Boolean,
++    chapterId: Int?,
++    episodeId: PodcastEpisodeId?,
++    methodOverride: PlayMethod?,
++    requeueCurrent: Boolean,
++    flushCurrent: Boolean,
+   ) {
+     withContext(dispatcherProvider.io) {
+       // Read before creating the new session, which deactivates every other one
+       val current = sessionsRepository.getCurrentSession()
++      if (flushCurrent && current != null && !current.isDeleted &&
++        (current.libraryItem.id != libraryItemId || current.episodeId != episodeId)
++      ) {
++        flushOutgoingProgress(current)
++      }
+       val session = sessionsRepository.createSession(libraryItemId, episodeId, methodOverride)
+ 
+       // eBook-only items have no audio to prepare. Guarded here (not just in the UI) so
+@@ -89,12 +123,16 @@ class DefaultPlaybackSessionManager(
+         // Check if we have an item next in the queue
+         val nextItem = sessionQueue.pop()
+         if (nextItem != null) {
+-          // Kick off the next item by calling this very function.
+-          startSession(
++          // Kick off the next item by calling this very function without flushing the
++          // freshly finished session's progress back over markFinished().
++          startSessionInternal(
+             libraryItemId = nextItem.libraryItemId,
+             playImmediately = true,
++            chapterId = null,
+             episodeId = nextItem.episodeId,
++            methodOverride = null,
+             requeueCurrent = false,
++            flushCurrent = false,
+           )
+         } else {
+           // If we don't have a next-of-queue, Mark the session as finished which maxes out its current time
+@@ -108,6 +146,60 @@ class DefaultPlaybackSessionManager(
+     }
+   }
+ 
++  /**
++   * Saves the outgoing session's live playback position to both the local session row and
++   * [mediaProgressRepository] before switching away, so a seek performed while paused (or within
++   * the periodic sync interval) is never lost on book switch.
++   */
++  private suspend fun flushOutgoingProgress(current: Session) {
++    val livePlayer = audioPlayerHolder.currentPlayer.value ?: return
++    if (livePlayer.preparedSession?.id != current.id) return
++    val liveState = livePlayer.state.value
++    if (
++      liveState != AudioPlayer.State.Playing &&
++      liveState != AudioPlayer.State.Paused &&
++      liveState != AudioPlayer.State.Buffering
++    ) {
++      return
++    }
++
++    val outgoingTime = livePlayer.overallTime.value
++    if (outgoingTime != current.currentTime) {
++      sessionsRepository.updateCurrentTime(current.libraryItem.id, outgoingTime)
++    }
++
++    if (outgoingTime > Duration.ZERO || current.currentTime > Duration.ZERO) {
++      val nowMs = fatherTime.nowInEpochMillis()
++      val durationSec = current.duration.asSeconds()
++      val progressFraction = outgoingTime.progressOver(current.duration)
++      val isCompleted = durationSec > 0f && (
++        outgoingTime >= current.duration ||
++          progressFraction >= 0.99f ||
++          outgoingTime.asSeconds() >= durationSec - 2f
++        )
++      val updatedProgress = MediaProgress(
++        id = MediaProgress.UNKNOWN_ID,
++        userId = current.userId,
++        libraryItemId = current.libraryItem.id,
++        episodeId = current.episodeId,
++        mediaItemId = current.episodeId ?: current.libraryItem.media.id,
++        mediaItemType = current.libraryItem.mediaType,
++        duration = durationSec,
++        progress = if (isCompleted) 1f else progressFraction,
++        currentTime = if (isCompleted) 0f else outgoingTime.asSeconds(),
++        isFinished = isCompleted,
++        hideFromContinueListening = isCompleted,
++        ebookLocation = null,
++        ebookProgress = null,
++        finishedAt = if (isCompleted) nowMs else null,
++        lastUpdate = nowMs,
++        startedAt = current.startedAt.epochMilliseconds,
++        source = MediaProgress.Source.Local,
++      )
++      mediaProgressRepository.updateProgress(updatedProgress, force = true, skipUpload = false)
++    }
++  }
++
+   override suspend fun stopSession(
+     libraryItemId: LibraryItemId,
+     queue: QueueOnStop,
 diff --git a/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/sleep/CoroutineSleepTimerManager.kt b/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/sleep/CoroutineSleepTimerManager.kt
 index 5a85d1859..816201e0e 100644
 --- a/infra/audioplayer/impl/src/commonMain/kotlin/app/campfire/audioplayer/impl/sleep/CoroutineSleepTimerManager.kt
@@ -42628,11 +43495,258 @@ index 0d531b30c..b7603025c 100644
    }
  
    @Test
+diff --git a/infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolderTest.kt b/infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolderTest.kt
+new file mode 100644
+index 000000000..a106a49d6
+--- /dev/null
++++ b/infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultAudioPlayerHolderTest.kt
+@@ -0,0 +1,126 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.audioplayer.impl.session
++
++import app.campfire.audioplayer.AudioPlayer
++import app.campfire.audioplayer.sync.PlaybackSynchronizer
++import app.campfire.audioplayer.test.FakeAudioPlayer
++import app.campfire.common.test.session
++import app.campfire.core.model.LibraryItemId
++import app.campfire.home.ui.libraryItem
++import assertk.assertThat
++import assertk.assertions.containsExactly
++import kotlin.test.Test
++import kotlin.time.Duration
++import kotlin.time.Duration.Companion.seconds
++import kotlin.uuid.Uuid
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.test.UnconfinedTestDispatcher
++import kotlinx.coroutines.test.runTest
++
++class DefaultAudioPlayerHolderTest {
++
++  private class RecordingSynchronizer : PlaybackSynchronizer {
++    data class StateEvent(
++      val sessionId: Uuid,
++      val libraryItemId: LibraryItemId,
++      val state: AudioPlayer.State,
++      val previousState: AudioPlayer.State,
++    )
++
++    data class TimeEvent(
++      val libraryItemId: LibraryItemId,
++      val overallTime: Duration,
++    )
++
++    val stateEvents = mutableListOf<StateEvent>()
++    val timeEvents = mutableListOf<TimeEvent>()
++
++    override suspend fun onStateChanged(
++      sessionId: Uuid,
++      libraryItemId: LibraryItemId,
++      state: AudioPlayer.State,
++      previousState: AudioPlayer.State,
++    ) {
++      stateEvents += StateEvent(sessionId, libraryItemId, state, previousState)
++    }
++
++    override suspend fun onOverallTimeChanged(libraryItemId: LibraryItemId, overallTime: Duration) {
++      timeEvents += TimeEvent(libraryItemId, overallTime)
++    }
++  }
++
++  private class SessionAwareFakeAudioPlayer(
++    private val delegate: FakeAudioPlayer = FakeAudioPlayer(),
++  ) : AudioPlayer by delegate {
++    override var preparedSession: app.campfire.core.model.Session?
++      get() = delegate.preparedSession
++      set(value) {
++        delegate.preparedSession = value
++      }
++
++    private val _sessionState = MutableStateFlow(AudioPlayer.SessionState(null, AudioPlayer.State.Disabled))
++    override val sessionState: StateFlow<AudioPlayer.SessionState> = _sessionState
++
++    private val _sessionOverallTime = MutableStateFlow(AudioPlayer.SessionTime(null, Duration.ZERO))
++    override val sessionOverallTime: StateFlow<AudioPlayer.SessionTime> = _sessionOverallTime
++
++    fun emitSessionState(session: app.campfire.core.model.Session?, state: AudioPlayer.State) {
++      _sessionState.value = AudioPlayer.SessionState(session, state)
++    }
++
++    fun emitSessionTime(libraryItemId: LibraryItemId?, time: Duration) {
++      _sessionOverallTime.value = AudioPlayer.SessionTime(libraryItemId, time)
++    }
++  }
++
++  @Test
++  fun `state events use atomic session identity even after preparedSession switches`() = runTest(UnconfinedTestDispatcher()) {
++    val bookA = session(libraryItem = libraryItem(id = "book-a"))
++    val bookB = session(libraryItem = libraryItem(id = "book-b"))
++    val synchronizer = RecordingSynchronizer()
++    val player = SessionAwareFakeAudioPlayer()
++    val holder = DefaultAudioPlayerHolder(scope = this, synchronizer = synchronizer)
++
++    holder.setCurrentPlayer(player)
++    player.preparedSession = bookA
++    player.emitSessionState(bookA, AudioPlayer.State.Playing)
++
++    // Switch preparedSession to bookB, then emit a state belonging to bookA
++    player.preparedSession = bookB
++    player.emitSessionState(bookA, AudioPlayer.State.Finished)
++    // Next state for bookB must see previousState = Disabled, not bookA's Finished
++    player.emitSessionState(bookB, AudioPlayer.State.Initializing)
++
++    assertThat(synchronizer.stateEvents).containsExactly(
++      RecordingSynchronizer.StateEvent(bookA.id, "book-a", AudioPlayer.State.Playing, AudioPlayer.State.Disabled),
++      RecordingSynchronizer.StateEvent(bookA.id, "book-a", AudioPlayer.State.Finished, AudioPlayer.State.Playing),
++      RecordingSynchronizer.StateEvent(bookB.id, "book-b", AudioPlayer.State.Initializing, AudioPlayer.State.Disabled),
++    )
++
++    holder.release()
++  }
++
++  @Test
++  fun `overallTime events use atomic libraryItemId even after preparedSession switches`() = runTest(UnconfinedTestDispatcher()) {
++    val bookA = session(libraryItem = libraryItem(id = "book-a"))
++    val bookB = session(libraryItem = libraryItem(id = "book-b"))
++    val synchronizer = RecordingSynchronizer()
++    val player = SessionAwareFakeAudioPlayer()
++    val holder = DefaultAudioPlayerHolder(scope = this, synchronizer = synchronizer)
++
++    holder.setCurrentPlayer(player)
++    player.preparedSession = bookB
++    player.emitSessionTime("book-a", 500.seconds)
++    player.emitSessionTime("book-b", 42.seconds)
++
++    assertThat(synchronizer.timeEvents).containsExactly(
++      RecordingSynchronizer.TimeEvent("book-a", 500.seconds),
++      RecordingSynchronizer.TimeEvent("book-b", 42.seconds),
++    )
++
++    holder.release()
++  }
++}
+diff --git a/infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt b/infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt
+index 5179ad351..20ec43ce5 100644
+--- a/infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt
++++ b/infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt
+@@ -3,6 +3,7 @@
+ 
+ package app.campfire.audioplayer.impl.session
+ 
++import app.campfire.audioplayer.AudioPlayer
+ import app.campfire.audioplayer.QueueOnStop
+ import app.campfire.audioplayer.test.FakeAudioPlayer
+ import app.campfire.audioplayer.test.FakeAudioPlayer.Invocation
+@@ -29,7 +30,11 @@ import assertk.assertThat
+ import assertk.assertions.contains
+ import assertk.assertions.containsExactly
+ import assertk.assertions.isEmpty
++import assertk.assertions.isEqualTo
++import assertk.assertions.isFalse
++import assertk.assertions.isTrue
+ import kotlin.test.Test
++import kotlin.time.Duration.Companion.seconds
+ import kotlinx.coroutines.test.UnconfinedTestDispatcher
+ import kotlinx.coroutines.test.runTest
+ 
+@@ -46,6 +51,7 @@ class DefaultPlaybackSessionManagerTest {
+ 
+   private val sessionsRepository = FakeSessionsRepository()
+   private val sessionQueue = FakeSessionQueue()
++  private val mediaProgressRepository = FakeMediaProgressRepository()
+   private val player = FakeAudioPlayer()
+   private val playbackSettings = FakePlaybackSettings()
+   private val downloads = FakeDownloads()
+@@ -56,7 +62,7 @@ class DefaultPlaybackSessionManagerTest {
+   private val manager = DefaultPlaybackSessionManager(
+     sessionsRepository = sessionsRepository,
+     sessionQueue = sessionQueue,
+-    mediaProgressRepository = FakeMediaProgressRepository(),
++    mediaProgressRepository = mediaProgressRepository,
+     playbackHistoryRecorder = historyRecorder,
+     audioPlayerHolder = FakeAudioPlayerHolder().apply { setCurrentPlayer(player) },
+     playbackSettings = playbackSettings,
+@@ -411,6 +417,56 @@ class DefaultPlaybackSessionManagerTest {
+     assertThat(player.preparedEpisodeIds()).containsExactly("a", "b")
+   }
+ 
++  @Test
++  fun `switching books flushes live position to session and media progress before creating next session`() = runTest(testDispatcher) {
++    val bookB = libraryItem(id = "book-b")
++    val sessionA = session(libraryItem = book).copy(currentTime = 100.seconds)
++    sessionsRepository.currentSession = sessionA
++    sessionsRepository.createSession = session(libraryItem = bookB)
++
++    player.preparedSession = sessionA
++    player.state.value = AudioPlayer.State.Paused
++    player.overallTime.value = 1234.seconds
++
++    manager.startSession(bookB.id)
++
++    assertThat(sessionsRepository.invocations)
++      .contains(FakeSessionsRepository.Invocation.UpdateCurrentTime(book.id, 1234.seconds))
++
++    val flushed = mediaProgressRepository.invocations
++      .filterIsInstance<FakeMediaProgressRepository.Invocation.UpdateProgress>()
++      .single { it.newProgress.libraryItemId == book.id }
++    assertThat(flushed.newProgress.currentTime).isEqualTo(1234f)
++    assertThat(flushed.newProgress.isFinished).isFalse()
++    assertThat(flushed.force).isTrue()
++    assertThat(flushed.skipUpload).isFalse()
++  }
++
++  @Test
++  fun `advancing from onFinished does not overwrite finished book progress with outgoing flush`() = runTest(testDispatcher) {
++    val bookB = libraryItem(id = "book-b")
++    val sessionA = session(libraryItem = book).copy(currentTime = 10.seconds)
++    sessionQueue.add(bookB)
++    sessionsRepository.createSession = sessionA
++    manager.startSession(book.id)
++
++    sessionsRepository.currentSession = sessionA
++    sessionsRepository.createSession = session(libraryItem = bookB)
++    player.preparedSession = sessionA
++    player.state.value = AudioPlayer.State.Finished
++    player.overallTime.value = 60.seconds
++
++    player.lastPrepare().onFinished(book.id)
++
++    assertThat(mediaProgressRepository.invocations)
++      .contains(FakeMediaProgressRepository.Invocation.MarkFinished(book.id, null))
++    assertThat(
++      mediaProgressRepository.invocations
++        .filterIsInstance<FakeMediaProgressRepository.Invocation.UpdateProgress>()
++        .filter { it.newProgress.libraryItemId == book.id },
++    ).isEmpty()
++  }
++
+   private fun FakeSessionQueue.keys() = queue.map { it.key }
+ 
+   private fun FakeAudioPlayer.lastPrepare() = invocations.filterIsInstance<Invocation.Prepare>().last()
 diff --git a/infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt b/infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt
-index 118dce046..5e89d390d 100644
+index 118dce046..cc9a8e6a0 100644
 --- a/infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt
 +++ b/infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt
-@@ -293,6 +293,7 @@ class IosAudioPlayer(
+@@ -79,10 +79,12 @@ class IosAudioPlayer(
+     scope = scope,
+     skipToPreviousResetThreshold = settings.trackResetThreshold,
+     onFinished = {
+-      scope.launch {
+-        finishedListener?.invoke(
+-          preparedSession?.libraryItem?.id ?: return@launch,
+-        )
++      val finishedItemId = preparedSession?.libraryItem?.id
++      val listener = finishedListener
++      if (finishedItemId != null && listener != null) {
++        scope.launch {
++          listener(finishedItemId)
++        }
+       }
+     },
+   )
+@@ -293,6 +295,7 @@ class IosAudioPlayer(
    }
  
    override fun stop() {
@@ -42640,7 +43754,7 @@ index 118dce046..5e89d390d 100644
      preparedSession = null
      finishedListener = null
      player.close()
-@@ -304,6 +305,7 @@ class IosAudioPlayer(
+@@ -304,6 +307,7 @@ class IosAudioPlayer(
    }
  
    override fun seekTo(itemIndex: Int) {
@@ -42648,7 +43762,7 @@ index 118dce046..5e89d390d 100644
      // From the UI perspective [itemIndex] is the chapter id when making this call
      // However, since we don't have a 1-to-1 mapping of chapters -> MediaItems in the
      // iOS player [itemIndex] is essentially track id and the player will find and jump
-@@ -312,26 +314,32 @@ class IosAudioPlayer(
+@@ -312,26 +316,32 @@ class IosAudioPlayer(
    }
  
    override fun seekTo(progress: Float) {
@@ -42681,7 +43795,7 @@ index 118dce046..5e89d390d 100644
      player.seekBackward(settings.backwardTimeMs)
    }
  
-@@ -349,6 +357,10 @@ class IosAudioPlayer(
+@@ -349,6 +359,10 @@ class IosAudioPlayer(
      sleepTimerManager.setTimer(timer)
    }
  
@@ -42721,18 +43835,71 @@ index 000000000..383312a76
 +  override fun refresh() {}
 +}
 diff --git a/infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt b/infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt
-index bb8c75447..dc02fbdd0 100644
+index bb8c75447..8c89d677a 100644
 --- a/infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt
 +++ b/infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt
-@@ -318,6 +318,7 @@ class DesktopAudioPlayer(
+@@ -120,8 +120,22 @@ class DesktopAudioPlayer(
+   override var preparedSession: Session? = null
+ 
+   override val state = MutableStateFlow(AudioPlayer.State.Disabled)
++  private val _sessionState = MutableStateFlow(AudioPlayer.SessionState(null, AudioPlayer.State.Disabled))
++  override val sessionState: StateFlow<AudioPlayer.SessionState> = _sessionState
+   override val error = MutableStateFlow<Throwable?>(null)
+   override val overallTime = MutableStateFlow(Duration.ZERO)
++  private val _sessionOverallTime = MutableStateFlow(AudioPlayer.SessionTime(null, Duration.ZERO))
++  override val sessionOverallTime: StateFlow<AudioPlayer.SessionTime> = _sessionOverallTime
++
++  private fun publishState(newState: AudioPlayer.State, session: Session? = preparedSession) {
++    _sessionState.value = AudioPlayer.SessionState(session, newState)
++    state.value = newState
++  }
++
++  private fun publishOverallTime(newTime: Duration, session: Session? = preparedSession) {
++    _sessionOverallTime.value = AudioPlayer.SessionTime(session?.libraryItem?.id, newTime)
++    overallTime.value = newTime
++  }
+   override val currentTime = MutableStateFlow(Duration.ZERO)
+   override val currentDuration = MutableStateFlow(Duration.ZERO)
+   override val currentMetadata = MutableStateFlow(Metadata())
+@@ -231,7 +245,7 @@ class DesktopAudioPlayer(
+     error.value = null
+     playbackSpeed.value = settings.playbackSpeedFor(session.libraryItem.id)
+     equalizer.value = EqualizerState.Available(equalizerSettings.equalizerProfileFor(session.libraryItem.id))
+-    state.value = AudioPlayer.State.Initializing
++    publishState(AudioPlayer.State.Initializing, session)
+ 
+     val engine = ensureEngine() ?: return@withContext
+ 
+@@ -265,7 +279,7 @@ class DesktopAudioPlayer(
+ 
+     val (index, offset) = locate(timeline, start)
+     currentIndex = index
+-    overallTime.value = start
++    publishOverallTime(start, session)
+     lastBoundaryCheckTime = start
+     publishChapterState(start, offset)
+ 
+@@ -318,7 +332,10 @@ class DesktopAudioPlayer(
    }
  
    override fun stop() {
 +    sleepTimerManager.release()
      stopped = true
++    val stoppedSession = preparedSession
++    publishState(AudioPlayer.State.Disabled, session = stoppedSession)
      preparedSession = null
      finishedListener = null
-@@ -337,11 +338,13 @@ class DesktopAudioPlayer(
+     scope.launch {
+@@ -329,7 +346,7 @@ class DesktopAudioPlayer(
+         engine.release()
+       }
+       engine = null
+-      state.value = AudioPlayer.State.Disabled
++      publishState(AudioPlayer.State.Disabled, session = stoppedSession)
+     }.invokeOnCompletion {
+       scope.cancel()
+       (engineDispatcher as? ExecutorCoroutineDispatcher)?.close()
+@@ -337,11 +354,13 @@ class DesktopAudioPlayer(
    }
  
    override fun seekTo(itemIndex: Int) = onEngine {
@@ -42746,7 +43913,7 @@ index bb8c75447..dc02fbdd0 100644
      val timeline = timeline ?: return@onEngine
      val fraction = progress.coerceIn(0f, 1f).toDouble()
      val chapter = timeline.chapterAt(overallTime.value)
-@@ -353,11 +356,15 @@ class DesktopAudioPlayer(
+@@ -353,11 +372,15 @@ class DesktopAudioPlayer(
      seekAbsolute(target, play = false)
    }
  
@@ -42764,7 +43931,7 @@ index bb8c75447..dc02fbdd0 100644
      val timeline = timeline ?: return@onEngine
      val target = timeline.nextChapterStart(overallTime.value)
        ?: nextTrackStart(timeline)
-@@ -366,6 +373,7 @@ class DesktopAudioPlayer(
+@@ -366,6 +389,7 @@ class DesktopAudioPlayer(
    }
  
    override fun skipToPrevious() = onEngine {
@@ -42772,7 +43939,7 @@ index bb8c75447..dc02fbdd0 100644
      val timeline = timeline ?: return@onEngine
      val threshold = settings.trackResetThreshold
      val target = timeline.previousChapterTarget(overallTime.value, threshold)
-@@ -374,10 +382,12 @@ class DesktopAudioPlayer(
+@@ -374,10 +398,12 @@ class DesktopAudioPlayer(
    }
  
    override fun seekForward() = onEngine {
@@ -42785,7 +43952,7 @@ index bb8c75447..dc02fbdd0 100644
      seekAbsolute(overallTime.value - settings.backwardTimeMs.milliseconds, play = false)
    }
  
-@@ -401,6 +411,10 @@ class DesktopAudioPlayer(
+@@ -401,6 +427,10 @@ class DesktopAudioPlayer(
      sleepTimerManager.setTimer(timer)
    }
  
@@ -42796,6 +43963,99 @@ index bb8c75447..dc02fbdd0 100644
    override fun clearTimer() {
      sleepTimerManager.clearTimer()
    }
+@@ -468,7 +498,7 @@ class DesktopAudioPlayer(
+     } catch (e: PlaybackEngineUnavailableException) {
+       ebark(e) { "No playback engine available" }
+       error.value = e
+-      state.value = AudioPlayer.State.Disabled
++      publishState(AudioPlayer.State.Disabled)
+       null
+     }
+   }
+@@ -506,13 +536,13 @@ class DesktopAudioPlayer(
+     when (newState) {
+       EngineState.Opening,
+       EngineState.Buffering,
+-      -> state.value = AudioPlayer.State.Buffering
++      -> publishState(AudioPlayer.State.Buffering)
+ 
+-      EngineState.Playing -> state.value = AudioPlayer.State.Playing
+-      EngineState.Paused -> state.value = AudioPlayer.State.Paused
++      EngineState.Playing -> publishState(AudioPlayer.State.Playing)
++      EngineState.Paused -> publishState(AudioPlayer.State.Paused)
+ 
+       // A stop we didn't ask for is the engine unloading the previous item mid-transition
+-      EngineState.Idle -> if (stopped) state.value = AudioPlayer.State.Disabled
++      EngineState.Idle -> if (stopped) publishState(AudioPlayer.State.Disabled)
+ 
+       EngineState.Ended -> onItemEnded()
+     }
+@@ -526,7 +556,7 @@ class DesktopAudioPlayer(
+       if (engineState == EngineState.Playing) {
+         dbark { "engine stalled" }
+         engineState = EngineState.Buffering
+-        state.value = AudioPlayer.State.Buffering
++        publishState(AudioPlayer.State.Buffering)
+       }
+     }
+   }
+@@ -536,11 +566,11 @@ class DesktopAudioPlayer(
+     // Position advancing while we believe we're stalled means the stall cleared
+     if (engineState == EngineState.Buffering && playWhenReady) {
+       engineState = EngineState.Playing
+-      state.value = AudioPlayer.State.Playing
++      publishState(AudioPlayer.State.Playing)
+     }
+     val absolute = absoluteTimeOf(position)
+     detectChapterBoundary(absolute)
+-    overallTime.value = absolute
++    publishOverallTime(absolute)
+     publishChapterState(absolute, position)
+   }
+ 
+@@ -560,16 +590,16 @@ class DesktopAudioPlayer(
+     currentIndex += 1
+     itemDuration = null
+     val start = timeline.timeAtTrackPosition(currentIndex, Duration.ZERO) ?: overallTime.value
+-    overallTime.value = start
++    publishOverallTime(start)
+     lastBoundaryCheckTime = start
+     publishChapterState(start, Duration.ZERO)
+-    state.value = AudioPlayer.State.Buffering
++    publishState(AudioPlayer.State.Buffering)
+     openItem(engine, currentIndex, Duration.ZERO, playWhenReady)
+   }
+ 
+   private fun finish() {
+     val session = preparedSession
+-    state.value = AudioPlayer.State.Finished
++    publishState(AudioPlayer.State.Finished, session)
+     ibark { "finished(${session?.libraryItem?.id?.loggableId})" }
+     val listener = finishedListener ?: return
+     val itemId = session?.libraryItem?.id ?: return
+@@ -582,7 +612,7 @@ class DesktopAudioPlayer(
+     error.value = cause
+     // Leave the controls usable rather than stuck on a spinner
+     if (state.value == AudioPlayer.State.Buffering || state.value == AudioPlayer.State.Initializing) {
+-      state.value = AudioPlayer.State.Paused
++      publishState(AudioPlayer.State.Paused)
+     }
+   }
+ 
+@@ -607,11 +637,11 @@ class DesktopAudioPlayer(
+       currentIndex = index
+       itemDuration = null
+       playWhenReady = play || playWhenReady
+-      state.value = AudioPlayer.State.Buffering
++      publishState(AudioPlayer.State.Buffering)
+       openItem(engine, index, offset, playWhenReady)
+     }
+ 
+-    overallTime.value = clamped
++    publishOverallTime(clamped)
+     // A deliberate seek is not a chapter boundary crossing
+     lastBoundaryCheckTime = clamped
+     publishChapterState(clamped, offset)
 diff --git a/infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/battery/JvmBatteryOptimization.kt b/infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/battery/JvmBatteryOptimization.kt
 new file mode 100644
 index 000000000..40fd5d992

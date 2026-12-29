@@ -120,8 +120,22 @@ class DesktopAudioPlayer(
   override var preparedSession: Session? = null
 
   override val state = MutableStateFlow(AudioPlayer.State.Disabled)
+  private val _sessionState = MutableStateFlow(AudioPlayer.SessionState(null, AudioPlayer.State.Disabled))
+  override val sessionState: StateFlow<AudioPlayer.SessionState> = _sessionState
   override val error = MutableStateFlow<Throwable?>(null)
   override val overallTime = MutableStateFlow(Duration.ZERO)
+  private val _sessionOverallTime = MutableStateFlow(AudioPlayer.SessionTime(null, Duration.ZERO))
+  override val sessionOverallTime: StateFlow<AudioPlayer.SessionTime> = _sessionOverallTime
+
+  private fun publishState(newState: AudioPlayer.State, session: Session? = preparedSession) {
+    _sessionState.value = AudioPlayer.SessionState(session, newState)
+    state.value = newState
+  }
+
+  private fun publishOverallTime(newTime: Duration, session: Session? = preparedSession) {
+    _sessionOverallTime.value = AudioPlayer.SessionTime(session?.libraryItem?.id, newTime)
+    overallTime.value = newTime
+  }
   override val currentTime = MutableStateFlow(Duration.ZERO)
   override val currentDuration = MutableStateFlow(Duration.ZERO)
   override val currentMetadata = MutableStateFlow(Metadata())
@@ -231,7 +245,7 @@ class DesktopAudioPlayer(
     error.value = null
     playbackSpeed.value = settings.playbackSpeedFor(session.libraryItem.id)
     equalizer.value = EqualizerState.Available(equalizerSettings.equalizerProfileFor(session.libraryItem.id))
-    state.value = AudioPlayer.State.Initializing
+    publishState(AudioPlayer.State.Initializing, session)
 
     val engine = ensureEngine() ?: return@withContext
 
@@ -265,7 +279,7 @@ class DesktopAudioPlayer(
 
     val (index, offset) = locate(timeline, start)
     currentIndex = index
-    overallTime.value = start
+    publishOverallTime(start, session)
     lastBoundaryCheckTime = start
     publishChapterState(start, offset)
 
@@ -320,6 +334,8 @@ class DesktopAudioPlayer(
   override fun stop() {
     sleepTimerManager.release()
     stopped = true
+    val stoppedSession = preparedSession
+    publishState(AudioPlayer.State.Disabled, session = stoppedSession)
     preparedSession = null
     finishedListener = null
     scope.launch {
@@ -330,7 +346,7 @@ class DesktopAudioPlayer(
         engine.release()
       }
       engine = null
-      state.value = AudioPlayer.State.Disabled
+      publishState(AudioPlayer.State.Disabled, session = stoppedSession)
     }.invokeOnCompletion {
       scope.cancel()
       (engineDispatcher as? ExecutorCoroutineDispatcher)?.close()
@@ -482,7 +498,7 @@ class DesktopAudioPlayer(
     } catch (e: PlaybackEngineUnavailableException) {
       ebark(e) { "No playback engine available" }
       error.value = e
-      state.value = AudioPlayer.State.Disabled
+      publishState(AudioPlayer.State.Disabled)
       null
     }
   }
@@ -520,13 +536,13 @@ class DesktopAudioPlayer(
     when (newState) {
       EngineState.Opening,
       EngineState.Buffering,
-      -> state.value = AudioPlayer.State.Buffering
+      -> publishState(AudioPlayer.State.Buffering)
 
-      EngineState.Playing -> state.value = AudioPlayer.State.Playing
-      EngineState.Paused -> state.value = AudioPlayer.State.Paused
+      EngineState.Playing -> publishState(AudioPlayer.State.Playing)
+      EngineState.Paused -> publishState(AudioPlayer.State.Paused)
 
       // A stop we didn't ask for is the engine unloading the previous item mid-transition
-      EngineState.Idle -> if (stopped) state.value = AudioPlayer.State.Disabled
+      EngineState.Idle -> if (stopped) publishState(AudioPlayer.State.Disabled)
 
       EngineState.Ended -> onItemEnded()
     }
@@ -540,7 +556,7 @@ class DesktopAudioPlayer(
       if (engineState == EngineState.Playing) {
         dbark { "engine stalled" }
         engineState = EngineState.Buffering
-        state.value = AudioPlayer.State.Buffering
+        publishState(AudioPlayer.State.Buffering)
       }
     }
   }
@@ -550,11 +566,11 @@ class DesktopAudioPlayer(
     // Position advancing while we believe we're stalled means the stall cleared
     if (engineState == EngineState.Buffering && playWhenReady) {
       engineState = EngineState.Playing
-      state.value = AudioPlayer.State.Playing
+      publishState(AudioPlayer.State.Playing)
     }
     val absolute = absoluteTimeOf(position)
     detectChapterBoundary(absolute)
-    overallTime.value = absolute
+    publishOverallTime(absolute)
     publishChapterState(absolute, position)
   }
 
@@ -574,16 +590,16 @@ class DesktopAudioPlayer(
     currentIndex += 1
     itemDuration = null
     val start = timeline.timeAtTrackPosition(currentIndex, Duration.ZERO) ?: overallTime.value
-    overallTime.value = start
+    publishOverallTime(start)
     lastBoundaryCheckTime = start
     publishChapterState(start, Duration.ZERO)
-    state.value = AudioPlayer.State.Buffering
+    publishState(AudioPlayer.State.Buffering)
     openItem(engine, currentIndex, Duration.ZERO, playWhenReady)
   }
 
   private fun finish() {
     val session = preparedSession
-    state.value = AudioPlayer.State.Finished
+    publishState(AudioPlayer.State.Finished, session)
     ibark { "finished(${session?.libraryItem?.id?.loggableId})" }
     val listener = finishedListener ?: return
     val itemId = session?.libraryItem?.id ?: return
@@ -596,7 +612,7 @@ class DesktopAudioPlayer(
     error.value = cause
     // Leave the controls usable rather than stuck on a spinner
     if (state.value == AudioPlayer.State.Buffering || state.value == AudioPlayer.State.Initializing) {
-      state.value = AudioPlayer.State.Paused
+      publishState(AudioPlayer.State.Paused)
     }
   }
 
@@ -621,11 +637,11 @@ class DesktopAudioPlayer(
       currentIndex = index
       itemDuration = null
       playWhenReady = play || playWhenReady
-      state.value = AudioPlayer.State.Buffering
+      publishState(AudioPlayer.State.Buffering)
       openItem(engine, index, offset, playWhenReady)
     }
 
-    overallTime.value = clamped
+    publishOverallTime(clamped)
     // A deliberate seek is not a chapter boundary crossing
     lastBoundaryCheckTime = clamped
     publishChapterState(clamped, offset)

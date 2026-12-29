@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.5] - 2026-12-29
+
+### Fixed
+
+- Fixed cross-book playback transition race where finishing one book and auto-advancing to the next queued book could mark the next book finished or reset its listening position to 0:00
+- [Android] Suppressed spurious 0:00 timeline/metadata position updates emitted during ExoPlayer `prepare()` before seeking to the book's resume point
+- Scoped `LocalSessionUpdateSynchronizer` position and listening-time tracking per library item to prevent cross-book timestamp leakage
+- Flushed the outgoing book's live playback position to both the local session and `MediaProgress` before switching to another book
+
 ## [1.3.4] - 2026-12-22
 
 ### Fixed

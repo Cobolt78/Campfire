@@ -3,6 +3,7 @@
 
 package app.campfire.audioplayer.impl.session
 
+import app.campfire.audioplayer.AudioPlayer
 import app.campfire.audioplayer.QueueOnStop
 import app.campfire.audioplayer.test.FakeAudioPlayer
 import app.campfire.audioplayer.test.FakeAudioPlayer.Invocation
@@ -29,7 +30,11 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.containsExactly
 import assertk.assertions.isEmpty
+import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
+import assertk.assertions.isTrue
 import kotlin.test.Test
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 
@@ -46,6 +51,7 @@ class DefaultPlaybackSessionManagerTest {
 
   private val sessionsRepository = FakeSessionsRepository()
   private val sessionQueue = FakeSessionQueue()
+  private val mediaProgressRepository = FakeMediaProgressRepository()
   private val player = FakeAudioPlayer()
   private val playbackSettings = FakePlaybackSettings()
   private val downloads = FakeDownloads()
@@ -56,7 +62,7 @@ class DefaultPlaybackSessionManagerTest {
   private val manager = DefaultPlaybackSessionManager(
     sessionsRepository = sessionsRepository,
     sessionQueue = sessionQueue,
-    mediaProgressRepository = FakeMediaProgressRepository(),
+    mediaProgressRepository = mediaProgressRepository,
     playbackHistoryRecorder = historyRecorder,
     audioPlayerHolder = FakeAudioPlayerHolder().apply { setCurrentPlayer(player) },
     playbackSettings = playbackSettings,
@@ -409,6 +415,56 @@ class DefaultPlaybackSessionManagerTest {
     assertThat(historyRecorder.records.map { it.type to it.episodeId })
       .containsExactly(PlaybackActionType.Finished to episodeA.id)
     assertThat(player.preparedEpisodeIds()).containsExactly("a", "b")
+  }
+
+  @Test
+  fun `switching books flushes live position to session and media progress before creating next session`() = runTest(testDispatcher) {
+    val bookB = libraryItem(id = "book-b")
+    val sessionA = session(libraryItem = book).copy(currentTime = 100.seconds)
+    sessionsRepository.currentSession = sessionA
+    sessionsRepository.createSession = session(libraryItem = bookB)
+
+    player.preparedSession = sessionA
+    player.state.value = AudioPlayer.State.Paused
+    player.overallTime.value = 1234.seconds
+
+    manager.startSession(bookB.id)
+
+    assertThat(sessionsRepository.invocations)
+      .contains(FakeSessionsRepository.Invocation.UpdateCurrentTime(book.id, 1234.seconds))
+
+    val flushed = mediaProgressRepository.invocations
+      .filterIsInstance<FakeMediaProgressRepository.Invocation.UpdateProgress>()
+      .single { it.newProgress.libraryItemId == book.id }
+    assertThat(flushed.newProgress.currentTime).isEqualTo(1234f)
+    assertThat(flushed.newProgress.isFinished).isFalse()
+    assertThat(flushed.force).isTrue()
+    assertThat(flushed.skipUpload).isFalse()
+  }
+
+  @Test
+  fun `advancing from onFinished does not overwrite finished book progress with outgoing flush`() = runTest(testDispatcher) {
+    val bookB = libraryItem(id = "book-b")
+    val sessionA = session(libraryItem = book).copy(currentTime = 10.seconds)
+    sessionQueue.add(bookB)
+    sessionsRepository.createSession = sessionA
+    manager.startSession(book.id)
+
+    sessionsRepository.currentSession = sessionA
+    sessionsRepository.createSession = session(libraryItem = bookB)
+    player.preparedSession = sessionA
+    player.state.value = AudioPlayer.State.Finished
+    player.overallTime.value = 60.seconds
+
+    player.lastPrepare().onFinished(book.id)
+
+    assertThat(mediaProgressRepository.invocations)
+      .contains(FakeMediaProgressRepository.Invocation.MarkFinished(book.id, null))
+    assertThat(
+      mediaProgressRepository.invocations
+        .filterIsInstance<FakeMediaProgressRepository.Invocation.UpdateProgress>()
+        .filter { it.newProgress.libraryItemId == book.id },
+    ).isEmpty()
   }
 
   private fun FakeSessionQueue.keys() = queue.map { it.key }

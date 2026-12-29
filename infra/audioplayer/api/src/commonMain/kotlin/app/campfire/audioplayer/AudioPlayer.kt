@@ -36,6 +36,14 @@ interface AudioPlayer {
   val state: StateFlow<State>
 
   /**
+   * Optional atomic pairing of [preparedSession] and [state], used by synchronizers to prevent
+   * cross-book races when a session transitions to another item while [state] is collected
+   * asynchronously.
+   */
+  val sessionState: StateFlow<SessionState>?
+    get() = null
+
+  /**
    * A flow of any playback error that has occurred. Cleared on the next [prepare] call.
    */
   val error: StateFlow<Throwable?>
@@ -44,6 +52,13 @@ interface AudioPlayer {
    * A flow of the overall playback time for the current audiobook playing
    */
   val overallTime: StateFlow<Duration>
+
+  /**
+   * Optional atomic pairing of the owning [LibraryItemId] and [overallTime], used by synchronizers
+   * to prevent attributing one book's position to the next book during transitions.
+   */
+  val sessionOverallTime: StateFlow<SessionTime>?
+    get() = null
 
   /**
    * A flow of the time in the current media item/track/chapter.
@@ -117,6 +132,16 @@ interface AudioPlayer {
   fun setTimer(timer: PlaybackTimer)
   fun adjustTimer(deltaMillis: Long) {}
   fun clearTimer()
+
+  data class SessionState(
+    val session: Session?,
+    val state: State,
+  )
+
+  data class SessionTime(
+    val libraryItemId: LibraryItemId?,
+    val time: Duration,
+  )
 
   enum class State {
     /**
