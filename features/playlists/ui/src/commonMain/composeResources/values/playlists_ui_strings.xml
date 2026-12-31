@@ -35,6 +35,8 @@
   <string name="dialog_add_playlist_name_label">New playlist name</string>
   <string name="dialog_add_playlist_title">Add to a playlist</string>
   <string name="dialog_add_playlist_text">Choose an existing playlist or create a new one to add </string>
+  <string name="dialog_add_playlist_already_added">Already in playlist</string>
+  <string name="dialog_add_playlist_partial_match">%1$d of %2$d already in playlist</string>
   <string name="dialog_add_playlist_error_message">Something went wrong when trying to load your playlists</string>
 
   <string name="action_back">Back</string>

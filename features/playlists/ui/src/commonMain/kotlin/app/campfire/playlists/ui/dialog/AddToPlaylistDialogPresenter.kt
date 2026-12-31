@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import app.campfire.core.coroutines.LoadState
 import app.campfire.core.model.Playlist
+import app.campfire.core.model.PlaylistId
 import app.campfire.playlists.api.PlaylistsRepository
 import app.campfire.playlists.api.dialog.PlaylistDialogResult
 import com.slack.circuit.runtime.presenter.Presenter
@@ -23,6 +24,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 typealias OnDismissListener = (PlaylistDialogResult) -> Unit
+
+private data class PlaylistsMembershipResult(
+  val playlists: LoadState<out List<Playlist>>,
+  val containingAllIds: Set<PlaylistId> = emptySet(),
+  val matchCounts: Map<PlaylistId, Int> = emptyMap(),
+)
 
 @AssistedFactory
 fun interface AddToPlaylistDialogPresenterFactory {
@@ -43,24 +50,62 @@ class AddToPlaylistDialogPresenter(
   override fun present(): AddToPlaylistViewState {
     val scope = rememberCoroutineScope()
 
-    val playlists by remember {
+    val targetKeys = remember(items) {
+      items.mapTo(LinkedHashSet()) { item ->
+        if (item.episodeId != null) "${item.libraryItemId}:${item.episodeId}" else item.libraryItemId
+      }
+    }
+
+    val membershipResult by remember(targetKeys) {
       playlistsRepository.observeAllPlaylists()
-        .map { LoadState.Loaded(it) }
-        .catch<LoadState<out List<Playlist>>> { emit(LoadState.Error) }
-    }.collectAsState(LoadState.Loading)
+        .map { rawPlaylists ->
+          if (targetKeys.isEmpty()) {
+            PlaylistsMembershipResult(playlists = LoadState.Loaded(rawPlaylists))
+          } else {
+            val matchCounts = rawPlaylists.associate { playlist ->
+              val playlistKeys = playlist.items.mapTo(HashSet()) { it.key }
+              playlist.id to targetKeys.count { it in playlistKeys }
+            }
+            val containingAllIds = rawPlaylists
+              .filter { (matchCounts[it.id] ?: 0) == targetKeys.size }
+              .mapTo(HashSet()) { it.id }
+
+            val sortedPlaylists = rawPlaylists.sortedBy { playlist ->
+              when {
+                playlist.id in containingAllIds -> 0
+                (matchCounts[playlist.id] ?: 0) > 0 -> 1
+                else -> 2
+              }
+            }
+
+            PlaylistsMembershipResult(
+              playlists = LoadState.Loaded(sortedPlaylists),
+              containingAllIds = containingAllIds,
+              matchCounts = matchCounts,
+            )
+          }
+        }
+        .catch { emit(PlaylistsMembershipResult(playlists = LoadState.Error)) }
+    }.collectAsState(PlaylistsMembershipResult(playlists = LoadState.Loading))
 
     var loadingState by remember {
       mutableStateOf<AddLoadingState>(AddLoadingState.None)
     }
 
     return AddToPlaylistViewState(
-      playlists = playlists,
+      playlists = membershipResult.playlists,
       addLoadingState = loadingState,
+      playlistIdsContainingAll = membershipResult.containingAllIds,
+      playlistMatchCounts = membershipResult.matchCounts,
+      targetItemCount = targetKeys.size,
       eventSink = { event ->
         when (event) {
           is AddToPlaylistViewEvent.PlaylistClicked -> {
             if (items.isEmpty()) {
               onDismiss(PlaylistDialogResult.None)
+              return@AddToPlaylistViewState
+            }
+            if (event.playlist.id in membershipResult.containingAllIds) {
               return@AddToPlaylistViewState
             }
             loadingState = AddLoadingState.Playlist(event.playlist.id)

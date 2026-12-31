@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.3.6] - 2026-12-31
+
+### Added
+
+- Pinned playlists that already contain the selected book or episode to the top of the "Add to a playlist" dialog with a green checkmark and "Already in playlist" indicator (including partial match counts for multi-select batch adds)
+
 ## [1.3.5] - 2026-12-29
 
 ### Fixed

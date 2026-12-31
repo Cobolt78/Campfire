@@ -3904,3 +3904,32 @@ Fixes four interacting bugs in the playback transition and sync pipeline that co
 * `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt`
 * `infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt`
 * `infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt`
+
+---
+
+## 124. Highlight & Pin Existing Playlists in "Add to a Playlist" Dialog (v1.3.6)
+
+### Summary
+When opening the **Add to a playlist** dialog for a book, podcast episode, or multi-select batch, playlists that already contain the item(s) are now automatically pinned to the top (preserving relative order within each tier) and clearly marked with a green checkmark so users immediately know where the book already belongs and avoid adding duplicates.
+
+### Implementation
+1. **String Resources (`playlists_ui_strings.xml`)**:
+   * Added `dialog_add_playlist_already_added` (`"Already in playlist"`) and `dialog_add_playlist_partial_match` (`"%1$d of %2$d already in playlist"`).
+2. **Membership Tracking & Stable Tiered Sorting (`AddToPlaylistViewState.kt`, `AddToPlaylistDialogPresenter.kt`)**:
+   * Added `playlistIdsContainingAll`, `playlistMatchCounts`, and `targetItemCount` (default-valued) to `AddToPlaylistViewState`.
+   * Matched exact `Playlist.Item.Expanded.key` (`libraryItemId` or `libraryItemId:episodeId` for podcast episodes) against existing `playlist.items` with zero extra DB or network calls.
+   * Stably sorted playlists into 3 tiers: full matches first, partial matches (multi-select) second, and remaining playlists last.
+   * Guarded `PlaylistClicked` to ignore taps on playlists already containing all target items so duplicates are never added.
+3. **Green Checkmark & Visual Cue (`AddToPlaylistDialogImpl.kt`)**:
+   * Bolded the playlist name (`FontWeight.SemiBold`), displayed `"Already in playlist"` in vibrant green (`#4CAF50`, matching `MediaFinishedColor`) above any playlist description, added a trailing `CheckCircle` icon tinted green, and disabled row clicks for already-added playlists.
+   * For multi-select partial matches, displayed `"X of Y already in playlist"` in the primary color while keeping the row clickable so remaining items can still be added.
+4. **Tests (`AddToPlaylistDialogPresenterTest.kt`)**:
+   * Added 5 unit tests covering single-book top-pinning order preservation, exact podcast `episodeId` matching, batch full/partial/unmatched sorting and counts, no-op click on already-added playlists, and normal add/dismiss flow.
+
+### Modified / Added Files:
+* `CHANGELOG.md`
+* `CUSTOM_MODIFICATIONS.md`
+* `gradle.properties`
+* `features/playlists/ui/src/commonMain/composeResources/values/playlists_ui_strings.xml`
+* `features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/{AddToPlaylistDialogImpl.kt,AddToPlaylistDialogPresenter.kt,AddToPlaylistViewState.kt}`
+* `features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenterTest.kt` (new)

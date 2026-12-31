@@ -13,6 +13,9 @@ import com.slack.circuit.runtime.CircuitUiState
 data class AddToPlaylistViewState(
   val playlists: LoadState<out List<Playlist>>,
   val addLoadingState: AddLoadingState,
+  val playlistIdsContainingAll: Set<PlaylistId> = emptySet(),
+  val playlistMatchCounts: Map<PlaylistId, Int> = emptyMap(),
+  val targetItemCount: Int = 0,
   val eventSink: (AddToPlaylistViewEvent) -> Unit,
 ) : CircuitUiState
 

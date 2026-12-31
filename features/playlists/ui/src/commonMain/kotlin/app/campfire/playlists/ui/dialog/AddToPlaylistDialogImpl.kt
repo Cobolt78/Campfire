@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -58,6 +59,7 @@ import app.campfire.analytics.events.ScreenViewEvent
 import app.campfire.common.compose.LocalWindowSizeClass
 import app.campfire.common.compose.analytics.Impression
 import app.campfire.common.compose.icons.CampfireIcons
+import app.campfire.common.compose.icons.rounded.CheckCircle
 import app.campfire.common.compose.icons.rounded.Error
 import app.campfire.common.compose.layout.isSupportingPaneEnabled
 import app.campfire.common.compose.widgets.AlertDialogContent
@@ -75,8 +77,10 @@ import app.campfire.playlists.api.dialog.PlaylistDialogResult
 import campfire.features.playlists.ui.generated.resources.Res
 import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_action_create
 import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_action_dismiss
+import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_already_added
 import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_error_message
 import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_name_label
+import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_partial_match
 import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_text
 import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_title
 import coil3.compose.rememberAsyncImagePainter
@@ -228,22 +232,77 @@ class AddToPlaylistDialogImpl(
         items = playlists,
         key = { it.id },
       ) { playlist ->
+        val isAlreadyInPlaylist = playlist.id in viewState.playlistIdsContainingAll
+        val matchedCount = viewState.playlistMatchCounts[playlist.id] ?: 0
+        val isPartialMatch = !isAlreadyInPlaylist && matchedCount > 0 && viewState.targetItemCount > 1
+        val description = playlist.description?.takeIf { it.isNotBlank() }
+
         ListItem(
           headlineContent = {
             Text(
               text = playlist.name,
+              fontWeight = if (isAlreadyInPlaylist) FontWeight.SemiBold else null,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
           },
-          supportingContent = playlist.description?.let { desc ->
-            {
-              Text(
-                text = desc,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
+          supportingContent = when {
+            isAlreadyInPlaylist -> {
+              {
+                Column {
+                  Text(
+                    text = stringResource(Res.string.dialog_add_playlist_already_added),
+                    color = InPlaylistCheckColor,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (description != null) {
+                    Text(
+                      text = description,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
             }
+
+            isPartialMatch -> {
+              {
+                Column {
+                  Text(
+                    text = stringResource(
+                      Res.string.dialog_add_playlist_partial_match,
+                      matchedCount,
+                      viewState.targetItemCount,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (description != null) {
+                    Text(
+                      text = description,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
+
+            description != null -> {
+              {
+                Text(
+                  text = description,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+
+            else -> null
           },
           leadingContent = {
             Box(
@@ -282,13 +341,26 @@ class AddToPlaylistDialogImpl(
               }
             }
           },
+          trailingContent = if (isAlreadyInPlaylist) {
+            {
+              Icon(
+                imageVector = CampfireIcons.Rounded.CheckCircle,
+                contentDescription = stringResource(Res.string.dialog_add_playlist_already_added),
+                tint = InPlaylistCheckColor,
+              )
+            }
+          } else {
+            null
+          },
           colors = ListItemDefaults.colors(
             containerColor = AlertDialogDefaults.containerColor,
           ),
           modifier = Modifier
             .clickable(
-              enabled = viewState.addLoadingState == AddLoadingState.None ||
-                viewState.addLoadingState == AddLoadingState.Error,
+              enabled = !isAlreadyInPlaylist && (
+                viewState.addLoadingState == AddLoadingState.None ||
+                  viewState.addLoadingState == AddLoadingState.Error
+                ),
             ) {
               viewState.eventSink(AddToPlaylistViewEvent.PlaylistClicked(playlist))
             },
@@ -446,3 +518,5 @@ class AddToPlaylistDialogImpl(
     }
   }
 }
+
+private val InPlaylistCheckColor = Color(0xFF4CAF50)

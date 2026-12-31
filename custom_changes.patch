@@ -11,14 +11,20 @@ index 1e69a3a0b..52e51f41c 100644
  *.dSYM
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 84398c9e4..61f222fe9 100644
+index 84398c9e4..88a10e2ff 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -17,7 +17,855 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+@@ -17,7 +17,861 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ### Fixed
  
 -### Other Notes & Contributions
++## [1.3.6] - 2026-12-31
++
++### Added
++
++- Pinned playlists that already contain the selected book or episode to the top of the "Add to a playlist" dialog with a green checkmark and "Already in playlist" indicator (including partial match counts for multi-select batch adds)
++
 +## [1.3.5] - 2026-12-29
 +
 +### Fixed
@@ -886,10 +892,10 @@ index bdabdd341..4934cd750 100644
  ## Pre-commit Hook
 diff --git a/CUSTOM_MODIFICATIONS.md b/CUSTOM_MODIFICATIONS.md
 new file mode 100644
-index 000000000..6e461c063
+index 000000000..00d4aa757
 --- /dev/null
 +++ b/CUSTOM_MODIFICATIONS.md
-@@ -0,0 +1,3906 @@
+@@ -0,0 +1,3935 @@
 +# Campfire Custom Modifications Guide
 +
 +This document captures all custom features, bug fixes, and UI improvements added to Campfire v1.05. Use this guide and the accompanying `custom_changes.patch` to easily reapply and migrate these enhancements whenever updating to future versions of Campfire (e.g., v1.06+).
@@ -4796,6 +4802,35 @@ index 000000000..6e461c063
 +* `infra/audioplayer/impl/src/commonTest/kotlin/app/campfire/audioplayer/impl/session/DefaultPlaybackSessionManagerTest.kt`
 +* `infra/audioplayer/impl/src/iosMain/kotlin/app/campfire/audioplayer/impl/IosAudioPlayer.kt`
 +* `infra/audioplayer/impl/src/jvmMain/kotlin/app/campfire/audioplayer/impl/DesktopAudioPlayer.kt`
++
++---
++
++## 124. Highlight & Pin Existing Playlists in "Add to a Playlist" Dialog (v1.3.6)
++
++### Summary
++When opening the **Add to a playlist** dialog for a book, podcast episode, or multi-select batch, playlists that already contain the item(s) are now automatically pinned to the top (preserving relative order within each tier) and clearly marked with a green checkmark so users immediately know where the book already belongs and avoid adding duplicates.
++
++### Implementation
++1. **String Resources (`playlists_ui_strings.xml`)**:
++   * Added `dialog_add_playlist_already_added` (`"Already in playlist"`) and `dialog_add_playlist_partial_match` (`"%1$d of %2$d already in playlist"`).
++2. **Membership Tracking & Stable Tiered Sorting (`AddToPlaylistViewState.kt`, `AddToPlaylistDialogPresenter.kt`)**:
++   * Added `playlistIdsContainingAll`, `playlistMatchCounts`, and `targetItemCount` (default-valued) to `AddToPlaylistViewState`.
++   * Matched exact `Playlist.Item.Expanded.key` (`libraryItemId` or `libraryItemId:episodeId` for podcast episodes) against existing `playlist.items` with zero extra DB or network calls.
++   * Stably sorted playlists into 3 tiers: full matches first, partial matches (multi-select) second, and remaining playlists last.
++   * Guarded `PlaylistClicked` to ignore taps on playlists already containing all target items so duplicates are never added.
++3. **Green Checkmark & Visual Cue (`AddToPlaylistDialogImpl.kt`)**:
++   * Bolded the playlist name (`FontWeight.SemiBold`), displayed `"Already in playlist"` in vibrant green (`#4CAF50`, matching `MediaFinishedColor`) above any playlist description, added a trailing `CheckCircle` icon tinted green, and disabled row clicks for already-added playlists.
++   * For multi-select partial matches, displayed `"X of Y already in playlist"` in the primary color while keeping the row clickable so remaining items can still be added.
++4. **Tests (`AddToPlaylistDialogPresenterTest.kt`)**:
++   * Added 5 unit tests covering single-book top-pinning order preservation, exact podcast `episodeId` matching, batch full/partial/unmatched sorting and counts, no-op click on already-added playlists, and normal add/dismiss flow.
++
++### Modified / Added Files:
++* `CHANGELOG.md`
++* `CUSTOM_MODIFICATIONS.md`
++* `gradle.properties`
++* `features/playlists/ui/src/commonMain/composeResources/values/playlists_ui_strings.xml`
++* `features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/{AddToPlaylistDialogImpl.kt,AddToPlaylistDialogPresenter.kt,AddToPlaylistViewState.kt}`
++* `features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenterTest.kt` (new)
 diff --git a/GEMINI.md b/GEMINI.md
 new file mode 100644
 index 000000000..387259bd6
@@ -21666,10 +21701,19 @@ index 8329b0e39..bc238fa4a 100644
      val result = api.removeFromPlaylist(
        playlistId = mutation.playlistId,
 diff --git a/features/playlists/ui/src/commonMain/composeResources/values/playlists_ui_strings.xml b/features/playlists/ui/src/commonMain/composeResources/values/playlists_ui_strings.xml
-index 1ab77efc4..a63eb1c8a 100644
+index 1ab77efc4..a192fb74a 100644
 --- a/features/playlists/ui/src/commonMain/composeResources/values/playlists_ui_strings.xml
 +++ b/features/playlists/ui/src/commonMain/composeResources/values/playlists_ui_strings.xml
-@@ -65,4 +65,30 @@
+@@ -35,6 +35,8 @@
+   <string name="dialog_add_playlist_name_label">New playlist name</string>
+   <string name="dialog_add_playlist_title">Add to a playlist</string>
+   <string name="dialog_add_playlist_text">Choose an existing playlist or create a new one to add </string>
++  <string name="dialog_add_playlist_already_added">Already in playlist</string>
++  <string name="dialog_add_playlist_partial_match">%1$d of %2$d already in playlist</string>
+   <string name="dialog_add_playlist_error_message">Something went wrong when trying to load your playlists</string>
+ 
+   <string name="action_back">Back</string>
+@@ -65,4 +67,30 @@
    <string name="dialog_action_cancel">Cancel</string>
  
    <string name="playlist_item_series_sequence">%1$s #%2$s</string>
@@ -22271,10 +22315,37 @@ index 000000000..4c159bb96
 +  )
 +}
 diff --git a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogImpl.kt b/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogImpl.kt
-index 669da2090..32e50cf5d 100644
+index 669da2090..d7cd8fba1 100644
 --- a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogImpl.kt
 +++ b/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogImpl.kt
-@@ -97,20 +97,41 @@ class AddToPlaylistDialogImpl(
+@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.layout.ContentScale
+ import androidx.compose.ui.text.SpanStyle
+ import androidx.compose.ui.text.buildAnnotatedString
+@@ -58,6 +59,7 @@ import app.campfire.analytics.events.ScreenViewEvent
+ import app.campfire.common.compose.LocalWindowSizeClass
+ import app.campfire.common.compose.analytics.Impression
+ import app.campfire.common.compose.icons.CampfireIcons
++import app.campfire.common.compose.icons.rounded.CheckCircle
+ import app.campfire.common.compose.icons.rounded.Error
+ import app.campfire.common.compose.layout.isSupportingPaneEnabled
+ import app.campfire.common.compose.widgets.AlertDialogContent
+@@ -75,8 +77,10 @@ import app.campfire.playlists.api.dialog.PlaylistDialogResult
+ import campfire.features.playlists.ui.generated.resources.Res
+ import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_action_create
+ import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_action_dismiss
++import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_already_added
+ import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_error_message
+ import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_name_label
++import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_partial_match
+ import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_text
+ import campfire.features.playlists.ui.generated.resources.dialog_add_playlist_title
+ import coil3.compose.rememberAsyncImagePainter
+@@ -97,20 +101,41 @@ class AddToPlaylistDialogImpl(
      onDismiss: (PlaylistDialogResult) -> Unit,
      modifier: Modifier,
      episode: PodcastEpisode?,
@@ -22320,21 +22391,151 @@ index 669da2090..32e50cf5d 100644
        onDismiss = { onDismiss(PlaylistDialogResult.None) },
        modifier = modifier,
      )
+@@ -207,22 +232,77 @@ class AddToPlaylistDialogImpl(
+         items = playlists,
+         key = { it.id },
+       ) { playlist ->
++        val isAlreadyInPlaylist = playlist.id in viewState.playlistIdsContainingAll
++        val matchedCount = viewState.playlistMatchCounts[playlist.id] ?: 0
++        val isPartialMatch = !isAlreadyInPlaylist && matchedCount > 0 && viewState.targetItemCount > 1
++        val description = playlist.description?.takeIf { it.isNotBlank() }
++
+         ListItem(
+           headlineContent = {
+             Text(
+               text = playlist.name,
++              fontWeight = if (isAlreadyInPlaylist) FontWeight.SemiBold else null,
+               maxLines = 1,
+               overflow = TextOverflow.Ellipsis,
+             )
+           },
+-          supportingContent = playlist.description?.let { desc ->
+-            {
+-              Text(
+-                text = desc,
+-                maxLines = 2,
+-                overflow = TextOverflow.Ellipsis,
+-              )
++          supportingContent = when {
++            isAlreadyInPlaylist -> {
++              {
++                Column {
++                  Text(
++                    text = stringResource(Res.string.dialog_add_playlist_already_added),
++                    color = InPlaylistCheckColor,
++                    fontWeight = FontWeight.Medium,
++                    maxLines = 1,
++                    overflow = TextOverflow.Ellipsis,
++                  )
++                  if (description != null) {
++                    Text(
++                      text = description,
++                      maxLines = 1,
++                      overflow = TextOverflow.Ellipsis,
++                    )
++                  }
++                }
++              }
++            }
++
++            isPartialMatch -> {
++              {
++                Column {
++                  Text(
++                    text = stringResource(
++                      Res.string.dialog_add_playlist_partial_match,
++                      matchedCount,
++                      viewState.targetItemCount,
++                    ),
++                    color = MaterialTheme.colorScheme.primary,
++                    maxLines = 1,
++                    overflow = TextOverflow.Ellipsis,
++                  )
++                  if (description != null) {
++                    Text(
++                      text = description,
++                      maxLines = 1,
++                      overflow = TextOverflow.Ellipsis,
++                    )
++                  }
++                }
++              }
+             }
++
++            description != null -> {
++              {
++                Text(
++                  text = description,
++                  maxLines = 2,
++                  overflow = TextOverflow.Ellipsis,
++                )
++              }
++            }
++
++            else -> null
+           },
+           leadingContent = {
+             Box(
+@@ -261,13 +341,26 @@ class AddToPlaylistDialogImpl(
+               }
+             }
+           },
++          trailingContent = if (isAlreadyInPlaylist) {
++            {
++              Icon(
++                imageVector = CampfireIcons.Rounded.CheckCircle,
++                contentDescription = stringResource(Res.string.dialog_add_playlist_already_added),
++                tint = InPlaylistCheckColor,
++              )
++            }
++          } else {
++            null
++          },
+           colors = ListItemDefaults.colors(
+             containerColor = AlertDialogDefaults.containerColor,
+           ),
+           modifier = Modifier
+             .clickable(
+-              enabled = viewState.addLoadingState == AddLoadingState.None ||
+-                viewState.addLoadingState == AddLoadingState.Error,
++              enabled = !isAlreadyInPlaylist && (
++                viewState.addLoadingState == AddLoadingState.None ||
++                  viewState.addLoadingState == AddLoadingState.Error
++                ),
+             ) {
+               viewState.eventSink(AddToPlaylistViewEvent.PlaylistClicked(playlist))
+             },
+@@ -425,3 +518,5 @@ class AddToPlaylistDialogImpl(
+     }
+   }
+ }
++
++private val InPlaylistCheckColor = Color(0xFF4CAF50)
 diff --git a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenter.kt b/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenter.kt
-index ea5905cd6..ff842c534 100644
+index ea5905cd6..38b6da2ee 100644
 --- a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenter.kt
 +++ b/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenter.kt
-@@ -11,9 +11,7 @@ import androidx.compose.runtime.remember
+@@ -11,9 +11,8 @@ import androidx.compose.runtime.remember
  import androidx.compose.runtime.rememberCoroutineScope
  import androidx.compose.runtime.setValue
  import app.campfire.core.coroutines.LoadState
 -import app.campfire.core.model.LibraryItemId
  import app.campfire.core.model.Playlist
 -import app.campfire.core.model.PodcastEpisode
++import app.campfire.core.model.PlaylistId
  import app.campfire.playlists.api.PlaylistsRepository
  import app.campfire.playlists.api.dialog.PlaylistDialogResult
  import com.slack.circuit.runtime.presenter.Presenter
-@@ -29,16 +27,14 @@ typealias OnDismissListener = (PlaylistDialogResult) -> Unit
+@@ -26,19 +25,23 @@ import kotlinx.coroutines.launch
+ 
+ typealias OnDismissListener = (PlaylistDialogResult) -> Unit
+ 
++private data class PlaylistsMembershipResult(
++  val playlists: LoadState<out List<Playlist>>,
++  val containingAllIds: Set<PlaylistId> = emptySet(),
++  val matchCounts: Map<PlaylistId, Int> = emptyMap(),
++)
++
  @AssistedFactory
  fun interface AddToPlaylistDialogPresenterFactory {
    operator fun invoke(
@@ -22353,12 +22554,71 @@ index ea5905cd6..ff842c534 100644
    @Assisted private val onDismiss: OnDismissListener,
    private val playlistsRepository: PlaylistsRepository,
  ) : Presenter<AddToPlaylistViewState> {
-@@ -63,16 +59,24 @@ class AddToPlaylistDialogPresenter(
+@@ -47,32 +50,78 @@ class AddToPlaylistDialogPresenter(
+   override fun present(): AddToPlaylistViewState {
+     val scope = rememberCoroutineScope()
+ 
+-    val playlists by remember {
++    val targetKeys = remember(items) {
++      items.mapTo(LinkedHashSet()) { item ->
++        if (item.episodeId != null) "${item.libraryItemId}:${item.episodeId}" else item.libraryItemId
++      }
++    }
++
++    val membershipResult by remember(targetKeys) {
+       playlistsRepository.observeAllPlaylists()
+-        .map { LoadState.Loaded(it) }
+-        .catch<LoadState<out List<Playlist>>> { emit(LoadState.Error) }
+-    }.collectAsState(LoadState.Loading)
++        .map { rawPlaylists ->
++          if (targetKeys.isEmpty()) {
++            PlaylistsMembershipResult(playlists = LoadState.Loaded(rawPlaylists))
++          } else {
++            val matchCounts = rawPlaylists.associate { playlist ->
++              val playlistKeys = playlist.items.mapTo(HashSet()) { it.key }
++              playlist.id to targetKeys.count { it in playlistKeys }
++            }
++            val containingAllIds = rawPlaylists
++              .filter { (matchCounts[it.id] ?: 0) == targetKeys.size }
++              .mapTo(HashSet()) { it.id }
++
++            val sortedPlaylists = rawPlaylists.sortedBy { playlist ->
++              when {
++                playlist.id in containingAllIds -> 0
++                (matchCounts[playlist.id] ?: 0) > 0 -> 1
++                else -> 2
++              }
++            }
++
++            PlaylistsMembershipResult(
++              playlists = LoadState.Loaded(sortedPlaylists),
++              containingAllIds = containingAllIds,
++              matchCounts = matchCounts,
++            )
++          }
++        }
++        .catch { emit(PlaylistsMembershipResult(playlists = LoadState.Error)) }
++    }.collectAsState(PlaylistsMembershipResult(playlists = LoadState.Loading))
+ 
+     var loadingState by remember {
+       mutableStateOf<AddLoadingState>(AddLoadingState.None)
+     }
+ 
+     return AddToPlaylistViewState(
+-      playlists = playlists,
++      playlists = membershipResult.playlists,
+       addLoadingState = loadingState,
++      playlistIdsContainingAll = membershipResult.containingAllIds,
++      playlistMatchCounts = membershipResult.matchCounts,
++      targetItemCount = targetKeys.size,
        eventSink = { event ->
          when (event) {
            is AddToPlaylistViewEvent.PlaylistClicked -> {
 +            if (items.isEmpty()) {
 +              onDismiss(PlaylistDialogResult.None)
++              return@AddToPlaylistViewState
++            }
++            if (event.playlist.id in membershipResult.containingAllIds) {
 +              return@AddToPlaylistViewState
 +            }
              loadingState = AddLoadingState.Playlist(event.playlist.id)
@@ -22386,7 +22646,7 @@ index ea5905cd6..ff842c534 100644
                  onDismiss(
                    PlaylistDialogResult.Existing(
                      playlistId = event.playlist.id,
-@@ -87,15 +91,9 @@ class AddToPlaylistDialogPresenter(
+@@ -87,15 +136,9 @@ class AddToPlaylistDialogPresenter(
            is AddToPlaylistViewEvent.CreatePlaylist -> {
              loadingState = AddLoadingState.New
              scope.launch {
@@ -22404,6 +22664,20 @@ index ea5905cd6..ff842c534 100644
                ).onSuccess { newPlaylistId ->
                  onDismiss(PlaylistDialogResult.New(newPlaylistId))
                }.onFailure {
+diff --git a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistViewState.kt b/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistViewState.kt
+index 482964f7c..1bfab7c90 100644
+--- a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistViewState.kt
++++ b/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistViewState.kt
+@@ -13,6 +13,9 @@ import com.slack.circuit.runtime.CircuitUiState
+ data class AddToPlaylistViewState(
+   val playlists: LoadState<out List<Playlist>>,
+   val addLoadingState: AddLoadingState,
++  val playlistIdsContainingAll: Set<PlaylistId> = emptySet(),
++  val playlistMatchCounts: Map<PlaylistId, Int> = emptyMap(),
++  val targetItemCount: Int = 0,
+   val eventSink: (AddToPlaylistViewEvent) -> Unit,
+ ) : CircuitUiState
+ 
 diff --git a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/list/PlaylistsPresenter.kt b/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/list/PlaylistsPresenter.kt
 index 1d456d51f..8857514f9 100644
 --- a/features/playlists/ui/src/commonMain/kotlin/app/campfire/playlists/ui/list/PlaylistsPresenter.kt
@@ -22531,6 +22805,259 @@ index 430a343e8..653c974b5 100644
  }
  
  private typealias MarkAllFinished = FakeMediaProgressRepository.Invocation.MarkAllFinished
+diff --git a/features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenterTest.kt b/features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenterTest.kt
+new file mode 100644
+index 000000000..35aba90e4
+--- /dev/null
++++ b/features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/dialog/AddToPlaylistDialogPresenterTest.kt
+@@ -0,0 +1,247 @@
++// Copyright 2026, Drew Heavner and the Campfire project contributors
++// SPDX-License-Identifier: GPL-3.0-only
++
++package app.campfire.playlists.ui.dialog
++
++import app.campfire.core.coroutines.LoadState
++import app.campfire.core.model.CollectionId
++import app.campfire.core.model.Playlist
++import app.campfire.core.model.PlaylistId
++import app.campfire.home.ui.libraryItem
++import app.campfire.playlists.api.PlaylistsRepository
++import app.campfire.playlists.api.dialog.PlaylistDialogResult
++import assertk.assertThat
++import assertk.assertions.containsExactly
++import assertk.assertions.isEmpty
++import assertk.assertions.isEqualTo
++import com.slack.circuit.test.test
++import kotlin.test.Test
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.emptyFlow
++import kotlinx.coroutines.test.runTest
++import kotlinx.datetime.LocalDateTime
++
++class AddToPlaylistDialogPresenterTest {
++
++  private class RecordingPlaylistsRepository : PlaylistsRepository {
++    val playlistsFlow = MutableStateFlow<List<Playlist>>(emptyList())
++    val addedItems = mutableListOf<Pair<PlaylistId, Playlist.Item.Minified>>()
++    val batchAddedItems = mutableListOf<Pair<PlaylistId, List<Playlist.Item.Minified>>>()
++
++    override fun observeAllPlaylists(): Flow<List<Playlist>> = playlistsFlow
++    override suspend fun refreshPlaylists() = Unit
++    override fun observePlaylist(playlistId: PlaylistId, isCreatedId: Boolean): Flow<Playlist> = emptyFlow()
++    override fun observePlaylistItems(playlistId: PlaylistId): Flow<List<Playlist.Item.Expanded>> = emptyFlow()
++    override suspend fun createPlaylist(
++      name: String,
++      description: String?,
++      items: List<Playlist.Item.Minified>,
++    ): Result<PlaylistId> = Result.success("new-playlist")
++
++    override suspend fun updatePlaylist(
++      playlistId: PlaylistId,
++      name: String,
++      description: String?,
++      items: List<Playlist.Item.Minified>,
++    ): Result<Unit> = Result.success(Unit)
++
++    override suspend fun deletePlaylist(playlistId: PlaylistId): Result<Unit> = Result.success(Unit)
++
++    override suspend fun addToPlaylist(
++      playlistId: PlaylistId,
++      item: Playlist.Item.Minified,
++    ): Result<Unit> {
++      addedItems += playlistId to item
++      return Result.success(Unit)
++    }
++
++    override suspend fun batchAddToPlaylist(
++      playlistId: PlaylistId,
++      items: List<Playlist.Item.Minified>,
++    ): Result<Unit> {
++      batchAddedItems += playlistId to items
++      return Result.success(Unit)
++    }
++
++    override suspend fun removeFromPlaylist(
++      playlistId: PlaylistId,
++      item: Playlist.Item.Minified,
++    ): Result<Unit> = Result.success(Unit)
++
++    override suspend fun createPlaylistFromCollection(collectionId: CollectionId): Result<PlaylistId> =
++      Result.success("from-collection")
++  }
++
++  private val now = LocalDateTime(2026, 12, 31, 12, 0)
++
++  private fun playlist(id: String, vararg items: Pair<String, String?>): Playlist = Playlist(
++    id = id,
++    name = "Playlist $id",
++    description = null,
++    lastUpdatedAt = now,
++    createdAt = now,
++    items = items.mapIndexed { index, (itemId, episodeId) ->
++      Playlist.Item.Expanded(
++        index = index,
++        libraryItemId = itemId,
++        episodeId = episodeId,
++        libraryItem = libraryItem(id = itemId),
++      )
++    },
++  )
++
++  private fun minified(itemId: String, episodeId: String? = null) = Playlist.Item.Minified(
++    index = -1,
++    libraryItemId = itemId,
++    episodeId = episodeId,
++  )
++
++  @Test
++  fun `playlists containing the book are pinned to the top in original relative order`() = runTest {
++    val repository = RecordingPlaylistsRepository()
++    repository.playlistsFlow.value = listOf(
++      playlist("A", "other-1" to null),
++      playlist("B", "book-1" to null),
++      playlist("C", "other-2" to null),
++      playlist("D", "other-3" to null, "book-1" to null),
++    )
++
++    val presenter = AddToPlaylistDialogPresenter(
++      items = listOf(minified("book-1")),
++      onDismiss = {},
++      playlistsRepository = repository,
++    )
++
++    presenter.test {
++      var state = awaitItem()
++      while (state.playlists !is LoadState.Loaded) {
++        state = awaitItem()
++      }
++      val ids = state.playlists.data.map { it.id }
++      assertThat(ids).containsExactly("B", "D", "A", "C")
++      assertThat(state.playlistIdsContainingAll).isEqualTo(setOf("B", "D"))
++      assertThat(state.targetItemCount).isEqualTo(1)
++      cancelAndIgnoreRemainingEvents()
++    }
++  }
++
++  @Test
++  fun `podcast episode membership matches exact episodeId and does not match sibling episodes`() = runTest {
++    val repository = RecordingPlaylistsRepository()
++    repository.playlistsFlow.value = listOf(
++      playlist("ep1-only", "podcast-1" to "ep-1"),
++      playlist("ep2-only", "podcast-1" to "ep-2"),
++    )
++
++    val presenter = AddToPlaylistDialogPresenter(
++      items = listOf(minified("podcast-1", episodeId = "ep-1")),
++      onDismiss = {},
++      playlistsRepository = repository,
++    )
++
++    presenter.test {
++      var state = awaitItem()
++      while (state.playlists !is LoadState.Loaded) {
++        state = awaitItem()
++      }
++      assertThat(state.playlists.data.map { it.id })
++        .containsExactly("ep1-only", "ep2-only")
++      assertThat(state.playlistIdsContainingAll).isEqualTo(setOf("ep1-only"))
++      cancelAndIgnoreRemainingEvents()
++    }
++  }
++
++  @Test
++  fun `batch add sorts full matches then partial matches then remaining playlists`() = runTest {
++    val repository = RecordingPlaylistsRepository()
++    repository.playlistsFlow.value = listOf(
++      playlist("none", "other" to null),
++      playlist("partial", "book-1" to null),
++      playlist("full", "book-1" to null, "book-2" to null),
++      playlist("partial-2", "book-2" to null),
++    )
++
++    val presenter = AddToPlaylistDialogPresenter(
++      items = listOf(minified("book-1"), minified("book-2")),
++      onDismiss = {},
++      playlistsRepository = repository,
++    )
++
++    presenter.test {
++      var state = awaitItem()
++      while (state.playlists !is LoadState.Loaded) {
++        state = awaitItem()
++      }
++      assertThat(state.playlists.data.map { it.id })
++        .containsExactly("full", "partial", "partial-2", "none")
++      assertThat(state.playlistIdsContainingAll).isEqualTo(setOf("full"))
++      assertThat(state.playlistMatchCounts).isEqualTo(
++        mapOf(
++          "none" to 0,
++          "partial" to 1,
++          "full" to 2,
++          "partial-2" to 1,
++        ),
++      )
++      assertThat(state.targetItemCount).isEqualTo(2)
++      cancelAndIgnoreRemainingEvents()
++    }
++  }
++
++  @Test
++  fun `clicking a playlist that already contains the book does not call addToPlaylist`() = runTest {
++    val repository = RecordingPlaylistsRepository()
++    val existing = playlist("existing", "book-1" to null)
++    repository.playlistsFlow.value = listOf(existing)
++    val dismissed = mutableListOf<PlaylistDialogResult>()
++
++    val presenter = AddToPlaylistDialogPresenter(
++      items = listOf(minified("book-1")),
++      onDismiss = { dismissed += it },
++      playlistsRepository = repository,
++    )
++
++    presenter.test {
++      var state = awaitItem()
++      while (state.playlists !is LoadState.Loaded) {
++        state = awaitItem()
++      }
++      state.eventSink(AddToPlaylistViewEvent.PlaylistClicked(existing))
++      expectNoEvents()
++      assertThat(repository.addedItems).isEmpty()
++      assertThat(dismissed).isEmpty()
++      cancelAndIgnoreRemainingEvents()
++    }
++  }
++
++  @Test
++  fun `clicking a playlist without the book calls addToPlaylist and dismisses with Existing`() = runTest {
++    val repository = RecordingPlaylistsRepository()
++    val target = playlist("target", "other" to null)
++    repository.playlistsFlow.value = listOf(target)
++    val dismissed = mutableListOf<PlaylistDialogResult>()
++    val item = minified("book-1")
++
++    val presenter = AddToPlaylistDialogPresenter(
++      items = listOf(item),
++      onDismiss = { dismissed += it },
++      playlistsRepository = repository,
++    )
++
++    presenter.test {
++      var state = awaitItem()
++      while (state.playlists !is LoadState.Loaded) {
++        state = awaitItem()
++      }
++      state.eventSink(AddToPlaylistViewEvent.PlaylistClicked(target))
++      var updated = awaitItem()
++      while (updated.addLoadingState !is AddLoadingState.Playlist) {
++        updated = awaitItem()
++      }
++      assertThat(repository.addedItems).containsExactly("target" to item)
++      assertThat(dismissed).containsExactly(PlaylistDialogResult.Existing("target"))
++      cancelAndIgnoreRemainingEvents()
++    }
++  }
++}
 diff --git a/features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/list/FakePlaylistsRepository.kt b/features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/list/FakePlaylistsRepository.kt
 index 451d5e408..47c67c65e 100644
 --- a/features/playlists/ui/src/commonTest/kotlin/app/campfire/playlists/ui/list/FakePlaylistsRepository.kt
@@ -36370,7 +36897,7 @@ index 143783214..c4b739a72 100644
    fun observeCurrentUser_isEmptyWhileTheAccountNeedsToSignInAgain() = testDb { db ->
      val signedIn = networkUser(download = true)
 diff --git a/gradle.properties b/gradle.properties
-index a538141cb..3c2bb747c 100644
+index a538141cb..5ff9df533 100644
 --- a/gradle.properties
 +++ b/gradle.properties
 @@ -20,12 +20,12 @@ org.jetbrains.compose.experimental.uikit.enabled=true
@@ -36378,13 +36905,13 @@ index a538141cb..3c2bb747c 100644
  # The version currently being prepared for release. Read by scripts/release and bumped
  # automatically by the Release workflow once a release ships.
 -campfire.version=1.3.0
-+campfire.version=1.3.5
++campfire.version=1.3.6
  # The versionCode for campfire.version, kept in lockstep with it (MMmmppRR). scripts/release
  # and CI both assert `campfire.versionCode == deriveVersionCode(campfire.version)`. The build
  # reads this directly so a `git checkout <tag> && ./gradlew assembleFossRelease` reproduces the
  # exact shipped code with no build args; F-Droid's UpdateCheckData reads it from the tag too.
 -campfire.versionCode=1030099
-+campfire.versionCode=1030599
++campfire.versionCode=1030699
  
  # Local-only convenience repos. Keep disabled by default so builds are reproducible from
  # public release repositories alone (a hard requirement for F-Droid); enable in
